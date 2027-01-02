@@ -31,7 +31,7 @@ def context_padding(data):
                for rule in (policy['definition']['rule'] for policy in data['policies'])):
         return 0
     return max((rule['run_days'] + rest_tail_days(rule['hours'])
-                for policy in active_rules(data, overrides=False, read_quality={})
+                for policy in active_rules(data, overrides=False, read_quality={}, snapshot_window=True)
                 if (rule := policy['definition']['rule'])['kind'] == REST), default=0)
 
 

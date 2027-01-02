@@ -3056,7 +3056,7 @@ def line_trial_snapshot(before, workspace, policy, zone, current, *, planned_pub
            or 'staffing_role_bindings' not in before and companion_role_trigger(p)
            for p in active_rules([*previous, trial], context=after)):
         return None  # A changed rule can need history or dated role facts.
-    quota = applicable_policies(after)
+    quota = applicable_policies(after, snapshot_window=True)
     window = snapshot_window(workspace, zone, padding_days=context_padding(after))
     lo, hi = _quota_window(*window, quota, zone)
     old_context = before.get('quota_context')
@@ -3264,7 +3264,7 @@ def _gather_snapshot(db, workspace, operational: bool = False, policy_overrides:
     lo, hi = coverage_window or snapshot_window(workspace, org.timezone, padding_days=context_padding(result))
     from packages.domain.quotas import applicable_policies, MAX_SHIFTS, MAX_ROWS
     policy_limit = result["quota_policy_limit"]
-    quota_policies = applicable_policies(result) if coverage_window is None else []
+    quota_policies = applicable_policies(result, snapshot_window=True) if coverage_window is None else []
     if quota_policies:
         # A whole block, not just the neighbouring rest window, must be loaded.
         lo, hi = _quota_window(lo, hi, quota_policies, org.timezone)

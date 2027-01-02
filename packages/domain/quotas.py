@@ -367,14 +367,15 @@ def mandatory_minimum(policy):
     return policy['definition']['severity'] == 'mandatory' and policy['definition']['rule']['comparison'] == 'minimum'
 
 
-def applicable_policies(data, *, active=None):
+def applicable_policies(data, *, active=None, snapshot_window=False):
     """The quotas counted for this workspace's dates. `active`: its rules when `active_rules` has already read them."""
     w = data["workspace"]
     if active is None:
         cached = data.get('_active_policies')
         if cached is not None and cached is data.get('policies'):
             active = cached
-    active = active_rules(data.get("policies", []), context=data) if active is None else active
+    if active is None:
+        active = active_rules(data.get("policies", []), context=data, snapshot_window=snapshot_window)
     policies = workspace_quotas(w, [_text_dates(p) if p['definition']['rule']['kind'] == 'block_quota' else p for p in active])
     result = []
     for policy in counting_views(data, policies):

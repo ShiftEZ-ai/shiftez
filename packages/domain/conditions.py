@@ -2021,7 +2021,7 @@ def _last_counts_all(rule, ranked=False):
     return ranked and rule['kind'] not in RUNS
 
 
-def _lines_count_together(copies, changes, ranked=False):
+def _lines_count_together(copies, changes, ranked=False, window_only=False):
     """Maximums of one rule over the same work of which one can follow another for one person inside a period: where their dates
     differ (`_changes_on_a_date`) and, `ranked`, for people whose rank, skill or programme changes. Each then knows the numbers
     beside it (`_others`), and what it counts is decided period by period (`counted_in`, `quotas._of_number`). The others keep
@@ -2035,6 +2035,9 @@ def _lines_count_together(copies, changes, ranked=False):
         if '_by_rank' in copy or '_others' in copy or not _counts_all(d['rule']) or _whole_runs(copy) or copy.get('_live_zero') or (
                 '_counted_scope' in copy and copy['_counted_scope'] != work_of(scope)):
             continue  # no maximum, or it stands in for a limit of another rule and counts the work of that one
+        if window_only:
+            changes.near(copy)  # Still read the work dates and check that the period fits the calendar.
+            continue
         people, work = _people_and_work(scope)
         clock = {key: scope.get(key) for key in _CLOCK_KEYS}
         # An advice never replaces a must, so each strength counts by itself. `_on_both_lists` reads a rule twice under its id.
@@ -4459,7 +4462,7 @@ def with_older_limits(snapshot):
 
 
 def active_rules(policies, overrides=True, context=None, *, read_quality=None, counting=True,
-                 catalogue_ids=None, department_id=None):
+                 catalogue_ids=None, department_id=None, snapshot_window=False):
     """Active rules as every check reads them (the validator, the solver, quotas, the "Why?" panel).
 
     A rule with lines becomes one copy per line (that person or programme, its clinics, duty types, days, hours and
@@ -4468,6 +4471,7 @@ def active_rules(policies, overrides=True, context=None, *, read_quality=None, c
     Safety rules keep every matching default and person-line obligation, and cannot be overridden. Every copy keeps
     the rule's id. Idempotent: the copies carry no lines or overrides of their own.
     Not `counting`: for whom each limit is, without how it counts the work of people whose rank changes.
+    `snapshot_window`: only consume quotas and duty-run rest padding, never the counts of other limits.
     `catalogue_ids`: leave out the copies of every other catalogue rule, for a reader that wants one kind of rule."""
     from packages.contracts.schemas import NEVER_OVERRIDDEN, line_field, line_rule, safety_rule
     from .rule_lines import (_primitive_safety_issues, bound_policies, expand, is_provably_non_safety_policy,
@@ -4539,6 +4543,17 @@ def active_rules(policies, overrides=True, context=None, *, read_quality=None, c
                 raise redacted_other_department_refusal(error) from error
             raise
         made.append((p, True, copies))
+
+    # Only expanded copies tell us whether a fact, bound line or range supplies a quota. Without one,
+    # linking dated maximums cannot change the rest witness. Keep the full read for interacting versions,
+    # overrides and older counting rules whose scopes didn't go through catalogue validation.
+    scoped = split or any(p.get('_current_safety_scope') or p.get('_skip_safety_scope') or p.get('_draft_exclusions')
+                          for p in live)
+    window_only = (snapshot_window and not replaced_by and not scoped and not (context or {}).get('_older_rules')
+                   and len({p['id'] for p in live}) == len(live) and not any(p.get('_v2_base_exclusions') for p in live)
+                   and not any(copy['definition']['rule']['kind'] == 'block_quota' or primitive and _counts_all(copy['definition']['rule'])
+                               for _, primitive, copies in made for copy in copies))
+
     def read(changes, ranked=False):
         beside, out = _beside(made, replaced_by, changes, ranked) if replaced_by else None, []
         for source_policy, limit, copies in made:
@@ -4556,13 +4571,12 @@ def active_rules(policies, overrides=True, context=None, *, read_quality=None, c
                 if severity != stored:
                     copy = {**copy, 'definition': {**definition, 'severity': severity, 'strength': 'medium'}}
                 out.append(copy)
-        return _lines_count_together(out, changes, ranked)
+        return _lines_count_together(out, changes, ranked, window_only)
     changes = _changes_on_a_date(context)
     out = _for_people_who_change(read, changes, made, context) if counting else read(changes)
     # The captured rules the department has replaced since, with the slots in which each still speaks for today's rule.
     older = {(ident, revision): slots for ident, revision, slots in (context or {}).get('_older_rules') or ()}
-    if not split and not older and not any(p.get('_current_safety_scope') or p.get('_skip_safety_scope') or p.get('_draft_exclusions')
-                                           for p in live):
+    if not scoped and not older:
         return out
     resolved = []
     for policy in out:

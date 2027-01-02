@@ -1138,13 +1138,21 @@ def expand_dated(definition: SeriesDefinition, starts_on: date, ends_on: date | 
                  *, invalid_choice_dates=None) -> list[dict]:
     # An ongoing template has a bounded one-year preview; drafts pass their own end.
     ends_on = ends_on or starts_on + timedelta(days=MAX_PREVIEW_DAYS)
-    if not 0 < (ends_on - starts_on).days <= MAX_PREVIEW_DAYS:
+    days = (ends_on - starts_on).days
+    if not 0 < days <= MAX_PREVIEW_DAYS:
         raise ValueError(f"Recurrence preview is bounded to {MAX_PREVIEW_DAYS} days")
     by_day = {d.weekday: d for d in definition.days}
     excluded = set(definition.excluded_dates)
     overrides = definition.time_overrides if isinstance(definition, DutySeriesDefinition) else {}
+    first, step = 0, 1
+    if len(by_day) == 1:
+        # Weeks start on the anchor. Modulo also aligns windows before it without creating out-of-range dates.
+        weekday, = by_day
+        step = 7 * definition.interval_weeks
+        phase = (weekday - definition.anchor.weekday()) % 7
+        first = ((definition.anchor - starts_on).days + phase) % step
     results = []
-    for offset in range((ends_on - starts_on).days):
+    for offset in range(first, days, step):
         day = starts_on + timedelta(days=offset)
         timing = occurrence_timing(definition, day, by_day, excluded)
         if timing is None:

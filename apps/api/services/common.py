@@ -1,4 +1,5 @@
-from sqlalchemy import or_, select, update
+from pydantic import TypeAdapter
+from sqlalchemy import literal, or_, select, update
 from sqlalchemy import inspect
 from collections import OrderedDict
 from copy import deepcopy
@@ -10,9 +11,11 @@ from apps.api import models as m
 from apps.api.auth import person_access
 from apps.api.errors import require
 from apps.api.serialization import TYPED_LEAVE_TEXT, record
+from packages.contracts.schemas import Email
 from packages.domain.time import local_midnight
 
 
+EMAIL_ADAPTER = TypeAdapter(Email)
 SQL_IN_READ_CHUNK_SIZE = 5_000
 
 def sql_in_read_chunk_size(db=None):
@@ -96,17 +99,66 @@ def may_name_swap(roles, person_id, swap_people):
     return bool(set(roles) & set(SWAP_NAME_READERS)) or (person_id is not None and person_id in swap_people)
 
 
-def neutral_rota_name(name):
-    """The rota label without the swappers' names that amendments stored before SW3-C-07 (new ones store none)."""
-    return str(name).partition(SWAP_SUFFIX)[0] if name else name
+def neutral_rota_names(db, labels):
+    """Only a matching root (non-amendment, non-swap) workspace can vouch for words after the separator.
+
+    Follow same-department base_publication_id chains in one query, capped in depth.
+    A missing root, inconsistent swap link, or unmatched stored copy keeps the conservative cut.
+    """
+    result = dict(labels)
+    ambiguous = [wid for wid, name in result.items() if name and SWAP_SUFFIX in name]
+    if not ambiguous:
+        return result
+    W, P, S = m.Workspace, m.Publication, m.SwapRequest
+    chain = select(
+        W.id.label("requested"), W.id, W.department_id, W.base_publication_id, W.name,
+        literal(0).label("depth"),
+    ).where(W.id.in_(ambiguous)).cte(recursive=True)
+    c = chain.c
+    chain = chain.union_all(
+        select(c.requested, W.id, W.department_id, W.base_publication_id, W.name, (c.depth + 1).label("depth"))
+        .select_from(chain)
+        .outerjoin(S, (S.workspace_id == c.id) & (S.department_id == c.department_id))
+        .join(P, (P.id == c.base_publication_id) & (P.department_id == c.department_id))
+        .join(W, (W.id == P.workspace_id) & (W.department_id == c.department_id))
+        .where(
+            c.base_publication_id.is_not(None),
+            c.depth < 64,
+            S.id.is_(None) | (S.publication_id == c.base_publication_id),
+        )
+    )
+    own = dict(db.execute(
+        select(chain.c.requested, chain.c.name)
+        .outerjoin(S, (S.workspace_id == chain.c.id) & (S.department_id == chain.c.department_id))
+        .where(chain.c.base_publication_id.is_(None), S.id.is_(None))
+    ).all())
+    for wid in ambiguous:
+        name, source = result[wid], own.get(wid)
+        if source and (name == source or name.startswith(source + SWAP_SUFFIX)):
+            result[wid] = source
+        else:
+            result[wid] = name.partition(SWAP_SUFFIX)[0]
+    return result
 
 
-def neutral_notification_title(title):
-    """A stored publication title ("<rota> · swap A ↔ B published") without the names; the outcome is kept."""
+def neutral_rota_name(db, workspace):
+    if not workspace.name or SWAP_SUFFIX not in workspace.name:
+        return workspace.name
+    return neutral_rota_names(db, {workspace.id: workspace.name})[workspace.id]
+
+
+def neutral_notification_title(title, own_name=None):
+    """Keep only verified rota words and known publication wording, even for cut legacy labels."""
     if not title or SWAP_SUFFIX not in title:
         return title
-    outcome = next((end for end in (" published", " was replaced", " changed") if title.endswith(end)), "")
-    return neutral_rota_name(title) + outcome
+    for before, after in (("", " published"), ("", " was replaced"), ("Your duties in ", " changed"),
+                          ("Your duty in ", " goes on")):
+        if title.startswith(before) and title.endswith(after):
+            label = title[len(before):-len(after)]
+            if own_name and (label == own_name or label.startswith(own_name + SWAP_SUFFIX)):
+                return before + own_name + after
+    outcome = next((end for end in (" published", " was replaced", " changed", " goes on") if title.endswith(end)), "")
+    return title.partition(SWAP_SUFFIX)[0] + outcome
 
 
 def shortened(text, room):
@@ -120,7 +172,7 @@ def rota_names(db, roles, person_id, labels):
     A swap amendment says who swapped (from the owning swap row, never the stored label) only to the swap reviewers
     and the two swappers; everyone else reads the rota's own name.
     """
-    labels = dict(labels)
+    labels = neutral_rota_names(db, labels)
     swaps = {row.workspace_id: row for row in db.scalars(select(m.SwapRequest).where(
         m.SwapRequest.workspace_id.in_(labels)))} if labels else {}
     swaps = {wid: row for wid, row in swaps.items()
@@ -129,7 +181,7 @@ def rota_names(db, roles, person_id, labels):
     people = dict(db.execute(select(m.Person.id, m.Person.display_name).where(m.Person.id.in_(ids))).all()) if ids else {}
 
     def label(workspace_id, name):
-        base, row = neutral_rota_name(name), swaps.get(workspace_id)
+        base, row = name, swaps.get(workspace_id)
         if row is None:
             return base
         # Words, not an arrow: they keep who gives before who takes in whatever letters the names are written.
@@ -263,10 +315,20 @@ def history_many(db, actor, entries, *, snapshot_extra=None, immediate=False, co
     if not (entries and all(isinstance(row, m.DepartmentContent) for _, row, _ in entries)):
         advance = (update(m.Department).where(m.Department.id == actor.department_id)
                    .values(catalogue_revision=m.Department.catalogue_revision + 1).execution_options(autoflush=False))
+        # Department DML clears the projection. Only this single-row increment has a known replacement.
+        cache = db.info.get('_tx_dept_revisions')
+        rows = cache.get(getattr(actor, 'organisation_id', None)) if cache else None
         if RULE_PROVENANCE_WRITER and (snapshot_extra or {}).get("approval_transition") is True:
             written = db.execute(advance.returning(m.Department.catalogue_revision)).scalar_one()
         else:
-            db.execute(advance)
+            result = db.execute(advance)
+            if rows and result.rowcount != 1:
+                rows = None
+        if rows:
+            cache[actor.organisation_id] = tuple(
+                (ident, revision, written if written is not None else catalogue + 1)
+                if ident == actor.department_id else (ident, revision, catalogue)
+                for ident, revision, catalogue in rows)
     if written is not None:
         # An approval's place in the department's order of writes: the counter this write advanced (writes to a
         # department take turns on it, whatever the clock says) and its position in the write (policies

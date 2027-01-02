@@ -7,7 +7,7 @@ import pytest
 from sqlalchemy import inspect, select, text
 
 from apps.api import commands, models as m, snapshots
-from apps.api.db import WRITE_LOCK_KEY, transaction
+from apps.api.db import WRITE_LOCK_KEY, organisation_write_lock_key, transaction
 from apps.api.services import planning
 from tests.test_fix_list_performance import backend
 from tests.test_performance_budget import python_budget
@@ -17,8 +17,8 @@ def _other_writer_is_blocked(h, db):
     assert db.connection().info['rota_write']['serializing'] is False
     if h.app.state.engine.dialect.name == 'postgresql':
         with h.app.state.engine.connect() as other:
-            assert other.execute(text('SELECT pg_try_advisory_xact_lock(:key)'),
-                                 {'key': WRITE_LOCK_KEY}).scalar_one() is False
+            for key in (organisation_write_lock_key(h.seed['organisation_id']), WRITE_LOCK_KEY):
+                assert other.scalar(text('SELECT pg_try_advisory_xact_lock(:key)'), {'key': key}) is False
     else:
         with closing(sqlite3.connect(h.app.state.engine.url.database, timeout=0)) as other:
             with pytest.raises(sqlite3.OperationalError) as blocked:

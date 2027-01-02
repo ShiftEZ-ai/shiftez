@@ -1,4 +1,6 @@
 """Exercise linked scheduling through the normal command, worker and Undo paths."""
+from datetime import date
+from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
@@ -6,6 +8,7 @@ from sqlalchemy import select
 
 from apps.api import live, models as m
 from apps.api.db import retry_write, transaction
+from apps.api.errors import Problem
 from apps.api.services import generation_reconciliation, generation_sequence
 from apps.worker import main as worker
 from packages.contracts.schemas import GenerationOptions
@@ -18,7 +21,7 @@ from tests.test_stored_check_after_apply import assert_check_current
 
 
 def linked(h, count=2, *, with_fixed=False, private_terminal=False):
-    boundaries = ('2026-10-04', '2026-10-11', '2026-10-18', '2026-10-25')
+    boundaries = ('2026-10-04', '2026-10-11', '2026-10-18', '2026-10-25', '2026-11-01')
     drafts = []
     for start, end in zip(boundaries[:count], boundaries[1:count + 1]):
         source = {'context_draft_id': drafts[-1]['id']} if drafts else {}
@@ -58,6 +61,33 @@ def work(h):
 def job_rows(h):
     with transaction(h.app.state.engine) as db:
         return {job.workspace_id: job for job in db.scalars(select(m.Job).where(m.Job.kind == 'generation'))}
+
+
+def test_active_step_checks_all_applied_links_in_batches():
+    first, middle, active = drafts = [
+        SimpleNamespace(id=name, department_id='d', starts_on=date(2026, 10, day), ends_on=date(2026, 10, day + 7),
+                        status='draft', content_revision=3, context_draft_id=previous,
+                        archived_at=None, last_end=None, issued_zone=None)
+        for name, day, previous in [('A', 4, None), ('B', 11, 'A'), ('C', 18, 'B')]]
+    receipts = [SimpleNamespace(**vars(row), key=generation_sequence.step_key('seq', index),
+                                apply_status='applied', revision=row.content_revision)
+                for index, row in enumerate(drafts[:-1])]
+    binding = {'id': 'seq', 'step_index': 2, 'previous': {'id': middle.id, 'content_revision': 3}}
+
+    def check():
+        batches = iter([receipts[::-1], [first, middle]])
+        generation_sequence.check_previous(SimpleNamespace(execute=lambda _: next(batches)), active, binding, 'owner')
+
+    check()
+    first.content_revision += 1
+    with pytest.raises(Problem) as error:
+        check()
+    assert error.value.code == 'STALE_INPUTS'
+    first.content_revision -= 1
+    receipts.pop(0)
+    with pytest.raises(Problem) as error:
+        check()
+    assert error.value.code == 'STALE_INPUTS'
 
 
 @pytest.mark.parametrize('backend', ['h', pytest.param('pg', marks=pytest.mark.postgres)])
@@ -131,6 +161,44 @@ def test_undo_while_next_step_waits_stops_the_sequence(cp_sat_engine, after_free
     assert stopped['error_code'] == 'STALE_INPUTS'
     assert 'apply_receipt_id' not in stopped['steps'][1]
     assert h.detail(later)['workspace']['content_revision'] == later['content_revision']
+
+
+@pytest.mark.parametrize('when', ['queued', 'solved', 'during-proof'])
+def test_undo_first_while_third_is_active_stops_before_apply_and_fourth(cp_sat_engine, monkeypatch, when):
+    h = cp_sat_engine
+    first, middle, active, following = drafts = linked(h, 4)
+    sequence = begin(h, drafts)
+    for _ in range(4):
+        work(h)  # Apply the first two drafts, queue the third.
+    before = detail(h, sequence)
+    assert before['step_index'] == 2
+    if when != 'queued':
+        work(h)
+        assert job_rows(h)[active['id']].status == 'succeeded'
+
+    def undo_first():
+        h.lifecycle(h.detail(first)['workspace'], 'undo')
+
+    if when == 'during-proof':
+        def undo_during_proof(*_args, **_kwargs):
+            undo_first()  # After the last read check, before the apply transaction.
+            return 'feasible', 'FEASIBLE'
+        monkeypatch.setattr(generation_reconciliation, 'solve_continuation', undo_during_proof)
+    else:
+        undo_first()
+        assert worker.check_admitted(h.app.state.engine)
+        work(h)  # Undo's validation runs first.
+        if when == 'queued':
+            work(h)
+            assert job_rows(h)[active['id']].error_code == 'STALE_INPUTS'
+    work(h)
+    stopped = detail(h, sequence)
+    assert (stopped['status'], stopped['error_code']) == ('stale', 'STALE_INPUTS'), stopped
+    assert stopped['steps'][1]['continuation_stale'] is True
+    assert h.detail(middle)['workspace']['content_revision'] == before['steps'][1]['saved_content_revision']
+    assert h.detail(active)['workspace']['content_revision'] == active['content_revision']
+    assert 'apply_receipt_id' not in stopped['steps'][2]
+    assert following['id'] not in job_rows(h)
 
 
 @pytest.mark.parametrize('outcome, expected', [
@@ -336,6 +404,13 @@ def test_private_sequence_owner_can_read_both_receipts_without_sharing_its_reaso
     assert (h.seed['department_id'], first['id']) in workspace_signals
     assert all(workspace_id != later['id'] for _, workspace_id in workspace_signals)
     with transaction(h.app.state.engine) as db:
+        stored = db.scalars(select(m.AuditEvent).where(m.AuditEvent.id.in_([row['id'] for row in events]))).all()
+        assert len(stored) == 3
+        for event in stored:
+            assert event.target_type is None
+            assert sequence not in (event.request_id, event.trace_id)
+            if event.action == 'generation.apply':
+                assert event.request_id == event.trace_id == event.correlation_id
         receipts = list(db.scalars(select(m.CommandReceipt).where(m.CommandReceipt.key.in_([key, *keys]))))
         assert len(receipts) == 3 and {receipt.private_owner_id for receipt in receipts} == {owner}
         shared = db.scalar(select(m.ChangeSet).where(m.ChangeSet.workspace_id == first['id'],

@@ -8,7 +8,7 @@ export type AccountOnboarding = { "reason": string; "rows": Array<AccountOnboard
 export type AccountOnboardingApply = { "expected_fingerprint": string; "reason": string; "rows": Array<AccountOnboardingRow>; };
 export type AccountOnboardingRow = { "email": string; "person_id": string; "username": string; };
 export type AdjustmentEffectInput = { "adjustment": RuleAdjustmentInput; "cause_id"?: string | null; "expected_revision": number; "finding_keys"?: Array<string>; "fit_person_ids"?: Array<string>; };
-export type AgentCallList = { "calls": Array<AgentCallRow>; "has_more": boolean; "limit": number; "offset": number; "total": number; };
+export type AgentCallList = { "calls": Array<AgentCallRow>; "has_more": boolean; "limit": number; "next_cursor"?: string | null; "offset": number; "total": number; };
 export type AgentCallRow = { "client_host": string | null; "client_id": string; "client_name": string; "correlation_id": string; "created_at": string; "grant_id": string; "id": string; "identity_display_name": string | null; "outcome": string; "tool": string; };
 export type AgentConsentDecision = { "allow": boolean; };
 export type AgentConsentDetails = { "client_host": string | null; "client_name": string; "department_name": string; "display_name": string; "redirect_host": string; "redirect_loopback": boolean; "scopes": Array<string>; };
@@ -87,10 +87,19 @@ export type ConditionResolvedOperand = { "display": string; "from"?: string | nu
 export type Conditions_Input = { "conditions": Array<Condition | Conditions_Input>; "count"?: "together" | "each"; "match"?: "all" | "any"; };
 export type Conditions_Output = { "conditions": Array<Condition | Conditions_Output>; "count"?: "together" | "each"; "match"?: "all" | "any"; };
 export type ConflictingPlacement = { "addition_indexes": Array<number>; "bundle_id": string; "code": string; "current"?: { [key: string]: unknown; } | null; "findings"?: Array<{ [key: string]: unknown; }>; "launch"?: { [key: string]: unknown; } | null; "person_ids"?: Array<string>; "removal_indexes": Array<number>; "shift_id": string; };
+export type ConsoleBuild = { "commit": string | null; "deployed_release_id": string; "image_digest": string | null; "version": string; };
+export type ConsoleDelivery = { "due": number; "failed_enqueued_24h": number; "lag_seconds": number | null; "retrying": number; };
+export type ConsoleJobs = { "expired_running_job_leases": number; "failed_jobs_24h": number; "jobs_waiting_for_recovery": number; "oldest_queued_job_age_seconds": number | null; "queued": number; "running": number; "running_jobs_without_lease_start": number; };
+export type ConsoleOrganisation = { "delivery": ConsoleDelivery; "id": string; "jobs": ConsoleJobs; "paused": boolean; "plan": ConsolePlan | null; };
+export type ConsoleOverview = { "build": ConsoleBuild; "database_backend": "sqlite" | "postgresql"; "environment": "development" | "test" | "production"; "next_after_id": string | null; "observed_at": string; "operational_faults": { [key: string]: number; }; "organisations": Array<ConsoleOrganisation>; "rate_limits": ConsoleRateLimits; "worker_state": ConsoleWorkerState; };
+export type ConsolePlan = { "plan_id": string | null; "status": "none" | "trial" | "trial_ended" | "active" | "ended"; "usage": PlanUsages; };
+export type ConsoleRateLimits = { "active_counters": number; "peak_hits": number; };
+export type ConsoleWorkerState = { "worker_health": "healthy" | "unknown"; "worker_health_reason": "never_seen" | "stale" | "unreported_version" | null; "worker_last_seen_age_seconds": number | null; "worker_liveness": "running" | "not_responding" | "never_seen"; "workers_running": number; };
 export type ContactDialPart = { "dial_target"?: string | null; "value": string; };
-export type ContinuationPreview = { "earlier_revision": number; "later_revision": number; "solver_status": "OPTIMAL" | "FEASIBLE" | "INFEASIBLE" | "UNKNOWN"; "status": "feasible" | "requirements_conflict" | "inconclusive"; };
+export type ContinuationPreview = { "earlier_revision": number; "later_revision": number; "solver_status": "OPTIMAL" | "FEASIBLE" | "INFEASIBLE" | "UNKNOWN" | "MODEL_INVALID"; "status": "feasible" | "requirements_conflict" | "inconclusive"; };
 export type ContinuationPreviewInput = { "earlier_revision": number; "later_revision": number; "later_workspace_id": string; "proposal": GenerationApply; };
-export type DateSetEntry = { "first_day": string; "fixed_duration"?: boolean; "id"?: string; "last_day": string; "last_day_of_month"?: boolean; "name": string; "overrides"?: Array<DateSetOverride>; "repeat"?: "once" | "yearly_gregorian" | "yearly_hijri"; "start_year"?: number | null; };
+export type DateSetCancellation = { "cancelled": true; "year": number; };
+export type DateSetEntry = { "first_day": string; "fixed_duration"?: boolean; "id"?: string; "last_day": string; "last_day_of_month"?: boolean; "name": string; "overrides"?: Array<DateSetOverride | DateSetCancellation>; "repeat"?: "once" | "yearly_gregorian" | "yearly_hijri"; "start_year"?: number | null; };
 export type DateSetMarker = { "entry_id": string; "name": string; "set_id": string; "set_name": string; };
 export type DateSetOverride = { "first_day": string; "last_day": string; "year": number; };
 export type DateSetRecord = { "active"?: boolean; "created_at": string; "department_id": string; "entries"?: Array<DateSetEntry>; "id": string; "name": string; "revision": number; };
@@ -105,7 +114,7 @@ export type DirectoryContact = { "can_edit": boolean; "contact_type_id": string;
 export type DirectoryPerson = { "contacts"?: Array<DirectoryContact> | null; "directory_order": number; "directory_section": string; "display_name": string; "family_name": string; "given_name": string; "id": string; "pager"?: string | null; "title": string; "work_email"?: string | null; "work_extension"?: string | null; "work_phone"?: string | null; };
 export type DirectoryResponse = { "people": Array<DirectoryPerson>; };
 export type DutyRelativeDateNotice = { "catalogue_id"?: string | null; "correction": string; "effect": "never" | "never_met" | "every_date" | "no_effect" | "no_number" | "runs_out" | "ran_out" | "damaged" | "unreadable" | "advice_only"; "ends_on"?: string | null; "line"?: number | null; "line_id"?: string | null; "mandatory": boolean; "message": string; "name"?: string | null; "opens"?: boolean | null; "person_id"?: string | null; "rule_id": string; "source_kind": "policy" | "fact"; "starts_on"?: string | null; "status"?: string | null; "workspace_id"?: string | null; };
-export type DutySeriesDefinition = { "anchor": string; "attributes"?: { [key: string]: unknown; }; "capacity_slot_absence_closure"?: boolean; "close_when_all_usual_unavailable"?: boolean; "days": Array<SeriesDay>; "default_person_ids"?: Array<string>; "excluded_dates"?: Array<string>; "interval_weeks"?: number; "month_occurrence"?: -1 | 1 | 2 | 3 | 4 | 5 | null; "schema_version"?: 1; "service_ids"?: Array<string>; "time_overrides"?: { [key: string]: unknown; }; "timezone"?: string; "usual_assignees_fixed"?: boolean; };
+export type DutySeriesDefinition = { "anchor": string; "attributes"?: { [key: string]: unknown; }; "capacity_slot_absence_closure"?: boolean; "close_when_all_usual_unavailable"?: boolean; "days": Array<SeriesDay>; "default_person_ids"?: Array<string>; "excluded_date_set_ids"?: Array<string>; "excluded_dates"?: Array<string>; "interval_weeks"?: number; "month_occurrence"?: -1 | 1 | 2 | 3 | 4 | 5 | null; "schema_version"?: 1; "service_ids"?: Array<string>; "suspend_default_date_set_ids"?: Array<string>; "time_overrides"?: { [key: string]: unknown; }; "timezone"?: string; "usual_assignees_fixed"?: boolean; };
 export type DutyTurnaround = { "consecutive_duty_days": number; "rest_after_hours"?: number | null; "rest_before_hours"?: number | null; "tight_turnaround"?: boolean; };
 export type EffectiveRecordInterval = { "ends_at"?: string | null; "starts_at"?: string | null; };
 export type EmailContact = { "address"?: string | null; "display_name": string; "identity_id": string | null; "person_id": string | null; };
@@ -138,7 +147,7 @@ export type FeatureFlagList = { "flags": Array<FeatureFlagEntry>; "offered": Arr
 export type FeatureFlagUpdate = { "enabled": boolean; "note"?: string | null; };
 export type FeatureRolloutEntry = { "description": string; "flag_key": string; "id": string; "name": string; "organisation_ids": Array<string>; "percent": number; "reached": number; "revision": number; "stage": "off" | "gradual" | "everyone"; "updated_at": string; };
 export type FeatureRolloutInput = { "description"?: string; "expected_revision"?: number | null; "name": string; "organisation_ids"?: Array<string>; "percent"?: number; "stage": "off" | "gradual" | "everyone"; };
-export type FeatureRolloutList = { "organisations": Array<RolloutOrganisation>; "rollouts": Array<FeatureRolloutEntry>; };
+export type FeatureRolloutList = { "organisations": Array<RolloutOrganisation>; "organisations_next_cursor"?: string | null; "rollouts": Array<FeatureRolloutEntry>; };
 export type FeedbackCreate = { "app_version"?: string; "build_commit"?: string; "environment"?: "dev" | "production"; "expected"?: string | null; "kind": "problem" | "suggestion" | "confusing" | "question"; "mark"?: FeedbackMark | null; "message": string; "page_title"?: string; "recent_errors"?: Array<FeedbackError>; "recent_routes"?: Array<string>; "request_ids"?: Array<string>; "role_names"?: Array<"staff" | "coordinator" | "approver" | "credentialer" | "admin" | "auditor" | "programme_lead" | "operator" | "installation_admin" | "billing">; "route": string; "screenshot"?: FeedbackScreenshot | null; "theme"?: "light" | "dark" | "system"; "user_agent"?: string; "view_state"?: { [key: string]: unknown; }; "viewport"?: FeedbackViewport; };
 export type FeedbackCreated = { "id": string; "matched_report_id"?: string | null; };
 export type FeedbackError = { "at": string; "message": string; "source": string; };
@@ -182,7 +191,7 @@ export type HomeRotaList = { "has_more": boolean; "limit": number; "offset": num
 export type HomeRotaRow = { "base_publication_id"?: string | null; "ends_on": string; "health": { [key: string]: unknown; }; "id": string; "name": string; "outdated": boolean; "proposal"?: HomeProposal | null; "starts_on": string; "status": string; };
 export type IdentifierInput = { "identifier": string; };
 export type IdentifierResponse = { "method": "password" | "institutional"; };
-export type ImportMatch = { "as_written": string; "cell_refs": Array<string>; "confidence": number; "file_name": string; "file_ref": string; "id": string; "kind": "person" | "duty_code" | "clinic"; "location_id"?: string | null; "matched": CheckSuggested; "source_id": string; };
+export type ImportMatch = { "as_written": string; "cell_refs": Array<string>; "confidence": number; "file_name": string; "file_ref": string; "id": string; "kind": "person" | "duty_code" | "clinic" | "location"; "location_id"?: string | null; "location_required"?: boolean; "matched": CheckSuggested; "source_id": string; };
 export type ImportMatches = { "has_more": boolean; "import_id": string; "items": Array<ImportMatch>; "limit": number; "offset": number; "revision": number; "total": number; };
 export type InputChangeActor = { "display_name"?: string | null; "id": string; };
 export type InstantInterval = { "end": string; "start": string; };
@@ -208,7 +217,12 @@ export type LeaveAllowanceLine = { "days": number; "leave_type_id": string; "per
 export type LeaveBalance = { "allowance_days": number; "carried_days": number; "ends_on": string; "leave_type_id": string | null; "leave_type_name": string; "projected_days"?: number | null; "remaining_days": number; "starts_on": string; "used_days": number; };
 export type LeaveBalanceConfiguration = { "allowances"?: Array<LeaveAllowanceLine>; "carry_over_days"?: number; "year_start_day"?: number; "year_start_month"?: number; };
 export type LeaveBalanceSettings = { "configuration": LeaveBalanceConfiguration; "default_starts_on_min"?: string | null; "revision"?: number | null; };
+export type LeaveImpactFinding = { "area": "cover" | "supervision" | "unavailable"; "available": number | null; "code": string; "end": string | null; "required": number | null; "severity": "error" | "warning"; "start": string | null; };
 export type LeaveImportLine = { "end": string; "leave_type_id": string; "person_id": string; "start": string; };
+export type LeaveQuotaChange = { "after": LeaveQuotaValue | null; "before": LeaveQuotaValue | null; "comparison": "minimum" | "maximum" | "target"; "ends_on": string; "metric": "duties" | "session_units" | "scheduled_hours" | "reserved_hours" | "workload_credit" | "training_credit" | "lead_turns" | "weekends"; "person_id": string; "starts_on": string; };
+export type LeaveQuotaValue = { "actual": number; "amount": number; "status": string; };
+export type LeaveSimulation = { "after": Array<LeaveImpactFinding>; "before": Array<LeaveImpactFinding>; "counts_as_unavailable": boolean; "quota_changes": Array<LeaveQuotaChange>; "quotas_complete": boolean; "rules_note"?: string | null; };
+export type LeaveSimulationInput = { "end": string; "kind": "recorded_leave" | "actual_absence"; "leave_type_id": string; "person_ids": Array<string>; "start": string; };
 export type LineNumber = { "level"?: "mandatory" | "critical" | "high" | "medium" | "low" | "off" | null; "value"?: number | null; };
 export type LineSettings = { "holder"?: "supervisors" | null; "maximum_amount"?: number | null; "mode"?: "allowed_ranks" | "capacity" | "levelled" | "maximum_gap" | "round_robin" | null; "overflow_category_ids"?: Array<string> | null; "overflow_maximum"?: number | null; "required_policy_ids"?: Array<string> | null; "supervisor_conditions"?: Conditions_Output | null; "supervisor_ids"?: Array<string> | null; "target_amount"?: number | null; "tie_breaker"?: "person_id" | "display_name" | "short_code" | null; "trainee_category_ids"?: Array<string> | null; "when_person_ids"?: Array<string> | null; "within"?: "session" | "calendar_week" | "week" | "rota" | null; };
 export type LiveChange = { "command"?: string | null; "delta"?: { [key: string]: unknown; } | null; "edit"?: LiveEdit | null; "fix_list_delta"?: { [key: string]: unknown; } | null; "health"?: { [key: string]: unknown; } | null; "id": string | null; "job_id"?: string | null; "scope": "workspace" | "publication" | "rules" | "catalogue" | "people" | "availability" | "requests" | "swaps" | "inbox" | "jobs" | "settings" | "access" | "feedback"; "validation"?: { [key: string]: unknown; } | null; "workspace"?: { [key: string]: unknown; } | null; };
@@ -222,6 +236,7 @@ export type MonitorIncident = { "id": string; "received_at": string; "source": s
 export type MonitorIntegrationStatus = { "configured": boolean; };
 export type MonitorTokenInput = { "reason": string; "rotate"?: true | null; "token"?: null; };
 export type MonitorTokenResult = { "configured": boolean; "token"?: string | null; };
+export type NewOrganisationTimezone = { "locked": boolean; "value": string; };
 export type NotificationAudienceGroup = { "count": number; "hidden_count": number; "reason": "on_rota" | "coordinator" | "approver" | "has_wish"; "visible_count": number; };
 export type NotificationAudienceRecipient = { "channels": Array<"in_app">; "display_name"?: string | null; "identity_id": string; "reasons": Array<"on_rota" | "coordinator" | "approver" | "has_wish">; };
 export type NotificationList = { "has_more": boolean; "limit"?: number; "notifications": Array<NotificationRow>; "offset"?: number; "total"?: number; "unread_total"?: number; };
@@ -246,6 +261,7 @@ export type OrganisationPolicyBlueprintAdoptInput = { "ends_on"?: string | null;
 export type OrganisationPolicyBlueprintInput = { "definition_json": { [key: string]: unknown; }; "description"?: string; "name": string; "reason"?: string; "rule_kind": string; };
 export type OrganisationPolicyBlueprintUpdateInput = { "definition_json": { [key: string]: unknown; }; "description"?: string; "expected_revision"?: number | null; "name": string; "reason"?: string; "rule_kind": string; };
 export type OrganisationSettings = { "clear_leaver_absence_notes"?: boolean; "invitation_days"?: number; "invitation_email_domains"?: Array<string>; "password_reset_hours"?: number; };
+export type OrganisationUsage = { "by_kind_status": { [key: string]: { [key: string]: number; }; }; "jobs": number; "pagination": { [key: string]: number | boolean; }; "period": { [key: string]: string; }; "preparation_seconds": UsageMetric; "queue_seconds": UsageMetric; "retries": number; "search_seconds": UsageMetric; };
 export type OverlapCancelAction = { "expected_revision"?: number | null; "kind": "shift.action" | "series.occurrence.cancel"; "label": "Cancel this occurrence" | "Cancel the other occurrence"; "payload": { [key: string]: unknown; }; "side": "this" | "other"; "target_id"?: string | null; };
 export type ParticipantInput = { "end": string; "fixed"?: boolean; "overtime"?: boolean; "participation"?: "staff" | "trainee" | "supervisor"; "person_id": string; "segments"?: Array<InstantInterval>; "start": string; "supervisor_person_id"?: string | null; "team_lead"?: boolean; };
 export type ParticipationInterval = { "end": string; "fixed"?: boolean; "overtime"?: boolean; "participation"?: "staff" | "trainee" | "supervisor"; "segments"?: Array<InstantInterval>; "start": string; "supervisor_person_id"?: string | null; "team_lead"?: boolean; };
@@ -290,7 +306,7 @@ export type PersonWorkloadLimit = { "actual": number; "end": string; "group"?: s
 export type PersonWorkloadPeriod = { "complete": boolean; "ends_on": string; "key": "this_week" | "this_month" | "this_rota" | "rolling_12_weeks"; "limits": Array<PersonWorkloadLimit>; "quotas": Array<{ [key: string]: unknown; }>; "starts_on": string; "totals": PersonWorkloadTotals; "weekends": Array<PersonWorkloadWeekend>; };
 export type PersonWorkloadTotals = { "duties": number; "hours": number; "lead_turns": number; "nights"?: null; "overtime_duties": number; "overtime_hours": number; "overtime_offered_hours": number; "reserved_hours": number; "session_units": number; };
 export type PersonWorkloadWeekend = { "value": number; "weekend_days": number; "weekend_start": number; };
-export type PlanLimitValues = { "departments"?: number | null; "people"?: number | null; };
+export type PlanLimitValues = { "ai_jobs"?: number | null; "api_jobs"?: number | null; "departments"?: number | null; "people"?: number | null; "solver_jobs"?: number | null; };
 export type PlanTerms = { "currency": string; "description"?: string; "interval": "month" | "year"; "limits"?: PlanLimitValues; "name": string; "person_price_minor"?: number; "price_minor": number; "trial_days"?: number; };
 export type PlanUsage = { "limit": number | null; "used": number; };
 export type PlanUsages = { "departments": PlanUsage; "people": PlanUsage; };
@@ -299,16 +315,20 @@ export type PlanningContextInput = { "expected_fingerprint": string; "generation
 export type PlanningExclusion = { "allowed_category_ids"?: Array<string>; "capability_id"?: string | null; "code": "PERSON_INACTIVE" | "MEMBERSHIP_MISSING" | "RANK_NOT_ALLOWED" | "ELIGIBILITY_MISSING" | "ELIGIBILITY_ENDED" | "PROGRAMME_MISSING" | "UNAVAILABLE" | "EXTERNAL_ROTATION" | "RESTRICTION" | "USUAL_ASSIGNEES_FIXED" | "OVERTIME_NOT_ALLOWED" | "OUTSIDE_GENERATION_POPULATION" | "CAPABILITY_NOT_GRANTED" | "DUTY_NOT_EDITABLE" | "SUPERVISION_UNAVAILABLE"; "effective_interval"?: EffectiveRecordInterval | null; "effective_reason"?: string | null; "effective_state"?: "current" | "future" | "historical" | "inactive" | "missing" | null; "evidence_state"?: "unknown" | "confirmed_ineligible" | null; "failure_class"?: "data" | "configuration" | "code"; "fix_hints"?: Array<FindingFixHint>; "owner_roles"?: Array<"staff" | "coordinator" | "approver" | "credentialer" | "admin" | "auditor" | "programme_lead" | "operator" | "installation_admin" | "billing">; "programme_ids"?: Array<string>; "related_records"?: Array<PlanningRecordReference>; "remediation_path"?: string | null; "rule_id"?: string | null; "service_id"?: string | null; };
 export type PlanningRecordReference = { "capability_id"?: string | null; "category_id"?: string | null; "collection": "memberships" | "eligibilities" | "grants" | "rotations" | "availability" | "programme_memberships"; "end"?: string | null; "ends_on"?: string | null; "id": string; "programme_id"?: string | null; "service_id"?: string | null; "start"?: string | null; "starts_on"?: string | null; };
 export type PlatformDepartmentAdmin = { "display_name": string; "id": string; };
+export type PlatformEntitlements = { "job_period_ends_on": string; "job_period_starts_on": string; "organisation_id": string; "paused": boolean; "status": "none" | "trial" | "trial_ended" | "active" | "ended"; "subscription": PlatformSubscription | null; "today": string; "usage": PlatformQuotaUsage; };
 export type PlatformFirstAdmin = { "display_name": string; "email": string; "username": string; };
 export type PlatformOrganisation = { "created_at": string; "departments": number; "first_admin": PlatformOrganisationAdmin | null; "id": string; "last_sign_in_at": string | null; "name": string; "own": boolean; "paused_at": string | null; "paused_reason": string | null; "sign_ins": number; "timezone": string; "week_start": number; };
-export type PlatformOrganisationAdmin = { "accepted_at": string | null; "display_name": string; "invite_expires_at": string | null; "username": string; };
+export type PlatformOrganisationAdmin = { "accepted_at": string | null; "invite_expires_at": string | null; "reference": string; };
 export type PlatformOrganisationChanged = { "one_time_link"?: string | null; "organisation": PlatformOrganisation; };
-export type PlatformOrganisationCreate = { "department_name": string; "first_admin": PlatformFirstAdmin; "id": string; "name": string; "reason": string; "timezone": string; "week_start": number; };
+export type PlatformOrganisationCreate = { "department_name": string; "first_admin": PlatformFirstAdmin; "id": string; "name": string; "reason": string; "timezone"?: string; "week_start": number; };
 export type PlatformOrganisationDetail = { "department_admins": Array<PlatformDepartmentAdmin> | null; "events": Array<PlatformOrganisationEvent>; "organisation": PlatformOrganisation; "pause_billed": boolean; };
-export type PlatformOrganisationEvent = { "action": string; "actor": string; "created_at": string; "id": string; "reason": string; };
-export type PlatformOrganisationList = { "organisations": Array<PlatformOrganisation>; "total": number; };
+export type PlatformOrganisationEvent = { "action": string; "actor": string | null; "created_at": string; "id": string; "reason": string | null; };
+export type PlatformOrganisationList = { "creation_timezone": NewOrganisationTimezone; "next_cursor"?: string | null; "organisations": Array<PlatformOrganisation>; "total": number; };
 export type PlatformOrganisationPause = { "billed"?: boolean | null; "reason": string; };
-export type PlatformSupport = { "departments": Array<SupportDepartment>; "grants": Array<SupportGrantView>; };
+export type PlatformQuota = { "limit": number | null; "remaining": number | null; "used": number; };
+export type PlatformQuotaUsage = { "ai_jobs": PlatformQuota; "api_jobs": PlatformQuota; "departments": PlatformQuota; "people": PlatformQuota; "solver_jobs": PlatformQuota; };
+export type PlatformSubscription = { "activated_on": string | null; "ends_on": string | null; "id": string; "interval": "month" | "year"; "plan_id": string; "revision": number; "started_on": string; "trial_ends_on": string | null; };
+export type PlatformSupport = { "departments": Array<SupportDepartment>; "departments_next_cursor"?: string | null; "grants": Array<SupportGrantView>; "next_cursor"?: string | null; };
 export type PolicyActivationDecision = { "acknowledge_unresolved"?: boolean; "check_job_ids"?: Array<string>; "note"?: string | null; "reason"?: string; "replaces_ids"?: Array<string>; };
 export type PromoteAdjustmentInput = { "adjustment_id": string; "workspace_id": string; };
 export type PromoteAdjustmentSeed = { "catalogue_id": string; "expected_policy_id": string; "expected_revision": number; "line": RuleLine_Output; "lines": Array<RuleLine_Output>; "relation"?: RuleRelation | null; };
@@ -328,7 +348,7 @@ export type PublishedScheduleSummary = { "advisory": number; "blocking": number;
 export type PwaInstallationSummary = { "id": string; "key_id"?: string | null; "label": string; "last_accepted_at"?: string | null; "last_reconciled_at"?: string | null; "platform": string; "revision": number; "state": "enabled" | "revoked" | "repair_required"; "state_reason": string; "subscription_id"?: string | null; };
 export type PwaStatus = { "email_available": boolean; "email_configured": boolean; "enabled": boolean; "has_more"?: boolean; "installations"?: Array<PwaInstallationSummary>; "key_id"?: string | null; "policy": { [key: string]: unknown; }; "policy_revision": number; "preferences": { [key: string]: unknown; }; "public_key"?: string | null; "readiness": "disabled_by_department" | "disabled_by_system" | "not_configured" | "ready"; "system_enabled": boolean; "unread": PwaUnreadSnapshot; };
 export type PwaUnreadSnapshot = { "count": number; "department_id": string; "revision": number; "scope"?: "department"; };
-export type QuotaExcludedDate = { "date": string; "reason": "outside_planned_period" | "not_a_member" | "out_of_scope" | "rotation_away" | "off_duty" | "leave" | "rotation_calendar_closed" | "calendar_closed"; };
+export type QuotaExcludedDate = { "date": string; "reason": "outside_planned_period" | "not_a_member" | "out_of_scope" | "rotation_away" | "off_duty" | "leave" | "rotation_calendar_closed" | "calendar_closed" | "workload_relief"; };
 export type QuotaProration = { "amount": number; "basis"?: "department_days" | "rotation_weekdays" | "countable_session_days" | "eligible_duty_days" | null; "bounds"?: "none" | "minimum" | "maximum" | "both" | null; "calendar_id": string | null; "commitments"?: number | null; "configured_amount": number; "counted_days"?: number | null; "denominator"?: number | null; "earlier_amount"?: number | null; "earlier_days"?: number | null; "effective_maximum"?: number | null; "effective_minimum"?: number | null; "eligible_dates"?: Array<string> | null; "ends_on": string; "excluded_dates"?: Array<QuotaExcludedDate> | null; "full_working_days": number; "kept_days"?: number | null; "numerator"?: number | null; "planned_days"?: number | null; "remaining"?: number | null; "rounding"?: "down" | "nearest" | "up"; "session_unit_quantum"?: number | null; "starts_on": string; "status"?: "full" | "prorated" | "zero" | "fixed" | null; "tentative_commitments"?: number | null; "unmatched_days"?: number | null; "unrounded_amount"?: number | null; "weekdays"?: Array<number> | null; "window_days"?: number | null; "working_days": number; "workload_mode"?: "exact" | null; };
 export type RankedTurnDates = { "ends_on": string; "starts_on": string; };
 export type RankedTurnLink = { "rank_category_id": string | null; "reason": "fallback" | "repeat" | null; "shift_id": string; "tier": number | null; };
@@ -422,7 +442,7 @@ export type SeriesOverlapPreview = { "conflict_check_incomplete"?: boolean; "con
 export type SeriesOverlapPreviewItem = { "conflict_check_incomplete"?: boolean; "conflicts": Array<SeriesOverlapConflict>; "index": number; "invalid_duration_dates"?: Array<string>; "invalid_duration_reasons"?: { [key: string]: string; }; "occurrences": Array<SeriesPreviewOccurrence>; "series_id"?: string | null; "timezone": string; "unresolved_times"?: Array<SeriesTimeIssue>; };
 export type SeriesPreviewInput = { "expected_revision"?: number | null; "items"?: Array<SeriesPreviewItem> | null; "series_id"?: string | null; "value"?: SeriesInput | null; };
 export type SeriesPreviewItem = { "expected_revision"?: number | null; "series_id"?: string | null; "value": SeriesInput; };
-export type SeriesPreviewOccurrence = { "end": string; "occurrence_on": string; "start": string; };
+export type SeriesPreviewOccurrence = { "defaults_suspended"?: boolean; "end": string; "occurrence_on": string; "start": string; };
 export type SeriesTimeIssue = { "field": "start" | "end"; "occurrence_on": string; "time": TimeResolveAmbiguous | TimeResolveNonexistent; };
 export type SeriesTimeOverride = { "end"?: string | null; "start"?: string | null; };
 export type SessionSummary = { "end"?: string | null; "extra_cover_places_open"?: number; "has_gap": boolean; "locked"?: boolean; "other_gaps"?: boolean; "pairing_credit"?: number; "person_ids"?: Array<string>; "places_filled": number; "places_needed": number; "places_open": number; "shift_id": string; "start"?: string | null; "supervisor_count"?: number; "supervisors"?: Array<SessionSupervisionItem>; "trainee_count"?: number; };
@@ -445,7 +465,7 @@ export type SupervisorOptionsResult = { "can_manage_credentials": boolean; "deci
 export type SupervisorShortfallItem = { "display_name": string; "person_id": string; "shortfall": number; };
 export type SupportDepartment = { "id": string; "name": string; };
 export type SupportGrantList = { "grants": Array<SupportGrantView>; };
-export type SupportGrantView = { "created_at": string; "decided_at": string | null; "decided_by": string | null; "department": string; "ended_at": string | null; "expires_at": string | null; "hours": number; "id": string; "mine": boolean; "reason": string; "requested_by": string; "state": "pending" | "lapsed" | "declined" | "active" | "expired" | "ended"; };
+export type SupportGrantView = { "created_at": string; "decided_at": string | null; "decided_by": string | null; "department": string; "ended_at": string | null; "expires_at": string | null; "hours": number; "id": string; "mine": boolean; "reason": string | null; "requested_by": string | null; "state": "pending" | "lapsed" | "declined" | "active" | "expired" | "ended"; };
 export type SupportRequest = { "department_id": string; "hours": number; "reason": string; };
 export type SwapRequestDuty = { "assignment_id": string; "end": string; "location": string; "overtime"?: boolean | null; "participation"?: string | null; "person"?: string | null; "person_id": string; "publication_id": string; "publication_sequence"?: number | null; "segments"?: Array<ScheduleReadSegment>; "start": string; "type": string; };
 export type SwapRequestItem = { "audience_count"?: number | null; "audience_failed"?: boolean | null; "audience_pending": boolean; "confirmed_at"?: string | null; "counteroffered_assignment": SwapRequestDuty | null; "counteroffered_at"?: string | null; "created_at": string; "decided_at": string | null; "delivery_status"?: string | null; "department_id"?: string | null; "effective_status": string; "expires_at": string; "first_assignment_id"?: string | null; "id": string; "kind": string; "no_eligible_recipients"?: boolean | null; "no_eligible_recipients_reason"?: string | null; "offered_assignment": SwapRequestDuty | null; "open_offer": boolean; "person_id": string; "person_name": string; "proposer_id"?: string | null; "proposer_name": string; "proposer_person_id": string; "publication_id": string; "reason"?: string | null; "recipient_id"?: string | null; "recipient_name": string | null; "recipient_person_id": string | null; "reopened_from_id"?: string | null; "result_publication_id"?: string | null; "revision": number; "second_assignment_id": string | null; "self_approved"?: boolean; "source": "swap"; "stage": "waiting" | "reply" | "accepted" | "open" | "approved" | "declined" | "withdrawn" | "expired" | "unresolved"; "status": string; "supervision"?: Array<SwapSupervision>; "type": "swap"; "viewer_turnaround"?: DutyTurnaround | null; "workspace_id"?: string | null; };
@@ -475,6 +495,7 @@ export type TimelineResponse = { "can_note"?: boolean; "can_plan": boolean; "cho
 export type TimelineRotationInput = { "action": "create" | "move" | "resize" | "copy" | "template"; "cohort_id"?: string | null; "department_available"?: boolean; "ends_on"?: string | null; "exclude_service_ids"?: Array<string>; "expected_revision"?: number | null; "include_service_ids"?: Array<string>; "mentor_id"?: string | null; "person_id": string; "reason": string; "rotation_id"?: string | null; "rotation_type_id"?: string | null; "service_id"?: string | null; "starts_on": string; "template_id"?: string | null; };
 export type TimelineSegment = { "areas"?: Array<TimelineArea>; "clinics"?: Array<TimelineClinic>; "ends_on": string; "id": string; "kind": "outside" | "leave" | "academic" | "protected" | "away" | "work" | "home"; "label": string; "leave_colour"?: string | null; "leave_short_name"?: string | null; "leave_type"?: string | null; "leave_type_id"?: string | null; "reason"?: "not_started" | "left" | "gap" | null; "rota"?: string | null; "rotas"?: Array<string>; "rotation_type_id"?: string | null; "short_label": string; "source": "published" | "draft" | "usual"; "starts_on": string; "status"?: string | null; };
 export type UiPreferenceInput = { "ui": "v1" | "v2" | "auto"; };
+export type UsageMetric = { "estimated": number; "estimated_total": number | null; "measured": number; "missing": number; "total": number | null; };
 export type ValidationError = { "ctx"?: { [key: string]: unknown; }; "input"?: unknown; "loc": Array<string | number>; "msg": string; "type": string; };
 export type VisibleContact = { "can_edit": boolean; "contact_type_id": string; "dial_parts"?: Array<ContactDialPart> | null; "dial_target"?: string | null; "icon": string; "id"?: string | null; "kind": string; "legacy_field"?: string | null; "name": string; "revision"?: number | null; "sort_order": number; "value": string; };
 export type WeeklyRequestItem = { "can_decide": boolean; "created_at": string; "created_by": string; "decided_at": string | null; "decided_by": string | null; "department_id": string; "end_time": string; "ends_on": string | null; "id": string; "impact"?: Array<RequestImpact>; "impact_count"?: number; "note": string; "person_id": string; "person_name": string; "revision": number; "schedule_impact"?: RequestScheduleImpact | null; "self_approved"?: boolean; "source": "pattern"; "stage": "waiting" | "reply" | "accepted" | "open" | "approved" | "declined" | "withdrawn" | "expired" | "unresolved"; "start_time": string; "starts_on": string; "status": string; "type": "weekly"; "weekdays": Array<number>; };
@@ -494,8 +515,8 @@ export type WhySession = { "cancelled": boolean; "closed"?: boolean; "rows": Arr
 export type WhyWishEffect = { "granted": boolean; "text": string; };
 export type WishRequestItem = { "assignment_type_id": string | null; "created_at": string; "created_by": string; "decided_at": string | null; "department_id": string; "duty_type": string; "first_day": string; "id": string; "kind": string; "last_day": string; "limit": number | null; "locked"?: boolean | null; "note": string; "outcome": string | null; "outcome_reasons": Array<{ [key: string]: unknown; }> | null; "person_id": string; "person_name": string; "points": number; "publication_id": string | null; "repeat": { [key: string]: unknown; } | null; "revision": number; "self_approved"?: boolean; "source": "wish"; "stage": "waiting" | "reply" | "accepted" | "open" | "approved" | "declined" | "withdrawn" | "expired" | "unresolved"; "status": string; "type": "wish"; "weekend_days": number | null; "weekend_start": number | null; };
 export type WorkerSummary = { "checking"?: boolean; "revision": number; "worker_heartbeat_max_age_seconds": number; "worker_liveness": "running" | "not_responding" | "never_seen"; "workspace_id": string; };
-export type WorkloadPeriod = { "anchor_on"?: string | null; "days"?: number | null; "ends_on"?: string | null; "kind": "day" | "calendar_week" | "calendar_month" | "rolling" | "fixed" | "block"; "prorate_partial_windows"?: boolean; "repeat"?: boolean; "starts_on"?: string | null; };
-export type WorkspaceBaselineDependenciesPage = { "has_more": boolean; "items"?: Array<BaselineDependency>; "limit": number; "manifest"?: WorkspaceBaselineManifest | null; "manifest_state"?: string | null; "offset": number; "total": number; };
+export type WorkloadPeriod = { "anchor_on"?: string | null; "date_set_id"?: string | null; "days"?: number | null; "ends_on"?: string | null; "kind": "day" | "calendar_week" | "calendar_month" | "rolling" | "fixed" | "block" | "date_set_occurrence"; "prorate_partial_windows"?: boolean; "repeat"?: boolean; "starts_on"?: string | null; };
+export type WorkspaceBaselineDependenciesPage = { "has_more": boolean; "items"?: Array<BaselineDependency>; "limit": number; "manifest"?: WorkspaceBaselineManifest | null; "manifest_state"?: string | null; "offset": number; "page_token"?: string | null; "total": number; };
 export type WorkspaceBaselineManifest = { "baseline_id": string; "captured_count"?: number; "dependencies"?: Array<BaselineDependency>; "dependency_count"?: number; "derived_count"?: number; "id"?: string | null; "live_count"?: number; "manifest_hash"?: string | null; "safety_overlay_count"?: number; "workspace_id": string; [key: string]: unknown; };
 export type WorkspaceBaselineProjection = { "baseline_hash"?: string | null; "created_at"?: string | null; "dependency_closure"?: { [key: string]: unknown; }; "hash"?: string | null; "id": string; "included_sources"?: Array<string>; "omitted_sources"?: Array<string>; "provenance"?: { [key: string]: unknown; }; "requested_sources"?: Array<string>; "schema_version"?: number | null; "scope"?: string | null; "snapshot_hash"?: string | null; "source_revisions"?: { [key: string]: unknown; }; "workspace_id"?: string | null; "workspace_revision"?: number | null; };
 export type WorkspaceBaselineResponse = { "baseline": WorkspaceBaselineProjection; "revision": number; "snapshot_hash": string; "workspace_id": string; };
@@ -629,6 +650,9 @@ export interface ApiPaths {
   "/api/billing/settings": {
     GET: { parameters: Array<{ [key: string]: unknown; }>; request: undefined; response: InvoiceSettingsReply; };
   };
+  "/api/billing/usage": {
+    GET: { parameters: Array<{ [key: string]: unknown; }>; request: undefined; response: OrganisationUsage | HTTPValidationError; };
+  };
   "/api/branding": {
     GET: { parameters: Array<{ [key: string]: unknown; }>; request: undefined; response: BrandingPublic; };
   };
@@ -715,6 +739,9 @@ export interface ApiPaths {
   "/api/conditions/resolve-operands": {
     POST: { parameters: Array<{ [key: string]: unknown; }>; request: ConditionResolveBatchInput; response: ConditionResolveBatchResult | HTTPValidationError; };
   };
+  "/api/console/overview": {
+    GET: { parameters: Array<{ [key: string]: unknown; }>; request: undefined; response: ConsoleOverview | HTTPValidationError; };
+  };
   "/api/contact-types": {
     GET: { parameters: Array<{ [key: string]: unknown; }>; request: undefined; response: undefined; };
   };
@@ -800,7 +827,7 @@ export interface ApiPaths {
     GET: { parameters: Array<{ [key: string]: unknown; }>; request: undefined; response: HTTPValidationError; };
   };
   "/api/feature-rollouts": {
-    GET: { parameters: Array<{ [key: string]: unknown; }>; request: undefined; response: FeatureRolloutList; };
+    GET: { parameters: Array<{ [key: string]: unknown; }>; request: undefined; response: FeatureRolloutList | HTTPValidationError; };
   };
   "/api/feature-rollouts/{flag_key}": {
     DELETE: { parameters: Array<{ [key: string]: unknown; }>; request: undefined; response: FeatureRolloutEntry | HTTPValidationError; };
@@ -1032,7 +1059,7 @@ export interface ApiPaths {
     GET: { parameters: Array<{ [key: string]: unknown; }>; request: undefined; response: HTTPValidationError; };
   };
   "/api/platform/organisations": {
-    GET: { parameters: Array<{ [key: string]: unknown; }>; request: undefined; response: PlatformOrganisationList; };
+    GET: { parameters: Array<{ [key: string]: unknown; }>; request: undefined; response: PlatformOrganisationList | HTTPValidationError; };
     POST: { parameters: Array<{ [key: string]: unknown; }>; request: PlatformOrganisationCreate; response: PlatformOrganisationChanged | HTTPValidationError; };
   };
   "/api/platform/organisations/{organisation_id}": {
@@ -1040,6 +1067,9 @@ export interface ApiPaths {
   };
   "/api/platform/organisations/{organisation_id}/billing": {
     GET: { parameters: Array<{ [key: string]: unknown; }>; request: undefined; response: BillingAccount | HTTPValidationError; };
+  };
+  "/api/platform/organisations/{organisation_id}/entitlements": {
+    GET: { parameters: Array<{ [key: string]: unknown; }>; request: undefined; response: PlatformEntitlements | HTTPValidationError; };
   };
   "/api/platform/organisations/{organisation_id}/invitation": {
     POST: { parameters: Array<{ [key: string]: unknown; }>; request: Decision; response: PlatformOrganisationChanged | HTTPValidationError; };
@@ -1232,6 +1262,9 @@ export interface ApiPaths {
   "/api/score-imports/providers": {
     GET: { parameters: Array<{ [key: string]: unknown; }>; request: undefined; response: undefined; };
   };
+  "/api/score-imports/template.xlsx": {
+    GET: { parameters: Array<{ [key: string]: unknown; }>; request: undefined; response: HTTPValidationError; };
+  };
   "/api/score-imports/{import_id}": {
     GET: { parameters: Array<{ [key: string]: unknown; }>; request: undefined; response: HTTPValidationError; };
   };
@@ -1369,6 +1402,9 @@ export interface ApiPaths {
   };
   "/api/workspaces/{workspace_id}/lead-context": {
     POST: { parameters: Array<{ [key: string]: unknown; }>; request: LeadContextInput; response: LeadContext | HTTPValidationError; };
+  };
+  "/api/workspaces/{workspace_id}/leave-preview": {
+    POST: { parameters: Array<{ [key: string]: unknown; }>; request: LeaveSimulationInput; response: LeaveSimulation | HTTPValidationError; };
   };
   "/api/workspaces/{workspace_id}/observations/{observation_id}/evidence": {
     POST: { parameters: Array<{ [key: string]: unknown; }>; request: RequirementEvidenceInput; response: RequirementEvidence | HTTPValidationError; };

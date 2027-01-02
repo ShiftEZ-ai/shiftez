@@ -26,7 +26,7 @@ from sqlalchemy.orm import defer, load_only
 from sqlalchemy.orm.attributes import set_committed_value
 from apps.api import models as m
 from apps.api.auth import Actor, current_roles, department_roles, roles_of
-from apps.api.services import duty_reminders, generation_sequence, published_cover_alerts
+from apps.api.services import duty_reminders, event_delivery, generation_sequence, published_cover_alerts
 from apps.api.services import last_word
 from apps.api.services.archive_effect import on_final, withheld
 from apps.api.services.common import may_name_swap
@@ -68,8 +68,11 @@ from packages.domain.time import aware
 from packages.domain.solver_resume import paused_cycle_collection
 from packages.domain.worker_contract import JOB_LEASE_SECONDS
 from packages.contracts import schemas as s
+from packages.contracts.notification_audiences import PARENT_NOTICE_KINDS
 from packages.contracts.schemas import AutoscheduleBestScore, FEEDBACK_LIMITS, REQUEST_STAGE_LABELS, RecoveryWait
 from apps.process_memory import memory_probe as _memory_probe, release_memory
+from apps.api import metrics
+from .metrics_server import worker_metrics_server
 from . import organisation_faults
 from .failure_logging import database_was_away, failure_code, job_exception_fields, preparation_input_fields
 from .orderly_stop import HandedOver, OrderlyStop
@@ -192,24 +195,22 @@ def describe(db, event, publication, identity, *, wishes=None, rota_label=None, 
             message += f" in {event.payload['resolved_in']}"
         return "Your feedback was updated", message + ". Open My feedback for the details."
     if publication:
+        name = rota_label
+        if name is None:
+            from apps.api.services.common import neutral_rota_name
+            workspace = db.get(m.Workspace, publication.workspace_id)
+            name = neutral_rota_name(db, workspace) if workspace else f"Version {publication.sequence}"
         changes = (event.payload.get('person_changes') or {}).get(identity.person_id)
         if changes:
             zone = publication.snapshot.get('timezone', 'UTC')
             goes_on = [('', duty_text(duty, zone)) for duty in changes.get('goes_on', ())]
             was, now = duty_changes_text(changes, zone)
             suffix = ' A newer rota has since replaced this version.' if not publication.current else ''
-            # SW3-B-08: the rota is named (a person can be on several).
-            from apps.api.services.common import neutral_rota_name
-            workspace = db.get(m.Workspace, publication.workspace_id)
-            name = rota_label or (neutral_rota_name(workspace.name) if workspace else f"Version {publication.sequence}")
             if goes_on and not changes['removed'] and not changes['added']:
                 return f'Your duty in {name} goes on', notification_summary('', goes_on,
                     ' The rota was archived. This duty stays yours, and in Schedule, until it ends.')
             return f'Your duties in {name} changed', notification_summary('', [('Was: ', was), ('Now: ', now), *(
                 ('Goes on until it ends: ', words) for _, words in goes_on)], suffix + ' Open Schedule for the full change.')
-        workspace = db.get(m.Workspace, publication.workspace_id)
-        from apps.api.services.common import neutral_rota_name
-        name = rota_label or (neutral_rota_name(workspace.name) if workspace else f"Version {publication.sequence}")
         if not publication.current:
             return f"{name} was replaced", "A newer version of this rota is published. Open Schedule for the current duties."
         return f"{name} published", "The rota is final. Open Schedule or Home to see your duties." + wish_line(db, publication, identity, wishes)
@@ -316,6 +317,10 @@ def describe(db, event, publication, identity, *, wishes=None, rota_label=None, 
     if event.kind == "review" and event.payload.get("action") == "published_limit_missed":
         from apps.api.services import published_limit_notices
         return published_limit_notices.describe(db, event)
+    if event.kind == "review" and event.payload.get("action") == "no_eligible_approver":
+        role = s.ROLE_LABELS[event.payload["role"]]
+        return "Approval needs another reviewer", (
+            f"An administrator can give another person the {role} role. Open Schedule to check the review.")
     if event.kind == "review":
         workspace = review_workspace or _get(db, m.Workspace, event.payload.get("workspace_id"))
         if event.payload.get("action") == "submitted":
@@ -486,7 +491,9 @@ def swaps_summary(publication, assignment_id):
 
 
 def recipients_of(db, event, publication, roles, identities=None):
-    """Who is told about an event. Planners hear about everything; staff only about what involves them."""
+    """Also used when checking a previously queued push or email just before sending."""
+    if event.kind not in PARENT_NOTICE_KINDS:
+        return set()
     if event.kind == duty_reminders.KIND:
         iid = event.payload['recipient_id']
         return {iid} if 'staff' in roles.get(iid, ()) and (identities is None or iid in identities) else set()
@@ -522,7 +529,16 @@ def recipients_of(db, event, publication, roles, identities=None):
         author = event.payload["recipient_id"]
         planners = {iid for iid, held in roles.items() if "coordinator" in held and (identities is None or iid in identities)}
         return {author} & planners or planners
-    if event.kind == "review" and event.payload.get("action") == "published_limit_missed":
+    if event.kind == "review" and event.payload.get("action") in {"published_limit_missed", "no_eligible_approver"}:
+        if event.payload["action"] == "no_eligible_approver":
+            from apps.api.services.reviews import review_approver_warning
+            workspace = _get(db, m.Workspace, event.payload.get("workspace_id"))
+            if (workspace is None or workspace.department_id != event.department_id
+                    or workspace.content_revision != event.payload["content_revision"]):
+                return set()
+            warning = review_approver_warning(db, workspace)
+            if not warning or warning["step_key"] != event.payload["blocked_step"]:
+                return set()
         active = set(db.scalars(select(m.Identity.id).where(
             m.Identity.id.in_(roles), m.Identity.disabled.is_(False)))) if identities is None else set(identities)
         return {iid for iid, held in roles.items() if iid in active and "coordinator" in held}
@@ -617,22 +633,23 @@ def recipients_of(db, event, publication, roles, identities=None):
 
 
 def publication_labels(db, publication):
-    """(swappers, label naming them, neutral label) for a swap amendment's publication; None for any other rota."""
+    """(swappers, label naming them, neutral label) for all recipients in one delivery batch."""
     from apps.api.services.common import SWAP_NAME_READERS, neutral_rota_name, rota_names
     swap = db.scalar(select(m.SwapRequest).where(m.SwapRequest.workspace_id == publication.workspace_id))
-    workspace = db.get(m.Workspace, publication.workspace_id) if swap else None
+    workspace = db.get(m.Workspace, publication.workspace_id)
     if workspace is None:
         return None
+    neutral = neutral_rota_name(db, workspace)
+    if swap is None:
+        return set(), neutral, neutral
     named = rota_names(db, SWAP_NAME_READERS, None, {workspace.id: workspace.name})[workspace.id]
-    return {swap.proposer_person_id, swap.recipient_person_id}, named, neutral_rota_name(workspace.name)
+    return {swap.proposer_person_id, swap.recipient_person_id}, named, neutral
 
 
 def deliver_notifications(db, event, *, roles=None, identities=None, cover_duty=None):
     from apps.api.services import notification_audience
     if event.kind == "event":
-        from apps.api.services import event_delivery
-        event_delivery.deliver(db, event)
-        return
+        return event_delivery.deliver(db, event)
     content = _get(db, m.DepartmentContent, event.payload.get("content_id")) if event.kind == "announcement" else None
     if event.kind == "announcement" and (content is None or content.kind != "link"):
         from apps.api.services import announcements, audiences
@@ -785,8 +802,9 @@ def dispatch_pending(engine):
     return departments
 
 
-# After this long a pass goes on to other work. The next one starts with the organisation that then waited longest.
+# After this long a pass goes on to other work. Organisations it didn't reach get first turn if still due.
 DISPATCH_SECONDS = 30
+_notices_waiting = WeakKeyDictionary()
 
 
 def dispatch_due(engine):
@@ -804,15 +822,18 @@ def dispatch_due(engine):
             reminders.setdefault(db.get(m.Department, reminder['department_id']).organisation_id, []).append(reminder)
         organisations = organisations_to_notify(db)
     departments, started, resting = set(), time.monotonic(), organisation_faults.resting(engine, 'notices')
-    for organisation_id in dict.fromkeys([*organisations, *checks, *reminders]):
+    due = dict.fromkeys([*organisations, *checks, *reminders])
+    # A slow rollback or a paged event can leave the same organisation oldest for many passes.
+    waiting = [org for org in _notices_waiting.pop(engine, ()) if org in due]
+    order = list(dict.fromkeys([*waiting, *due]))
+    for index, organisation_id in enumerate(order):
         if organisation_id in resting:
             continue
         _touch_alive_file()
         bound = organisation_engine(engine, organisation_id)
         cover, remind = checks.get(organisation_id, ()), reminders.get(organisation_id, ())
         try:
-            departments |= (retry_write(bound, lambda db: dispatch_batch(db, limit, cover_checks=cover, reminders=remind))
-                            if cover or remind else retry_write(bound, dispatch_batch))
+            departments |= _dispatch_organisation(bound, limit, cover, remind, started)
         except Exception as exc:
             if organisation_faults.failed(engine, 'notices', organisation_id, exc, 'notice_dispatch_failed',
                                           one_may_fill_the_disk=True):
@@ -822,6 +843,7 @@ def dispatch_due(engine):
         else:
             organisation_faults.passed(engine, 'notices')
         if time.monotonic() - started >= DISPATCH_SECONDS:
+            _notices_waiting[engine] = order[index + 1:]
             break
     organisation_faults.finished(engine, 'notices')
     return departments
@@ -840,10 +862,52 @@ def swap_notice_outdated(db, event):
     return row is not None and (effective_status(db, row) not in AGREED_STATES or cannot_be_approved(db, row))
 
 
-def dispatch_batch(db, limit=None, *, cover_checks=(), reminders=()):
-    """One organisation's bounded transaction, retaining per-event savepoints and retry evidence.
+def _dispatch_organisation(bound, limit, cover, remind, started):
+    """Keep shared reads on the normal path. A deferred constraint can fail only at commit,
+    after all parent savepoints succeeded. Retry that batch in separate, re-claimed transactions."""
+    try:
+        return (retry_write(bound, lambda db: dispatch_batch(db, limit, cover_checks=cover, reminders=remind))
+                if cover or remind else retry_write(bound, dispatch_batch))
+    except SQLAlchemyError as exc:
+        if organisation_faults.everyones(exc):
+            raise
+        log.warning('notice_batch_rolled_back', extra={'error_code': type(exc).__name__})
 
-    The transaction names the organisation. One that names none yet takes the organisation that waited longest."""
+    departments, candidates = retry_write(bound, lambda db: _prepare_dispatch(db, limit, cover, remind))
+    for index, candidate in enumerate(candidates):
+        # Even when COMMIT took the whole pass, isolate one parent before yielding.
+        if index and time.monotonic() - started >= DISPATCH_SECONDS:
+            break
+        # The lock was released at commit. A concurrent worker, edit or Undo wins.
+        query = _due_parents(bound.get_execution_options()['rota_organisation_id']).where(
+            m.Outbox.id == candidate.id, m.Outbox.revision == candidate.revision)
+        try:
+            departments |= retry_write(bound, lambda db, query=query: _deliver_parents(db, list(db.scalars(query))))
+        except SQLAlchemyError as exc:
+            if organisation_faults.everyones(exc):
+                raise
+            code = type(exc).__name__
+
+            def mark(db, query=query, code=code):
+                event = db.scalar(query)
+                if event is None:
+                    return set()
+                _notice_failed(db, event, code)
+                return {event.department_id}
+
+            departments |= retry_write(bound, mark)
+    return departments
+
+
+def _due_parents(organisation_id):
+    return (select(m.Outbox).where(
+        m.Outbox.department_id.in_(select(m.Department.id).where(m.Department.organisation_id == organisation_id)),
+        m.Outbox.state.in_(["queued", "retry"]), m.Outbox.kind.not_in(('email', 'push', 'push_test')),
+        m.Outbox.payload["audience_pending"].as_boolean().is_not(True), not_paused(m.Outbox.department_id),
+        m.Outbox.next_attempt_at <= m.now()).order_by(m.Outbox.created_at).with_for_update(skip_locked=True))
+
+
+def _prepare_dispatch(db, limit, cover_checks, reminders):
     if limit is None:
         limit = (db.get_bind().get_execution_options().get("rota_write_settings") or Settings()).worker_batch_size
     require_current_schema(db)
@@ -852,7 +916,7 @@ def dispatch_batch(db, limit=None, *, cover_checks=(), reminders=()):
     if organisation_id is None:
         organisation_id = next(iter(organisations_to_notify(db)), None)
         if organisation_id is None:
-            return set()
+            return set(), []
         bind_organisation(db, organisation_id)
     from . import cover_alerts
     if cover_checks:
@@ -862,37 +926,70 @@ def dispatch_batch(db, limit=None, *, cover_checks=(), reminders=()):
     reconciled = announcements.reconcile(db, organisation_id)
     event_departments = event_service.reconcile(db, organisation_id)
     reconciled |= event_departments
-    events = list(db.scalars(select(m.Outbox).where(
-        m.Outbox.department_id.in_(select(m.Department.id).where(m.Department.organisation_id == organisation_id)),
-        m.Outbox.state.in_(["queued", "retry"]), m.Outbox.kind.not_in(('email', 'push', 'push_test')),
-        m.Outbox.payload["audience_pending"].as_boolean().is_not(True), not_paused(m.Outbox.department_id),
-        m.Outbox.next_attempt_at <= m.now()).order_by(m.Outbox.created_at).limit(limit).with_for_update(skip_locked=True)))
+    for department in reconciled:
+        live.signal(db, department, scope="inbox", id=department)
+        if department in event_departments:
+            live.signal(db, department, scope="catalogue", id="events")
+            live.signal(db, department, scope="availability")
+    return reconciled, list(db.scalars(_due_parents(organisation_id).limit(limit)))
+
+
+def dispatch_batch(db, limit=None, *, cover_checks=(), reminders=()):
+    """One organisation's locked batch, with a complete nested transaction per parent."""
+    departments, events = _prepare_dispatch(db, limit, cover_checks, reminders)
+    return departments | _deliver_parents(db, events)
+
+
+def _notice_failed(db, event, code):
+    from . import cover_alerts
+    event.attempts += 1
+    now = m.now()
+    deadline = cover_alerts.retry_until(event) if event.kind == published_cover_alerts.KIND else None
+    if code == 'UNKNOWN_OUTBOX_KIND':
+        event.state = 'failed'
+    elif deadline is not None:
+        event.state = 'retry' if now < deadline else 'superseded'
+    else:
+        event.state = 'failed' if event.attempts >= 5 else 'retry'
+    event.last_error = code
+    delay = timedelta(seconds=min(3600, 2 ** min(event.attempts, 12)))
+    event.next_attempt_at = min(now + delay, deadline) if deadline else now + delay
+    event.revision += 1
+    log.warning('outbox_dispatch_failed', extra={'outbox_id': event.id, 'attempts': event.attempts,
+                                                  'state': event.state, 'error_code': code})
+    live.signal(db, event.department_id, scope='inbox', id=event.department_id)
+
+
+def _deliver_parents(db, events):
+    from . import cover_alerts
     cover_duties = cover_alerts.prepare(db, events)
-    recipients, departments = {}, set(reconciled)
+    recipients, departments = {}, set()
     for event in events:
         try:
-            if event.kind == duty_reminders.KIND:
-                # Fresh per event, just before its own Inbox insert: an earlier event in this batch cannot
-                # carry a stale assignment, consent or lead, and a failed check retries only this event.
-                with db.begin_nested():
-                    cover_duties[event.id] = duty_reminders.resolve(
-                        db, event.department_id, {event.id: event.payload}).get(event.id)
-            cover_duty = cover_duties.get(event.id)
-            if isinstance(cover_duty, Exception):
-                raise cover_duty
-            if ((event.kind == published_cover_alerts.KIND and (cover_duty is None or aware(cover_duty.shift.start) <= m.now()))
-                    or (event.kind == duty_reminders.KIND and (cover_duty is None or aware(event.payload['duty_start']) <= m.now()))
-                    or withheld(db, event)
-                    or (event.kind == 'swap' and swap_notice_outdated(db, event))):
-                event.state, event.last_error = 'superseded', None
-                event.revision += 1
-                continue
-            if last_word.waits(db, event):
-                event.next_attempt_at = m.now() + timedelta(seconds=1)
-                continue
             with db.begin_nested():
+                if event.kind not in PARENT_NOTICE_KINDS:
+                    _notice_failed(db, event, 'UNKNOWN_OUTBOX_KIND')
+                    departments.add(event.department_id)
+                    continue
+                cover_duty = cover_duties.get(event.id)
+                if event.kind == duty_reminders.KIND:
+                    # Fresh for each reminder: a previous delivery cannot carry stale consent or assignment.
+                    cover_duty = duty_reminders.resolve(db, event.department_id, {event.id: event.payload}).get(event.id)
+                if isinstance(cover_duty, Exception):
+                    raise cover_duty
+                if ((event.kind == published_cover_alerts.KIND and (cover_duty is None or aware(cover_duty.shift.start) <= m.now()))
+                        or (event.kind == duty_reminders.KIND and (cover_duty is None or aware(event.payload['duty_start']) <= m.now()))
+                        or withheld(db, event)
+                        or (event.kind == 'swap' and swap_notice_outdated(db, event))):
+                    event.state, event.last_error = 'superseded', None
+                    event.revision += 1
+                    continue
+                if last_word.waits(db, event):
+                    event.next_attempt_at = m.now() + timedelta(seconds=1)
+                    continue
+                occurrences = None
                 if event.kind in {"announcement", "event"}:
-                    deliver_notifications(db, event)
+                    occurrences = deliver_notifications(db, event)
                 elif event.kind == duty_reminders.KIND:
                     # One recipient: read its roles now rather than the department's batch-wide bindings.
                     iid = event.payload['recipient_id']
@@ -914,28 +1011,20 @@ def dispatch_batch(db, limit=None, *, cover_checks=(), reminders=()):
                 with db.begin_nested():
                     pwa.queue_for_event(db, event)
                 from .email_delivery import queue
-                queue(db, event)
-            event.state, event.last_error = "available_in_app", None
-            event.attempts += 1
+                queue(db, event, occurrences=occurrences)
+                if event.kind == 'event' and event_delivery.CURSOR in event.payload and occurrences:
+                    # Progress is not a failed try. The cursor commits with receipts and both child queues.
+                    event.state, event.last_error = 'queued', None
+                else:
+                    event.state, event.last_error = 'available_in_app', None
+                    event.attempts += 1
+                event.revision += 1
+                live.signal(db, event.department_id, scope="inbox", id=event.id)
         except Exception as exc:
             if organisation_faults.everyones(exc):
-                raise  # it says nothing about this notice: no try is counted, and the whole batch is delivered again
-            # No private payloads or raw exception messages enter operator-visible logs.
-            event.attempts += 1
-            event.state = "failed" if event.attempts >= 5 else "retry"
-            event.last_error = type(exc).__name__
-            event.next_attempt_at = m.now() + timedelta(seconds=min(3600, 2 ** event.attempts))
-            log.warning("outbox_dispatch_failed", extra={"outbox_id": event.id, "kind": event.kind, "attempts": event.attempts,
-                                                         "state": event.state, "error_code": event.last_error})
-        event.revision += 1
+                raise  # No attempt is charged for a fault of the whole database.
+            _notice_failed(db, event, type(exc).__name__)
         departments.add(event.department_id)
-        live.signal(db, event.department_id, scope="inbox", id=event.id)
-    for department in departments:
-        if department in reconciled:
-            live.signal(db, department, scope="inbox", id=department)
-        if department in event_departments:
-            live.signal(db, department, scope="catalogue", id="events")
-            live.signal(db, department, scope="availability")
     return departments
 
 
@@ -1742,6 +1831,12 @@ def tries_base(job):
     return (job.search_control or {}).get('attempts_before_requeue', 0) if job.kind == 'generation' else 0
 
 
+def is_retry(job):
+    """Before claiming, count only failed tries of the current continuation or sequence step."""
+    base = tries_base(job)
+    return job.attempts - base - handed_over_since(handed_over_entry(job), base) > 0
+
+
 MAX_ATTEMPT_HISTORY = 10
 
 
@@ -2042,6 +2137,14 @@ def claim_job(db, *, kinds=None, first=(), switched_off=()):
     department = db.get(m.Department, job.department_id)
     organisation_id = department.organisation_id
     bind_organisation(db, organisation_id)
+    from apps.api.services.organisation_usage import admit_job
+    admission = admit_job(db, organisation_id, job.kind, exclude_job_id=job.id)
+    if not admission.allowed:
+        job.status, job.error_code, job.completed_at = 'failed', admission.code, m.now()
+        job.progress = job_progress_record(job.progress)
+        job.revision += 1
+        live.signal(db, live.job_topic(job.department_id, job.id), scope='jobs', id=job.id)
+        return None
     if not department.score_check_enabled and benchmark_job(db, job.id):
         return None  # queued or switched off since switched_off_jobs looked; the next pass leaves it out
     if job.kind == 'generation' and (damaged_search_control(job, snapshot=job.input_snapshot)
@@ -2091,6 +2194,7 @@ def claim_job(db, *, kinds=None, first=(), switched_off=()):
     if job.kind == 'validation' and expire_validation(db, m.Job.id == job.id, started_at):
         live.signal(db, live.job_topic(job.department_id, job.id), scope='jobs', id=job.id)
         return None
+    retry = is_retry(job)
     attempt = db.scalar(update(m.Job).where(
         m.Job.id == job.id, m.Job.status == 'queued', m.Job.attempts == job.attempts,
         m.Job.worker_id.is_not_distinct_from(job.worker_id),
@@ -2124,7 +2228,7 @@ def claim_job(db, *, kinds=None, first=(), switched_off=()):
         # preparation begins; the persisted row remains the source of truth.
         live.signal(db, live.job_topic(job.department_id, job.id), scope="jobs", id=job.id)
     return {"id": job.id, "kind": job.kind, "input": job.input_snapshot, "input_fingerprint": job.input_fingerprint,
-            "attempt": attempt,
+            "attempt": attempt, "retry": retry,
             "department_id": job.department_id, "requested_by": job.requested_by, "lease_started": lease_started,
             "organisation_id": organisation_id,
             "queued_at": job.created_at,
@@ -2407,7 +2511,7 @@ def finish_job(db, claim, result, error, *, progress=None, error_detail=None, fe
             'stale' if error and error.startswith('STALE_') else 'failed',
             error or 'ACCESS_REVOKED', 'The active scheduling step did not finish')
         generation_sequence.finish(db, job, outcome)
-        return True
+        return job.status, job.error_code
     if job.kind == 'generation':
         from .generation_evidence import persist_completed_candidate_evidence
 
@@ -2457,7 +2561,7 @@ def finish_job(db, claim, result, error, *, progress=None, error_detail=None, fe
                         value = _encoded_json_literal(dialect, value.replace(completed_at_token, completed_at_iso))
                     setattr(job, key, value)
             live.signal(db, live.job_topic(job.department_id, job.id), scope="jobs", id=job.id)
-        return True
+        return job.status, job.error_code
     if job.kind == 'feasibility' and result is not None and not error:
         raise ValueError('Feasibility proof must be staged before completion')
     if feasibility_projection is not None:
@@ -2565,7 +2669,7 @@ def finish_job(db, claim, result, error, *, progress=None, error_detail=None, fe
     if job.kind in {'validation', 'merge_apply'} and not error:
         live.signal(db, job.department_id, scope="workspace", id=job.workspace_id,
                     job_id=job.id if job.kind == 'validation' else None)
-    return True
+    return job.status, job.error_code
 
 
 # The database has another schema than this build's, or none it can read: no job's fault.
@@ -2603,7 +2707,7 @@ def end_unstored_job(db, claim, error):
         job.result = {**job.result, 'outcome': 'failed', 'reason': 'The active scheduling step did not finish'}
         job.revision += 1
         _record_attempt(job)
-        return True
+        return job.status, job.error_code
     if job.kind != 'generation':
         job.result = None
     elif not validated_saved_proposal(job):
@@ -2625,7 +2729,7 @@ def end_unstored_job(db, claim, error):
     except Exception as exc:
         log.warning('job_end_not_told', extra={'job_id': job.id, 'kind': job.kind, 'error_code': failure_code(exc)})
     # The durable end is committed by the caller before reader invalidations are attempted.
-    return True
+    return job.status, job.error_code
 
 
 def lease_job(db, job_id):
@@ -3011,7 +3115,9 @@ PUBLISHED_LIMIT_NOTICE_SECONDS = 600  # wait until no process of an earlier rele
 PUBLISHED_LIMIT_NOTICE_BATCH = 20  # max pre-#4592 candidate publications evaluated per housekeeping tick
 PUBLISHED_LIMIT_NOTICE_PASS_SECONDS = 2  # stop scanning after this much time; resume on the next tick
 _published_limit_notices_due = WeakKeyDictionary()  # when to look, or None once done
-_published_limit_notices_progress = WeakKeyDictionary()  # engine -> [organisations_deque, after_publication_id]
+# engine -> [organisations_deque, after_publication_id, {organisation: publications whose check failed, None for all}, the
+# same of the scan before, when this one checks only those]
+_published_limit_notices_progress = WeakKeyDictionary()
 
 
 def tell_swaps_ended_earlier(engine):
@@ -3046,7 +3152,9 @@ def tell_published_limit_notices(engine, *, limit=PUBLISHED_LIMIT_NOTICE_BATCH,
     later list change, once per publication (#4619). Never alters the rota or its stored evidence.
 
     Bounded per housekeeping tick by `limit` candidate publications and `budget_seconds` wall time; unfinished
-    scans keep a per-engine cursor and resume on the next tick until every organisation finishes."""
+    scans keep a per-engine cursor and resume on the next tick until every organisation finishes. A publication or
+    organisation whose check ends in an error holds up no other, and is checked again after
+    PUBLISHED_LIMIT_NOTICE_SECONDS until it has its answer."""
     from apps.api.services import published_limit_notices
 
     started = time.monotonic()
@@ -3058,9 +3166,9 @@ def tell_published_limit_notices(engine, *, limit=PUBLISHED_LIMIT_NOTICE_BATCH,
     if progress is None:
         with transaction(engine) as db:
             organisations = deque(published_limit_notices.organisations_to_check(db))
-        progress = [organisations, None]
+        progress = [organisations, None, {}, None]
         _published_limit_notices_progress[engine] = progress
-    organisations, after_publication_id = progress
+    organisations, after_publication_id, failures, again = progress
     deadline = started + budget_seconds
     remaining = max(1, limit)
     orgs_checked = 0
@@ -3072,19 +3180,31 @@ def tell_published_limit_notices(engine, *, limit=PUBLISHED_LIMIT_NOTICE_BATCH,
         organisation_id = organisations[0]
         bound = organisation_engine(engine, organisation_id)
         _touch_alive_file()
-        with transaction(bound) as db:
-            found, next_cursor, evaluated = published_limit_notices.missed_limits_slice(
-                db, organisation_id, now, after_publication_id=after_publication_id,
-                limit=remaining, deadline=deadline)
-        if found:
-            def tell(db, batch=found):
-                require_current_schema(db)
-                return published_limit_notices.tell_missed_batch(db, batch)
-            try:
+        try:
+            with transaction(bound) as db:
+                found, next_cursor, evaluated, failed = published_limit_notices.missed_limits_slice(
+                    db, organisation_id, now, after_publication_id=after_publication_id,
+                    limit=remaining, deadline=deadline, only=again and again[organisation_id])
+            if found:
+                def tell(db, batch=found):
+                    require_current_schema(db)
+                    return published_limit_notices.tell_missed_batch(db, batch)
                 told += retry_write(bound, tell)
-            except DatabaseWriteDeferred:
-                _published_limit_notices_due[engine] = 0
+        except DatabaseWriteDeferred:
+            _published_limit_notices_due[engine] = 0
+            raise
+        except Exception as exc:
+            if organisation_faults.everyones(exc):
                 raise
+            log.warning('published_limit_notice_failed', extra={
+                'organisation_id': organisation_id, 'error_code': failure_code(exc)})
+            failures[organisation_id] = None
+            orgs_checked += 1
+            organisations.popleft()
+            progress[1] = after_publication_id = None
+            continue
+        if failed is not None:
+            failures.setdefault(organisation_id, set()).add(failed)
         orgs_checked += 1
         remaining -= evaluated
         if next_cursor is not None:
@@ -3092,7 +3212,9 @@ def tell_published_limit_notices(engine, *, limit=PUBLISHED_LIMIT_NOTICE_BATCH,
             break
         organisations.popleft()
         progress[1] = after_publication_id = None
-    if not organisations:
+    if not organisations and failures:
+        _published_limit_notices_progress[engine] = [deque(failures), None, {}, failures]  # due as set above
+    elif not organisations:
         _published_limit_notices_progress.pop(engine, None)
         _published_limit_notices_due[engine] = None
     else:
@@ -3270,7 +3392,7 @@ def prepare_deferred_generation(engine, claim, settings, *, cancelled=lambda: Fa
         if sequence_binding is not None:
             from apps.api.services.planning import draft
             draft(db, actor, workspace.id, expected_revision)
-            generation_sequence.check_previous(db, workspace, sequence_binding)
+            generation_sequence.check_previous(db, workspace, sequence_binding, job.requested_by)
         requested = generation_request_from_snapshot(workspace, prior)
         value = s.JobInput.model_validate({**requested, 'diagnostic_proposal': prior.get('diagnostic_proposal', False)})
         retained_population = prior.get('planning_population')
@@ -4024,7 +4146,12 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
             if alive and snapshot is not None:
                 state, write_options = snapshot
                 alive = checkpoint_job(db, claim, state, **write_options)
-            controls = db.scalar(select(m.Job.search_control).where(m.Job.id == claim['id'])) if alive else None
+            controls = None
+            if alive and claim['kind'] == 'generation':
+                controls = db.scalar(select(m.Job.search_control).where(m.Job.id == claim['id']))
+            elif alive:
+                # Replace the control read's autoflush before taking the lease timestamp.
+                db.flush()
             return time.monotonic(), alive, dict(controls or {})
         def renew_lease():
             nonlocal lease_deadline, search_controls
@@ -4553,15 +4680,14 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
             completed = time.monotonic()
             settle_timing = ({'settle_ms': round(max(0, (m.now() - aware(claim['queued_at'])).total_seconds()) * 1000)}
                              if claim['kind'] == 'validation' and claim.get('queued_at') else {})
-            final_error = finish_exception['error_code'] if finish_exception else error
-            if '_generation_finish' in claim:
-                final_error = claim['_generation_finish'][2][0]['error_code']
+            outcome, final_error = stored
             log.log(logging.WARNING if final_error else logging.INFO, "job_finished",
-                    extra={"job_id": claim["id"], "kind": claim["kind"], "status": "failed" if final_error else "succeeded",
+                    extra={**(finish_exception if finish_exception and error is None else {}),
+                           "job_id": claim["id"], "kind": claim["kind"], "status": outcome,
                            "error_code": final_error, "lane": lane, "duration_ms": round((completed - started) * 1000, 2),
-                           **(finish_exception if finish_exception and error is None else {}),
                            **settle_timing,
                            **({'result_persistence_seconds': completed - computed} if generation_timings else {})})
+            metrics.record_worker_job(claim["kind"], completed - started, outcome, claim["organisation_id"], retry=claim["retry"])
         finally:
             # Release both Python graphs and native CP-SAT arenas on success, failure, cancellation, or write timeout.
             stop.drop(held)
@@ -4797,6 +4923,12 @@ def main():
     engine = make_engine(settings.database_url, settings=settings)
     if engine is not None and hasattr(engine, 'execution_options'):
         engine = engine.execution_options(rota_defer_busy_writer=True, rota_write_wait_callback=_touch_alive_file)
+    port = None if args.once or args.push_only else settings.worker_metrics_port or None
+    with worker_metrics_server(settings.metrics_token, engine, WORKER_ID, port=port):
+        run_worker(args, settings, engine, solver_workers)
+
+
+def run_worker(args, settings, engine, solver_workers):
     from .score_check import run_loop
     stopped = threading.Event()
     extraction = threading.Thread(target=run_loop, args=(engine, settings, stopped),

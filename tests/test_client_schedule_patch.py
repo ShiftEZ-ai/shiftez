@@ -402,6 +402,61 @@ console.log(JSON.stringify({{dryOk,dryUntouched,dryDomSame:beforeDryDom===afterD
     assert got['failDetached'] is False
 
 
+def test_month_builds_only_kept_lines_and_redraws_a_newly_urgent_group(client_modules):
+    from .test_client_schedule_facts import gap, session, workspace
+
+    shifts = [session(key, [key]) for key in 'abcdef']
+    data = workspace(shifts, coverage=[gap(s['id'], 1, 1) for s in shifts])
+    script = FAKE_DOM + DOM_EXTRA + f"""
+const month=await import({json.dumps((client_modules / 'schedule_month.js').as_uri())});
+const {{getSchedulePatcher}}=await import({json.dumps((client_modules / 'schedule_patch.js').as_uri())});
+const data={json.dumps(data)};
+""" + """
+const day='2027-03-01', host=document.createElement('div'), opts={show:'names',cells:'names'};
+body.append(host);
+const built=[],drags=[],opens=[];
+const shown=key=>({key,name:key,hue:'teal',icon(){built.push(key);return document.createElement('i');}});
+const board=data=>({
+  data,sessions:data.shifts,ctx:{me:{},catalogues:{people:[]}},days:[day],weekStart:0,today:'',zone:'UTC',
+  density:'compact',heads:{trouble:true},legend:{mark:n=>n,tag:()=>null},
+  hooks:{editable:true,selected:new Set(),dnd:(n,p)=>drags.push(p.person_id)},
+  name:id=>id,fullName:id=>id,open:(...args)=>opens.push(args),duty:s=>shown(s.id),
+  groups:ss=>ss.map(s=>({shown:shown(s.id),sessions:[s]}))
+});
+const read=h=>h.querySelectorAll('.wl-line').map(n=>[n.dataset.session,n.getAttribute('aria-label'),n.className]);
+month.monthLayout(host,board(data),opts);
+const before=read(host),initialIcons=built.splice(0),initialDrags=drags.splice(0);
+host.querySelector('.wl-rest').click();
+// Saving d suppresses its old check. The waiting e and the new problem on f displace b and c.
+const next={...data,shifts:data.shifts.map(s=>s.id==='d'?{...s,saving:'saving'}:s),
+  workspace:{...data.workspace,validation:{...data.workspace.validation,stale_shift_ids:['d','e'],
+  findings:[{shift_id:'f',severity:'error',code:'RULE_X',message:'Fix this'}]}}};
+const patch=getSchedulePatcher(host),change={board:board(next),options:opts};
+const prepared=patch({...change,dryRun:true}),during=read(host),patched=patch(change);
+const after=read(host),patchIcons=built.splice(0);
+host.querySelectorAll('.wl-line')[2].click();
+const fresh=document.createElement('div');month.monthLayout(fresh,board(next),opts);
+const paper=document.createElement('div');month.monthLayout(paper,{...board(next),hooks:undefined},{...opts,whole:true});
+const diff=document.createElement('div');
+month.monthLayout(diff,board(next),{...opts,show:'diff',usual:()=>({start:'09:00',end:'13:00'})});
+console.log(JSON.stringify({before,initialIcons,initialDrags,opens,prepared,during,patched,after,patchIcons,
+  fresh:read(fresh),paper:read(paper),diff:read(diff)}));
+"""
+    got = _run_node(script)
+    assert [line[0] for line in got['before']] == ['a', 'b', 'c', 'd e f']
+    assert got['prepared'] and got['during'] == got['before'] and got['patched']
+    assert got['after'] == got['fresh']
+    assert [line[0] for line in got['after']] == ['a', 'e', 'f', 'b c d']
+    assert 'checking' in got['after'][1][1].lower() and 'Fix this' in got['after'][2][1]
+    assert got['opens'] == [['day', '2027-03-01', ['2027-03-01']], ['session', 'f', list('abcdef')]]
+    assert [line[0] for line in got['paper']] == list('abcdef')
+    assert got['initialIcons'] == got['initialDrags'] == list('abc')
+    assert got['patchIcons'] == list('aef')
+    # A session can have a separate line for an unusual time. Hidden IDs retain first occurrence order.
+    assert [line[0] for line in got['diff']] == ['e', 'f', 'e', 'd a b c f']
+    assert '6 more lines' in got['diff'][-1][1] and 'Must fix: Fix this' in got['diff'][-1][1]
+
+
 def test_month_layout_incremental_patch_identity_parity_and_fail_closed(client_modules):
     """schedule_layouts.patchLayout patches ONLY affected day card(s) and week header(s) in place, preserves exact DOM
     identity (`===`) on all untouched day cards, matches a fresh full monthLayout render identically, and fails closed
@@ -784,3 +839,144 @@ try{{
     }
     assert got['afterAdd'] == {'addOk': True, 'benchAffected': ['p4']}
     assert got['afterQuota'] == {'quotaOk': True, 'benchAffected': ['p2']}
+
+
+def test_week_and_month_patch_handle_disambiguated_names_and_replaced_bench_in_place(client_modules):
+    """Assigning someone who triggers short-name disambiguation on another shift patches ONLY the edited shift and
+    the disambiguated shift(s) in place (preserving untouched cells), and weekGrid still updates `.wg-bench` after
+    the bench replaces its own DOM element (e.g. choosePlace / clicking Everyone)."""
+    script = FAKE_DOM + DOM_EXTRA + f"""
+globalThis.requestAnimationFrame=f=>f();
+
+const patch=await import({json.dumps((client_modules / 'schedule_patch.js').as_uri())});
+const pw=await import({json.dumps((client_modules / 'planner_week.js').as_uri())});
+const sl=await import({json.dumps((client_modules / 'schedule_layouts.js').as_uri())});
+const pl=await import({json.dumps((client_modules / 'person_label.js').as_uri())});
+pl.useNames({{label:()=>({{parts:['short']}})}});
+
+const peopleList=[
+  {{id:'p1',first_name:'Alex',last_name:'Smith',display_name:'Alex Smith',full_name:'Alex Smith',active:true}},
+  {{id:'p2',first_name:'Sam',last_name:'Khan',display_name:'Sam Khan',full_name:'Sam Khan',active:true}},
+  {{id:'p3',first_name:'Lee',last_name:'Patel',display_name:'Lee Patel',full_name:'Lee Patel',active:true}},
+  {{id:'p4',first_name:'Sara',last_name:'Khan',display_name:'Sara Khan',full_name:'Sara Khan',active:true}},
+];
+const peopleMap=new Map(peopleList.map(p=>[p.id,p]));
+const ctx={{
+  me:{{person_id:'p1',organisation:{{timezone:'UTC',week_start:0}},roles:['coordinator']}},
+  permits:()=>true,
+  catalogues:{{
+    people:peopleList,
+    locations:[{{id:'l1',name:'Ward A'}}],
+    services:[{{id:'svc1',name:'General'}}],
+    assignment_types:[{{id:'t1',name:'Clinic AM',definition:{{}}}}],
+    categories:[],programmes:[],memberships:[],programme_memberships:[],
+  }},
+}};
+const mkShift=(id,day,people)=>({{
+  id,assignment_type_id:'t1',location_id:'l1',service_ids:['svc1'],
+  start:day+'T08:00:00Z',end:day+'T12:00:00Z',locked:false,cancelled:false,context:false,
+  type_snapshot:{{name:'Clinic AM',definition:{{requirements:[{{minimum:1}}]}}}},
+  participants:people.map((pid,i)=>({{id:id+'-a'+i,person_id:pid,team_lead:false,supervisor_person_id:null}})),
+}});
+const mkCov=(shifts)=>shifts.map(s=>({{
+  shift_id:s.id,status:s.participants.length?'covered':'gap',required:1,
+  places_needed:1,places_filled:s.participants.length,places_open:Math.max(0,1-s.participants.length),
+  scheduled:s.participants.length,available_eligible:s.participants.length,
+}}));
+
+const days=['2027-03-01','2027-03-02','2027-03-03'];
+const period={{days,unit:'week',start:days[0],end:days[2],label:'Mar 2027'}};
+const s1Base=mkShift('s1','2027-03-01',[]);
+const s2Base=mkShift('s2','2027-03-02',['p2']);
+const s3Base=mkShift('s3','2027-03-03',['p3']);
+const s1After=mkShift('s1','2027-03-01',['p4']); // Sara Khan collides with Sam Khan on s2!
+
+const changedByName=[...patch.displayedNameChangedShiftIds(
+  [s1Base,s2Base,s3Base],[s1After,s2Base,s3Base],peopleMap,false,new Set(['s1'])
+)];
+
+const data1={{
+  workspace:{{id:'w1',status:'draft',revision:1,starts_on:'2027-03-01',ends_on:'2027-03-08',
+    validation_current:true,validation:{{findings:[],coverage:mkCov([s1Base,s2Base,s3Base])}}}},
+  shifts:[s1Base,s2Base,s3Base],
+}};
+const data2={{
+  workspace:{{id:'w1',status:'draft',revision:2,starts_on:'2027-03-01',ends_on:'2027-03-08',
+    validation_current:true,validation:{{findings:[],coverage:mkCov([s1After,s2Base,s3Base])}}}},
+  shifts:[s1After,s2Base,s3Base],
+}};
+const mkHooks=()=>({{
+  name:pl.displayName,code:p=>p?.first_name||'',details(){{}},view(){{}},
+  dnd:n=>n,proposal:null,editable:true,fresh:true,selected:new Set(),onSelect(){{}},refresh:async()=>{{}},
+}});
+
+// 1. Week grid: patch in place on surname collision + after .wg-bench replaced itself.
+const benchPatchLog=[];
+const prevLook=pw.weekView.look;
+pw.weekView.look={{
+  heading(){{}},row(){{}},summary:()=>null,
+  under:()=>{{const b=document.createElement('section');b.className='wg-bench';b.dataset.gen='orig';return b;}},
+  patchUnder:(root,_host,affected)=>{{benchPatchLog.push({{gen:root.dataset.gen,affected:[...(affected||[])].sort()}});return root;}},
+  fill:()=>false,
+}};
+try{{
+  const host=document.createElement('div');body.append(host);
+  host.append(pw.weekGrid(ctx,data1,data1.shifts,period,()=>{{}},mkHooks()));
+  const cellOf=(root,sid)=>root.querySelectorAll('.wk-cell').find(c=>String(c.dataset.session||'').split(' ').includes(sid));
+  const beforeS2=cellOf(host,'s2'),beforeS3=cellOf(host,'s3');
+  const beforeS2Text=beforeS2.textContent;
+  // Simulate wb_bench redraw() (choosePlace / clicking Everyone) replacing .wg-bench with a fresh element.
+  const origBench=host.querySelector('.wg-bench');
+  const freshBench=document.createElement('section');freshBench.className='wg-bench';freshBench.dataset.gen='replaced';
+  origBench.replaceWith(freshBench);
+
+  const weekPatched=pw.patchWeekGrid(host,ctx,data2,data2.shifts,mkHooks(),false);
+  const afterS2=cellOf(host,'s2'),afterS3=cellOf(host,'s3');
+  const freshHost=document.createElement('div');body.append(freshHost);
+  freshHost.append(pw.weekGrid(ctx,data2,data2.shifts,period,()=>{{}},mkHooks()));
+
+  // 2. Month layout: same surname collision patches s1 + s2 day cards in place and keeps s3 day card ===.
+  const mHost=document.createElement('div');body.append(mHost);
+  const mView={{layout:'month',monthShow:'names',cells:'names',group:'none',then:'none',hiddenGroups:[],flipped:[],
+    sort:[],status:[],search:'',filter:null,hideEmpty:false,size:{{density:'cosy'}},shadeWeekends:true,
+    head:{{count:true,trouble:true,away:false,wish:false}},rowHead:{{icon:false,place:true,time:true}},
+    layers:{{leave:false,wishes:false}},palette:{{}},bench:{{on:'off'}}}};
+  const dims={{
+    groups:(list)=>[{{key:'all',name:'All',sessions:[...list]}}],
+    name:(_d,k)=>k,keys:()=>[],sessionKeys:()=>[],isOpen:()=>true,tint:()=>'blue',
+    icon:()=>'',hue:()=>'blue',clock:()=>'08:00',compare:()=>0,comparePeople:()=>0,trouble:()=>0,
+  }};
+  const mkMonthIn=(d)=>({{
+    ctx,data:d,sessions:d.shifts,only:{{open:false,fix:false}},days,paper:false,today:'2027-03-01',zone:'UTC',weekStart:0,
+    view:mView,legend:{{mark(){{}},tag:()=>document.createElement('span')}},name:pl.displayName,
+    change(){{}},hooks:mkHooks(),dims,empty:()=>document.createElement('div'),open(){{}},go(){{}},
+  }});
+  sl.drawLayout(mHost,mkMonthIn(data1));
+  const cardOf=(root,day)=>root.querySelectorAll('.wl-day').find(c=>c.textContent.includes(day));
+  const mBeforeS3=cardOf(mHost,'3');
+  const monthPatched=sl.patchLayout(mHost,mkMonthIn(data2),false);
+  const mAfterS3=cardOf(mHost,'3');
+
+  console.log(JSON.stringify({{
+    changedByName,
+    weekPatched,
+    s3Kept:afterS3===beforeS3,
+    s2Updated:afterS2!==beforeS2&&afterS2.textContent!==beforeS2Text,
+    s2Parity:afterS2.textContent===cellOf(freshHost,'s2').textContent,
+    benchPatchLog,
+    monthPatched,
+    mS3Kept:mAfterS3===mBeforeS3,
+  }}));
+}}finally{{
+  pw.weekView.look=prevLook;
+}}
+"""
+    got = _run_node(script)
+    assert got['changedByName'] == ['s2']
+    assert got['weekPatched'] is True
+    assert got['s3Kept'] is True
+    assert got['s2Updated'] is True
+    assert got['s2Parity'] is True
+    assert got['benchPatchLog'] == [{'gen': 'replaced', 'affected': ['p4']}]
+    assert got['monthPatched'] is True
+    assert got['mS3Kept'] is True

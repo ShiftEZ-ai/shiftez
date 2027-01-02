@@ -442,3 +442,25 @@ def test_a_submit_from_compare_your_rota_ends_in_its_dialog(browser, live_server
     finally:
         page.unroute_all(behavior='ignoreErrors')
         context.close()
+
+
+def test_submit_confirms_the_save_and_names_possible_reviewers_for_a_short_step(browser, live_server, h):
+    from .governance_support import identity, route
+
+    identity(h, 'available_reviewer', ['staff'])
+    route(h, [{'key': 'programme', 'label': 'Programme review', 'role': 'programme_lead', 'approvals_required': 2}])
+    w = h.lifecycle(h.shift(h.workspace())['workspace'], 'validate')['workspace']
+    context, page = sign_in(browser, live_server, 'coordinator', route=WEEK.format(w['id']))
+    try:
+        page.get_by_role('button', name='Submit for review…', exact=True).click()
+        dialog = page.get_by_role('dialog', name=f"Submit {w['name']} for review")
+        dialog.get_by_role('button', name='Submit for review', exact=True).click()
+        warning = page.locator('#toast-tray .toast.warning').filter(has_text='Submitted for review')
+        expect(warning).to_contain_text('Too few people can complete the next approval step (Programme review)')
+        expect(warning).to_contain_text('Programme lead role')
+        expect(warning).to_contain_text('Fictional available_reviewer')
+        assert h.detail(w)['workspace']['status'] == 'submitted'
+        warning.get_by_role('button', name='Dismiss message').click()
+        expect(warning).to_have_count(0)
+    finally:
+        context.close()

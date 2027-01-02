@@ -1,9 +1,9 @@
-import {type Legend,bidi,tagChip,rankColour,legend,LEGEND_ORDER,el,icon,hoverCard,formatDate,formatTime,toLocal,labelOf,empty,button,plural,CAPABILITY,hostLegend,readFailed,overflowMore,note,departmentToday} from './dom.js';
+import {type Legend,colourOf,bidi,tagChip,rankColour,legend,LEGEND_ORDER,el,icon,hoverCard,formatDate,formatTime,toLocal,labelOf,empty,button,plural,CAPABILITY,hostLegend,readFailed,overflowMore,note,departmentToday} from './dom.js';
 import type {LiveHost} from './autoschedule_live.js';
 import {describePerson,fullNameOf,distinctNames,paperLabels,withoutContact} from './person_label.js';
 import {get,onSessionReset,sessionChanged} from './api.js';
 import {ABSENCE_CODES,addDays,isClosed,isWeekend,findingsNow,outOfDate,checkWords} from './planner_logic.js';
-import {attachMenu,coverOf,openPlaces,openAssignment,scheduleWidths,colourRule,type WeekHooks,markOpen,markWeekend,markToday,roving,showPairs,emptyRow,waitMark} from './planner_week.js';
+import {attachMenu,coverOf,openPlaces,openAssignment,scheduleWidths,colourRule,type Band,type WeekHooks,markOpen,markWeekend,markToday,roving,showPairs,emptyRow,waitMark} from './planner_week.js';
 import {dutyColour,weekView} from './week_state.js';
 import {propertiesOf,sessionCode,itemParts,itemNodes,itemWords,itemHead,itemSaysWords,ITEM_DRAWS} from './schedule_item.js';
 import {teamOf} from './planner_teams.js';
@@ -19,6 +19,8 @@ import {leaveTypeName,causeText} from './findings.js';
 import {issueMarker,issueLabel,issueList,findingIssue,openMarkerFrom,carryIssues,type Issue} from './issue_marker.js';
 import {clashesOf,clashText} from './double_booking.js';
 import {totalsOf,totalName,totalCount,indexQuotas,quotaOver,totalText,totalLabel} from './planner_totals.js';
+import {loadButton,loadHead,personLoad} from './person_load.js';
+import {openDetails} from './details.js';
 import {timesOfDay} from './times_of_day.js';
 import {state} from './people_state.js';
 export {PEOPLE_SORTS,PEOPLE_GROUPS,peopleView} from './people_state.js';
@@ -60,6 +62,19 @@ onSessionReset(()=>{rotationCache=null;});
 
 // Wishes to work (on duty, a wanted duty) and wishes for time off (a day off, a duty to avoid) are marked apart.
 const WISH_TONE=(kind:string)=>['prefer_on','prefer_shift_type'].includes(kind)?'on':'off';
+/** Bands over several days of one row, drawn by the open look (planner_week.ts TableLook): a run of days that say the same is one band, put on
+ *  its first day once the row is whole. `onDuty`: whether it also covers the days with a duty, above it, as a rotation does where a row may grow. */
+function bandsOver(days:string[]){
+  type Day={cell:HTMLElement;day:string;same:string;band:Omit<Band,'days'>;onDuty:boolean};
+  let due:Day[]=[];
+  const run=()=>{const draw=weekView.look?.table?.band,rows=new Map<Element,Map<string,Day[]>>();const list=due;due=[];if(!draw)return;
+    for(const x of list){const row=x.cell.parentElement;if(!row||!x.onDuty&&x.cell.querySelector(':scope>:is(.pg-chip,.pg-more,.wg-duty)'))continue;
+      if(x.onDuty)row.classList.add('lanes');
+      const of=rows.get(row)||new Map<string,Day[]>();rows.set(row,of);of.set(x.same,[...(of.get(x.same)||[]),x]);}
+    for(const of of rows.values())for(const all of of.values()){all.sort((a,b)=>a.day.localeCompare(b.day));
+      for(let i=0;i<all.length;){let n=1;while(i+n<all.length&&days.indexOf(all[i+n].day)===days.indexOf(all[i].day)+n)n++;all[i].cell.append(draw({...all[i].band,days:n}));i+=n;}}};
+  return (x:Day)=>{if(!weekView.look?.table||weekView.forPrint)return;if(!due.length)queueMicrotask(run);due.push(x);};
+}
 /** Leave and wishes on a person × day grid (D80): People × Days (its Layers switch) and the codes/counts grid (the view's
  *  Leave and wishes property). Leave comes from recorded availability, never a private reason, read once per availability
  *  revision; a cell drawn before it arrives is marked when it does (even while the page is still built off-screen; a page
@@ -76,10 +91,12 @@ export function leaveLayer(ctx:Context,data:WorkspaceData,key:Legend,zone:string
   const awayOn=(away:DatedLeave[],d:string)=>{const on=away.filter(a=>a.first<=d&&d<=a.last);
     return (on.find(a=>a.row.counts_as_unavailable)||on[0])?.row;};
   // Its type shows as far as the department's leave setting allows (findings.ts leaveTypeName).
-  const markLeave=(cell:HTMLElement,a:Row)=>{
+  const over=bandsOver(days);
+  const markLeave=(cell:HTMLElement,a:Row,day:string)=>{
     const block=a.counts_as_unavailable!==false,name=leaveTypeName(a);
     const words=block?'On leave or away'+(name?' · '+name:''):`${name||'Leave'} · does not block duties`;
     cell.classList.add(block?'leave':'leave-soft');cell.setAttribute('data-tip',words);
+    over({cell,day,same:String(a.id),band:{kind:block?'leave':'leave-soft',words:'Away'+(name?' · '+name:''),hue:''},onDuty:false});
     // A rotation is named only on a day with no leave (rotationLayer).
     const rot=cell.querySelector(':scope>.pg-rot');if(rot){const said=cell.getAttribute('aria-label');if(said)cell.setAttribute('aria-label',said.replace(' · '+rot.getAttribute('aria-label'),''));rot.remove();}
     const pt=cell.querySelector<HTMLElement>(':scope>.pg-pt[data-own]');if(pt){pt.setAttribute('aria-label',pt.dataset.own!);pt.dataset.tip=pt.dataset.own!;}  // so PT no longer names it
@@ -97,7 +114,7 @@ export function leaveLayer(ctx:Context,data:WorkspaceData,key:Legend,zone:string
       let away=leaveOf.get(row.person_id);if(!away)leaveOf.set(row.person_id,away=[]);
       away.push({row,first:toLocal(row.start,zone).slice(0,10),last:toLocal(new Date(Date.parse(row.end)-1).toISOString(),zone).slice(0,10)});}
     if(r.availability_partial)status.replaceChildren(note(TERMS.leaveIncomplete,'warning'));
-    for(const {cell,pid,day} of cells){const away=leaveOf.get(pid),a=away&&awayOn(away,day);if(a)markLeave(cell,a);}};
+    for(const {cell,pid,day} of cells){const away=leaveOf.get(pid),a=away&&awayOn(away,day);if(a)markLeave(cell,a,day);}};
   const read=async():Promise<boolean>=>{
     status.replaceChildren();
     try{
@@ -126,7 +143,7 @@ export function leaveLayer(ctx:Context,data:WorkspaceData,key:Legend,zone:string
       cell.append(mark);},
     /** The same person and day can appear in several expanded groups. */
     leave(cell:HTMLElement,pid:string,day:string){if(!on)return;cells.push({cell,pid,day});
-      const away=leaveOf.get(pid),a=away&&awayOn(away,day);if(a)markLeave(cell,a);},
+      const away=leaveOf.get(pid),a=away&&awayOn(away,day);if(a)markLeave(cell,a,day);},
   };
 }
 
@@ -149,9 +166,9 @@ export function rotationLayer(ctx:Context,key:Legend,days:string[],on:boolean){
   const cacheKey=`${ctx.me.identity_id}|${start}|${end}|${o.input_revision}|${o.availability_revision}`;
   const cells:[HTMLElement,string,string,boolean][]=[];
   let items:Map<string,TimelineItem[]>|null=null;
-  // The new look names a rotation once and lets its line run on, again each week; every day still says it to a screen reader.
-  let run={pid:'',next:'',short:'',n:0};
-  const shortOf=new Map((ctx.catalogues.rotation_types||[]).map(r=>[r.id,r.short_name as string|undefined]));
+  // The new look draws a rotation as one band over its days; every free day still says it to a screen reader.
+  const over=bandsOver(days);
+  const types=new Map((ctx.catalogues.rotation_types||[]).map(r=>[String(r.id),r]));
   const covers=(x:TimelineItem,d:string)=>x.starts_on<=d&&(!x.ends_on||d<x.ends_on);
   const ptKey=()=>el('span',{class:'pg-pt','aria-hidden':'true'},'PT');
   // A cell with a name of its own (the grid of codes) says it there: that name replaces what the cell holds.
@@ -160,12 +177,12 @@ export function rotationLayer(ctx:Context,key:Legend,days:string[],on:boolean){
     const mine=(items?.get(pid)||[]).filter(x=>covers(x,d));
     const r=mine.find(x=>x.kind==='rotation');
     let rot:HTMLElement|null=null;
+    const type=r&&types.get(String(r.details?.rotation_type_id)),hue=r&&weekView.look?.table&&!weekView.forPrint?colourOf(type,String(type?.id||r.label)):'';
+    if(r&&hue)over({cell,day:d,same:r.id,band:{kind:'rot',words:r.label,hue},onDuty:!oneLine});
     if(r&&!cell.querySelector(':scope>.pg-chip')&&!cell.classList.contains('leave')&&!cell.classList.contains('leave-soft')){
-      const short=shortOf.get(String(r.details?.rotation_type_id))||r.label,words='Rotation · '+r.label;
-      cell.prepend(rot=key.mark(el('span',{class:'pg-rot',role:'img','aria-label':words,'data-tip':words},short),'rot:'+short,el('span',{class:'pg-rot','aria-hidden':'true'},short),short===r.label?'Rotation':words,2));
-      say(cell,words);
-      run={pid,next:addDays(d,1),short,n:run.pid===pid&&run.next===d&&run.short===short?run.n+1:0};
-      if(weekView.look&&!weekView.forPrint)rot.classList.add(run.n%7?'on':'named');}
+      const short=String(type?.short_name||'')||r.label,words='Rotation · '+r.label;
+      cell.prepend(rot=key.mark(el('span',{class:'pg-rot',role:'img','aria-label':words,'data-tip':words},short),'rot:'+short,el('span',{class:'pg-rot'+(hue?' duty-'+hue:''),'aria-hidden':'true'},short),short===r.label?'Rotation':words,2));
+      say(cell,words);if(hue)rot.classList.add('said');}
     if(!mine.some(x=>x.kind==='protected_time'))return;
     const kept=mine.filter(x=>x.kind==='protected_time').map(x=>x.label).filter(x=>x&&x!=='Protected time');
     const words=['Protected time',...new Set(kept)].join(' · ');
@@ -217,7 +234,7 @@ export function peopleTimeline(ctx:Context,data:WorkspaceData,visible:Row[],hook
   const props=propertiesOf(weekView.props,'chip'),pairs=showPairs('chip');
   const today=departmentToday();
   const byPerson=new Map<string,{shift:Row;p:Row}[]>();
-  for(const s of visible)for(const p of s.participants){if(!byPerson.has(p.person_id))byPerson.set(p.person_id,[]);byPerson.get(p.person_id)!.push({shift:s,p});}
+  for(const s of visible)for(const p of s.participants){if(weekView.look?.leaves?.(s as unknown as Row,p as unknown as Row))continue;if(!byPerson.has(p.person_id))byPerson.set(p.person_id,[]);byPerson.get(p.person_id)!.push({shift:s,p});}
   // A person's must-fix findings on a session, as the one issue item (issue_marker.ts; UIUX-AUDIT L5: no "!" chip of its own).
   const issues=dutyIssues(w);
   // A breach of the person's own rule (a quota) with its cause: said on their row in words, the cause on hover and in
@@ -298,6 +315,8 @@ export function peopleTimeline(ctx:Context,data:WorkspaceData,visible:Row[],hook
     // On screen the browser styles and lays out a person's row only near the view (app.css .far-rows).
     const grid=el('div',{class:'people-grid'+(uniform?' uniform':'')+(weekView.forPrint?'':' far-rows'),role:'grid','aria-label':'Duties by person and day'});grid.style.setProperty('--days',String(days.length));
     grid.style.setProperty('--totals',String(totals.length));grid.classList.toggle('no-totals',!totals.length);
+    // The new look draws each total as its own bar and number (person_load.ts); paper and today's look keep the words.
+    const dressed=!!weekView.look?.load&&!weekView.forPrint,largest=new Map<string,number>(),mostOf=(key:string)=>{let m=largest.get(key);if(m===undefined)largest.set(key,m=Math.max(0,...people.map(p=>key==='hours'?hours.get(p.id)||0:totalCount(key,byPerson.get(p.id)||[],zone,src.times))));return m;};
     const totalClass=(key:string)=>key==='hours'?'pg-hours':'pg-tot';
     // A chip is its duty type's code and hue, and Colour by's entry (dom.ts legend): one stamp for this grid's own chips and
     // the live auto-schedule view's (LiveHost.stamp; null: an open place), so a live chip is keyed like a drawn one.
@@ -310,9 +329,11 @@ export function peopleTimeline(ctx:Context,data:WorkspaceData,visible:Row[],hook
     hostLegend(grid,key);  // the rule map's exception marks in this grid are this key's entries
     (grid as LiveHost).stamp=(n,s,p)=>{if(s===null){openKey(n);return;}const x=shiftOf.get(s);if(x)stampChip(n,x,p);};
     (grid as LiveHost).quotaOf=quotaOf;
+    const redrawHours=new WeakMap<HTMLElement,(n:number)=>void>();if(dressed){(grid as LiveHost).hours=(cell,n)=>redrawHours.get(cell)?.(n);(grid as LiveHost).moved=pid=>{for(const f of unlisted.get(pid)||[])f();unlisted.delete(pid);};}
+    const unlisted=new Map<string,(()=>void)[]>();
     grid.append(el('div',{class:'pg-row pg-head',role:'row'},el('div',{class:'pg-name',role:'columnheader'},plural(people.length,'person','people')),
       ...days.map(d=>{const we=isWeekend(d);return tag((n=>(we&&markWeekend(key,n),d===today&&markToday(key,n),n))(el('div',{class:'pg-day'+(we?' weekend':'')+(d===today?' today':'')+ctxCls(d),role:'columnheader','aria-label':formatDate(d,zone)},el('small',{},new Intl.DateTimeFormat('en-GB',{weekday:days.length>10?'narrow':'short',timeZone:'UTC'}).format(new Date(d+'T12:00:00Z'))),el('span',{},String(Number(d.slice(8)))))),{kind:'day',label:dayTitle(d),day:d,days:[d],shifts:visible.filter(s=>toLocal(s.start,zone).slice(0,10)===d).map(s=>s.id)},{pin:true});}),
-      ...totals.map(t=>el('div',{class:totalClass(t.key),role:'columnheader'},totalName(t.key,src)))));
+      ...totals.map(t=>el('div',{class:totalClass(t.key),role:'columnheader'},dressed?loadHead([totalName(t.key,src)]):totalName(t.key,src)))));
     scheduleWidths(grid,{row:grid.querySelector<HTMLElement>(':scope>.pg-head>.pg-name'),col:grid.querySelector<HTMLElement>(':scope>.pg-head>.pg-day'),colKey:'date'});
     // Open places, a row under the dates: where a place filled by auto-schedule visibly comes from (dashed, as the
     // Week view's "+ 1 open place"). Only while some day has one.
@@ -383,11 +404,12 @@ export function peopleTimeline(ctx:Context,data:WorkspaceData,visible:Row[],hook
           // its name says the first duty as the chip does.
           if(more){
             const m=overflowMore(items.length-1,['duty','duties'],{of:`for ${fullNameOf(person)} on ${formatDate(d,zone)}`,all:items.length,cls:'link-button pg-more',title:'Duties',
-              list:()=>[...items.map(({shift,p})=>{const b=el('button',{type:'button',class:'link-button'},`${shift.type_snapshot.name} · ${formatTime(p.start,zone)}–${formatTime(p.end,zone)}${shift.cancelled?' · cancelled':''}`);
+              list:()=>[...items.map(({shift,p})=>{const b=el('button',{type:'button',class:'link-button'},`${shift.type_snapshot.name} · ${formatTime(p.start,zone)}–${formatTime(p.end,zone)}${shift.cancelled?' · cancelled':''}${shift.locked&&!shift.context?' · locked':''}`);
                 b.addEventListener('click',e=>openDuty(e,shift,p));return b;}),...(cell.dataset.pt?[el('span',{class:'pg-pop-pt'},cell.dataset.pt)]:[])]});
             const first=items[0].shift,chip=cell.querySelector(':scope>.pg-chip')!;
             const fold=el('span',{class:'pg-fold','aria-hidden':'true'},sessionCode(ctx,first));fold.classList.add('duty-'+stampChip(fold,first,person.id));
-            m.prepend(fold);m.setAttribute('aria-label',m.getAttribute('aria-label')+' · '+chip.getAttribute('aria-label'));
+            const locked=items.slice(1).filter(({shift})=>shift.locked&&!shift.context).length;
+            m.prepend(fold);m.setAttribute('aria-label',m.getAttribute('aria-label')+' · '+chip.getAttribute('aria-label')+(locked?locked>1?` · ${locked} locked`:' · locked':''));
             const own=dutyProblems(issues,first,person.id),held=items.slice(1).flatMap(({shift})=>dutyProblems(issues,shift,person.id));
             carryIssues(m,held,{title:fullNameOf(person),key,wait:items.slice(1).some(({shift})=>old.has(String(shift.id)))?{mark:waitMark(data.workspace,key),words:checkWords(data.workspace).toLowerCase()}:null});
             const rest=m.querySelector(':scope>.iss-mark');
@@ -412,8 +434,12 @@ export function peopleTimeline(ctx:Context,data:WorkspaceData,visible:Row[],hook
           const cell=el('div',{class:totalClass(t.key)+(over?' over':''),role:'gridcell','data-total':t.key,
             ...(t.key==='hours'?{'data-hours':n,'data-of':q?Math.max(1e-9,q.amount):'','data-target':q?q.amount:''}:{}),
             'aria-label':label,title:match?label:undefined},
-            over?icon('alert'):null,q&&match?.period?el('small',{},'Rota quota '):null,
-            el('span',{},mine.length||q?totalText(t.key,n,q?.amount):'—'),bar);
+            ...(dressed?[]:[over?icon('alert'):null,q&&match?.period?el('small',{},'Rota quota '):null,
+            el('span',{},mine.length||q?totalText(t.key,n,q?.amount):'—'),bar]));
+          const counted=(now:number,drawn:number,moved=false)=>{const x=personLoad(t.key,now,mine,{zone,src,services:ctx.catalogues.services||[],match,drawn,moved});cell.classList.toggle('over',x.over);return loadButton(x,mostOf(t.key),fullNameOf(person),()=>openDetails({kind:'person',id:person.id}));};
+          if(dressed){const own=q?(t.key==='hours'?hoursIn(person.id):totalCount(t.key,mine,zone,src.times)):n;cell.removeAttribute('title');cell.removeAttribute('aria-label');cell.append(counted(own,own));
+            unlisted.set(person.id,[...(unlisted.get(person.id)||[]),()=>cell.replaceChildren(counted(t.key==='hours'?Number(cell.dataset.hours)-n+own:own,own,true))]);
+            if(t.key==='hours')redrawHours.set(cell,now=>cell.replaceChildren(counted(now-n+own,own,true)));}
           if(over)key.mark(cell,'over',el('span',{class:'pg-tot-key','aria-hidden':'true'},icon('alert'),el('span',{class:'pg-bar over lg-bar'},el('span',{}))),'Over target');
           row.append(cell);
         }

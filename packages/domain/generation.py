@@ -81,8 +81,15 @@ from .staffing_combinations import CODE as STAFFING_COMBINATION_TARGET
 # 98: reserved engine tuple for PR #5372 after syncing origin/main.
 # 99: day pairing limits, weekday and slot rotation, and quota numbers that other duties change.
 # 100: preserve unlocked bookings with typed reasons in Rebalance (#5344).
-# 103: preserve planner-chosen roles during rebalance and plan supervision by them (#5585).
-ALGORITHM_VERSION = "bounded-greedy-103"
+# 101: post-midnight hours stay counted on a dated quota line's last night (#4669).
+# 106: recheck placements made with mixed regular and extra-cover revisions (#6243).
+# 117: recheck lead and handover coverage in the booked mode (#6256).
+# 118: recheck supervision credit in each participant's booked mode (#6254).
+# 120: explicit eligible-duty quotas use the planned dates across linked rotas (#6248).
+# 122: exact regular workload exemptions use nominal days and skip exempt credits (#6248).
+# 123: count duties once per date-set occurrence (#6248).
+# 131: preserve planner-chosen roles during rebalance and plan supervision by them (#5585).
+ALGORITHM_VERSION = "bounded-greedy-131"
 # Person-level errors that only the person's own duties decide (overlap, rest, travel, transitions, hours and duty limits).
 OWN_DUTY_CODES = {'TIME_OVERLAP', 'MIN_REST', 'TRAVEL_BUFFER', 'FORBIDDEN_TRANSITION', 'MAX_HOURS', 'MAX_DUTIES',
                   'CONSECUTIVE_DAYS', 'CONSECUTIVE_WEEKENDS', DAY_PAIRING_CODE, *DUTY_RUN_CODES.values()}
@@ -1938,7 +1945,8 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
         data.get('generation_options', data.get('generation_defaults')) or {}).model_dump(mode='json')
     focus = set(data["focus_ids"])
     selected = set(selected_session_ids(data))
-    shifts = [s for s in data["shifts"] if s["id"] in focus & selected and not inactive(s)]
+    targets = focus & selected
+    shifts = [s for s in data["shifts"] if s["id"] in targets and not inactive(s)]
     period = data['workspace']
     from .solver_rules import session_span_days
     if session_span_days(shifts) > MANIFEST['max_period_days'] + 1:
@@ -2248,7 +2256,6 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
     lead_turns = counted_turns = None
     count_lead_turns()
 
-    focus_ids = set(data['focus_ids'])
     lead_times = defaultdict(list)
     zone_name = data['organisation']['timezone']
     from .patterns import day_of as _day_of, duty_alternation_context, duty_alternation_leeway
@@ -2330,7 +2337,7 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
 
     def index_turn(shift, participant, *, remove=False):
         from .fairness import goal_applies
-        if shift['id'] not in focus_ids or inactive(shift):
+        if shift['id'] not in focus or inactive(shift):
             return
         pid, a, b = participant['person_id'], aware(participant['start']), aware(participant['end'])
         shift_day = _day_of(a, zone_name)
@@ -2794,7 +2801,7 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
                 a, b = aware(shift['start']), aware(shift['end'])
                 displaced = [(s, p) for s, p in history[pid] if overlaps(a, b, aware(p['start']), aware(p['end']))]
                 if displaced and (period.get('base_publication_id')
-                        or any(s['locked'] or s['id'] not in focus & selected or keep_assignment(data, s, p) for s, p in displaced)):
+                        or any(s['locked'] or s['id'] not in targets or keep_assignment(data, s, p) for s, p in displaced)):
                     continue
                 supervision = definition.get("supervision")
                 participation, source = candidate_role(shift, pid, a, b)
@@ -3032,7 +3039,7 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
     summary = {**replacement_summary(data, removals), 'work_limits': rota_work_limits(data)}
     if any(s['type_snapshot']['definition'].get('extra_cover', False) for s in shifts if s['id'] in focus):
         from .solver_summary import summarise
-        summary.update(summarise(data, validation, [], focus & selected, trial_limit=0))
+        summary.update(summarise(data, validation, [], targets, trial_limit=0))
     return {"status": "unknown_time_limit" if timed_out else "candidate_feasible" if validation["valid"] else "candidate_with_gaps",
             "algorithm_version": ALGORITHM_VERSION, "input_fingerprint": snapshot["fingerprint"],
             **({'_try_transition_protection': True} if protected_pairs and not protect_transitions else {}),

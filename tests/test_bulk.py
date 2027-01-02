@@ -64,14 +64,16 @@ def test_a_directory_edit_checks_each_rota_once_and_a_person_who_stops_is_checke
     payload = people_change(h)
     once = preview(h, "coordinator", payload)
     assert len(calls) == 1
-    # The comparison is the one two whole checks give.
-    monkeypatch.setattr(catalogue_preview, "check_inputs", lambda data: object())
-    twice = preview(h, "coordinator", payload)
+
+    def full_checks(before, after, *, evaluate, **options):
+        return evaluate(before, **options), evaluate(after, **options)
+
+    with monkeypatch.context() as reference:
+        reference.setattr(catalogue_preview, "evaluate_workspace_impact", full_checks)
+        twice = preview(h, "coordinator", payload)
     assert len(calls) == 3
     assert [impact["workspace_id"] for impact in once["impacts"]] == [draft["id"]]
     assert once["impacts"] == twice["impacts"] and once["rows"] == twice["rows"] and once["warnings"] == twice["warnings"]
-    monkeypatch.undo()
-    monkeypatch.setattr(catalogue_preview, "evaluate", lambda *args, **kwargs: calls.append(1) or real(*args, **kwargs))
     calls.clear()
     payload["items"][0]["changes"] = [{"field": "active", "value": False}]
     preview(h, "coordinator", payload)
@@ -102,6 +104,34 @@ def test_bulk_preview_rollback_apply_idempotency_and_undo(h):
         assert db.scalar(select(func.count()).select_from(m.AuditEvent).where(m.AuditEvent.action == "bulk.apply")) == 2
         history = list(db.scalars(select(m.DefinitionHistory).where(m.DefinitionHistory.batch_id == reply["batch_id"])))
         assert len(history) == 2
+
+
+def test_bulk_leave_reports_approval_request_as_waiting(h):
+    from .test_rotation_leave_policy import resident
+
+    resident(h, policy='needs_approval')
+    start, end = '2026-10-04T08:00:00+02:00', '2026-10-04T12:00:00+02:00'
+    items = [
+        {'payload': {'person_id': h.seed['people'][0], 'kind': 'recorded_leave',
+                     'start': start, 'end': end, 'private_reason': 'Synthetic approval request'}},
+        {'payload': {'person_id': h.seed['people'][1], 'kind': 'recorded_leave',
+                     'start': start, 'end': end, 'private_reason': 'Synthetic recorded leave'}},
+    ]
+    payload = {'item_kind': 'availability.record', 'items': items, 'reason': 'Synthetic bulk leave'}
+
+    checked = preview(h, 'coordinator', payload)
+    assert checked['counts']['waiting'] == 1
+    assert checked['counts']['ready'] == 1
+
+    applied = h.command('coordinator', 'bulk.apply', payload)
+    assert applied['counts']['waiting'] == 1
+    assert applied['counts']['changed'] == 1
+    assert [row['result'] for row in applied['items']] == ['waiting', 'changed']
+    request, saved = (row['record'] for row in applied['items'])
+    h.command('coordinator', **applied['undo'])
+    with transaction(h.app.state.engine) as db:
+        assert db.get(m.RequestRecord, request['id']).status == 'withdrawn'
+        assert db.get(m.Availability, saved['id']).retracted
 
 
 def test_bulk_people_updates_batch_contact_and_tag_reads(h):

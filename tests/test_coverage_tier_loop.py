@@ -670,6 +670,9 @@ def test_validator_required_cover_deficit_matches_the_coverage_receipt(h, monkey
     assert bool(warnings) is mismatch
     assert coverage.get('solver_inconsistency', False) is mismatch
     assert coverage['proven_optimal'] is not mismatch
+    expected_raw = 'FEASIBLE' if mismatch else 'OPTIMAL'
+    assert result['weighted_status'] == result['solver_status'] == expected_raw
+    assert result['optimality_proven'] is False
     if warnings:
         assert 'required cover' in warnings[0]
 

@@ -1,6 +1,6 @@
 import './signin_cover.js';  // first: every part of the app uses this file, so its listeners are heard before any other
 import {TERMS,UNLINKED_STAFF} from './terms.js';
-import {adoptPicker,closeOrphanPicker,enhanceSelects,openPicker,LONG_LIST} from './picker.js';
+import {adoptPicker,closeOrphanPicker,enhanceSelects,openPicker,selectKeywords,LONG_LIST} from './picker.js';
 import {sameControl,type ControlKey} from './focus_key.js';
 import type {NotPerson,Catalogues} from './types.js';
 import type {TableViewDefaults} from './generated.js';
@@ -13,105 +13,13 @@ import {PRIVATE} from './feedback_capture.js';
 import {WEEKEND_START_DEFAULT,WEEKEND_DAYS_DEFAULT,CAPABILITIES,PERMISSIONS,ROLE_NAMES,ROLE_LABELS,HONORIFIC_DEFAULTS,NAME_PARTICLE_DEFAULTS,PERSON_CODE_MAX} from './generated.js';
 import {staleFault} from './stale_bundle.js';
 import {brand,brandKnown,brandLogo,emblemImage} from './brand.js';
-const iconPaths = {
-  // Something deviates from the general rule here (an exception, an override, a rota-only change).
-  fork:'M6 3v12M18 9a3 3 0 1 0 0-6 3 3 0 0 0 0 6ZM6 21a3 3 0 1 0 0-6 3 3 0 0 0 0 6Zm12-12a9 9 0 0 1-9 9',
-  // Switch off (a destructive action that keeps the record: power, not a bin).
-  power:'M12 3v8M6.4 6.4a8 8 0 1 0 11.2 0',
-  calendar:'M8 3v4m8-4v4M4 10h16M5 5h14a1 1 0 0 1 1 1v14H4V6a1 1 0 0 1 1-1Z',
-  team:'M8 3v4m8-4v4M4 10h16M5 5h14a1 1 0 0 1 1 1v14H4V6a1 1 0 0 1 1-1ZM8 14h.01M12 14h.01M16 14h.01M8 17h.01M12 17h.01',
-  route:'M6 3a3 3 0 1 0 0 6 3 3 0 0 0 0-6Zm12 12a3 3 0 1 0 0 6 3 3 0 0 0 0-6ZM6 9v3a3 3 0 0 0 3 3h6',
-  grid:'M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z',
-  clock:'M12 8v5l3 2M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z',
-  // Something to drag (a palette chip).
-  grip:'M9 6h.01M15 6h.01M9 12h.01M15 12h.01M9 18h.01M15 18h.01',
-  // The Timeline layout: bars of different lengths on rows.
-  timeline:'M4 6h9M8 12h10M6 18h8',
-  // Leave and other time away (lucide "plane").
-  plane:'M17.8 19.2 16 11l3.5-3.5C21 6 21.5 4 21 3c-1-.5-3 0-4.5 1.5L13 8 4.8 6.2c-.5-.1-.9.1-1.1.5l-.3.5c-.2.5-.1 1 .3 1.3L9 12l-2 3H4l-1 1 3 2 2 3 1-1v-3l3-2 3.5 5.3c.3.4.8.5 1.3.3l.5-.2c.4-.3.6-.7.5-1.2Z',
-  people:'M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2m20 0v-2a4 4 0 0 0-3-3.87M13 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0Zm4-3.87a4 4 0 0 1 0 7.75',
-  rules:'m4 6 2 2 3-4m3 3h8M4 13l2 2 3-4m3 3h8M4 20l2 2 3-4m3 3h8',
-  settings:'M4 7h16M4 17h16M8 4v6m8 4v6',
-  inbox:'M4 4h16l2 13v3H2v-3L4 4Zm-2 13h6l2 3h4l2-3h6',
-  upload:'M12 16V3m-5 5 5-5 5 5M4 16v5h16v-5',
-  chart:'M4 3v18h17M8 16v-5m5 5V7m5 9V4',
-  scale:'M12 3v18M8 21h8M5 7h14M5 7l-3 7a3 3 0 0 0 6 0L5 7Zm14 0-3 7a3 3 0 0 0 6 0l-3-7Z',
-  swap:'M4 7h16m-4-4 4 4-4 4M20 17H4m4-4-4 4 4 4',
-  book:'M12 5v16M3 3h5a4 4 0 0 1 4 4 4 4 0 0 1 4-4h5v16h-5a4 4 0 0 0-4 2 4 4 0 0 0-4-2H3Z',
-  shield:'M12 3 3 7v5c0 5 9 9 9 9s9-4 9-9V7l-9-4Zm-4 9 3 3 5-6',
-  history:'M3 3v6h6M3 9a9 9 0 1 1 0 6m9-8v5l3 2',
-  plus:'M12 4v16M4 12h16',
-  filter:'M4 6h16M7 12h10m-7 6h4',
-  sort:'M8 3v18m-4-4 4 4 4-4M16 21V3m-4 4 4-4 4 4',
-  chevronLeft:'m15 5-7 7 7 7',
-  chevronRight:'m9 5 7 7-7 7',
-  edit:'M4 20h4L19 9l-4-4L4 16v4M13.5 6.5l4 4',
-  lock:'M7 10V7a5 5 0 0 1 10 0v3M5 10h14v11H5z',
-  check:'m4 12 5 5L20 6',
-  play:'m7 4 14 8-14 8Z',
-  pause:'M8 5v14M16 5v14',
-  close:'m6 6 12 12M6 18 18 6',
-  search:'M21 21l-5-5M18 10a8 8 0 1 1-16 0 8 8 0 0 1 16 0Z',
-  sun:'M12 4V2M12 22v-2M4.9 4.9 3.5 3.5M20.5 20.5l-1.4-1.4M4 12H2M22 12h-2M4.9 19.1l-1.4 1.4M20.5 3.5l-1.4 1.4M16 12a4 4 0 1 1-8 0 4 4 0 0 1 8 0Z',
-  moon:'M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5Z',
-  monitor:'M3 5h18v11H3zM8 20h8M12 16v4',
-  phone:'M7 2h10a1 1 0 0 1 1 1v18a1 1 0 0 1-1 1H7a1 1 0 0 1-1-1V3a1 1 0 0 1 1-1ZM11 18h2',
-  pin:'M9 4h6l-1 6 4 3v2H6v-2l4-3-1-6ZM12 15v6',
-  // A place on a duty (Home's next duty).
-  place:'M12 21s7-6.3 7-11.5a7 7 0 0 0-14 0C5 14.7 12 21 12 21ZM14.5 9.5a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0Z',
-  chevronUp:'m7 15 5-5 5 5',
-  chevronDown:'m6 9 6 6 6-6',
-  logout:'M15 4h4v16h-4M10 8l-4 4 4 4M6 12h10',
-  bell:'M6 8a6 6 0 1 1 12 0c0 7 3 9 3 9H3s3-2 3-9M10.3 21a1.94 1.94 0 0 0 3.4 0',
-  keyboard:'M3 6h18v12H3zM7 10h.01M11 10h.01M15 10h.01M7 14h10',
-  help:'M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18ZM9.5 9a2.5 2.5 0 1 1 3.5 2.3c-.6.3-1 .9-1 1.6M12 17h.01',
-  star:'M12 3l2.5 5 5.5.8-4 3.9.9 5.5L12 15.6 7.1 18.2l.9-5.5-4-3.9 5.5-.8Z',
-  sliders:'M4 7h9M17 7h3M4 17h3M11 17h9M15 5v4M9 15v4',
-  bookmark: 'M6 3h12v18l-6-4-6 4z',
-  layers:'M12 3 2 8l10 5 10-5-10-5ZM2 16l10 5 10-5',
-  sparkle:'M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M5.6 18.4l2.1-2.1M16.3 7.7l2.1-2.1',
-  menu:'M4 6h16M4 12h16M4 18h16',
-  dots:'M5 12h.01M12 12h.01M19 12h.01',
-  alert:'M12 9v4M12 17h.01M10.3 3.9 2.4 18a2 2 0 0 0 1.7 3h15.8a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0Z',
-  // The could-improve issue marker (issue_marker.ts): a circle, so its shape differs from must fix's triangle (WCAG 1.4.1).
-  notice:'M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0ZM12 8v5M12 16.5h.01',
-  printer:'M6 9V3h12v6M6 18H4v-7h16v7h-2M8 14h8v7H8z',
-  download:'M12 4v11m-5-5 5 5 5-5M5 20h14',
-  trash:'M4 7h16M10 11v6m4-6v6M9 7V4h6v3M6 7l1 13h10l1-13',
-  send:'M21 3 10 14M21 3l-7 18-4-7-7-4Z',
-  directory:'M4 4h16v16H4zM8 9h8M8 13h8M8 17h5',
-  leave:'M3 7h18M7 3v4m10-4v4M5 5h14v15H5zM9 13l2 2 4-4',
-  // Pages in the sidebar, each a shape of its own (lucide "house", "hand" and "settings"): Home is not the logo's grid,
-  // Requests not a second calendar, Configuration not a third list of lines.
-  home:'M15 21v-8a1 1 0 0 0-1-1h-4a1 1 0 0 0-1 1v8M3 10a2 2 0 0 1 .709-1.528l7-5.999a2 2 0 0 1 2.582 0l7 5.999A2 2 0 0 1 21 10v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z',
-  hand:'M18 11V6a2 2 0 0 0-4 0M14 10V4a2 2 0 0 0-4 0v2M10 10.5V6a2 2 0 0 0-4 0v8M18 8a2 2 0 1 1 4 0v6a8 8 0 0 1-8 8h-2c-2.8 0-4.5-.86-5.99-2.34l-3.6-3.6a2 2 0 0 1 2.83-2.82L7 15',
-  gear:'M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2zM15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0Z',
-  eye:'M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12ZM15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0Z',
-  eyeOff:'M3 3l18 18M10.6 5.1A10 10 0 0 1 12 5c6.5 0 10 7 10 7a17 17 0 0 1-3.2 4M6.6 6.6C3.8 8.4 2 12 2 12s3.5 7 10 7c1.6 0 3-.4 4.3-1M9.9 9.9a3 3 0 0 0 4.2 4.2',
-  copy:'M8 8h12v12H8zM4 16V4h12',
-  clipboard:'M9 3h6v4H9zM9 5H5v16h14V5h-4',
-  reset:'M3 3v6h6M3 9a9 9 0 1 1 0 6',
-  undo:'M9 14 4 9l5-5M4 9h11a5 5 0 0 1 0 10h-3',
-  redo:'m15 14 5-5-5-5m5 5H9a5 5 0 0 0 0 10h3',
-  // Test environment (footer): a lab flask.
-  flask:'M9 3h6M10 3v6L4.5 18.5A1.7 1.7 0 0 0 6 21h12a1.7 1.7 0 0 0 1.5-2.5L14 9V3M7 15h10',
-  palette:'M12 21a9 9 0 1 1 9-9c0 2-1.5 3-3 3h-2a2 2 0 0 0-1 3.7A1.5 1.5 0 0 1 12 21ZM7.5 11h.01M10 7.5h.01M14.5 7.5h.01',
-  // Count (conditions.ts): one count for all the values (a pill holding them), or one count for each (separate boxes).
-  together:'M8.5 6h7a6 6 0 0 1 0 12h-7a6 6 0 0 1 0-12ZM8 12h.01M12 12h.01M16 12h.01',
-  each:'M2.5 8h5v8h-5zM9.5 8h5v8h-5zM16.5 8h5v8h-5z',
-  // Feedback: a speech bubble (send feedback), a marked spot, a camera (capture the screen), a link out (GitHub).
-  message:'M21 12a8 8 0 0 1-11.6 7.1L4 21l1.9-5.4A8 8 0 1 1 21 12Z',
-  target:'M4 8V4h4M16 4h4v4M20 16v4h-4M8 20H4v-4M9 12h6M12 9v6',
-  camera:'M3 8h4l2-3h6l2 3h4v12H3zM12 17a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7Z',
-  external:'M14 4h6v6M20 4l-9 9M18 14v6H4V6h6',
-  // Single-pointer resize actions (table columns and docked side panels).
-  widen:'M8 8l-4 4 4 4M16 8l4 4-4 4M4 12h16',
-  narrow:'M4 8l4 4-4 4M20 8l-4 4 4 4M12 5v14',
-} as const;
-export type IconName=keyof typeof iconPaths;
+import {icon,SVG_NS,type IconName} from './icons.js';
+import {EXTERNAL_MARK,LEGEND_KIND_ORDER,LEGEND_KIND_TITLE,LEGEND_MARK_DEFAULTS,LEGEND_ORDER,markOrder,type LegendItem,type LegendKind,type LegendMarkItem,type LegendMarkPatch,type MarkKey,type MarkMode} from './marks.js';
+export {icon,type IconName};
+export {EXTERNAL_MARK,LEGEND_KIND_ORDER,LEGEND_MARK_DEFAULTS,LEGEND_ORDER,markOrder,type LegendItem,type LegendKind,type LegendMarkItem,type LegendMarkPatch,type MarkKey,type MarkMode};
 /** An SVG element with its attributes and children (the small charts: Fairness, the auto-schedule run). */
 export function svg<K extends keyof SVGElementTagNameMap>(tag:K,attrs:Record<string,string|number>={},...kids:Node[]):SVGElementTagNameMap[K]{
-  const n=document.createElementNS('http://www.w3.org/2000/svg',tag);for(const [k,v] of Object.entries(attrs))n.setAttribute(k,String(v));n.append(...kids);return n;
+  const n=document.createElementNS(SVG_NS,tag);for(const [k,v] of Object.entries(attrs))n.setAttribute(k,String(v));n.append(...kids);return n;
 }
 /** A sparkline of scores: the line and its last point, on 0–100 unless a range is given; the label says the numbers. */
 export function sparkline(values:number[],label:string,lo=0,hi=100):SVGSVGElement{
@@ -120,13 +28,6 @@ export function sparkline(values:number[],label:string,lo=0,hi=100):SVGSVGElemen
   if(values.length>1)s.append(svg('polyline',{points:values.map((v,i)=>`${x(i)},${y(v)}`).join(' '),class:'fx-spark-line'}));
   if(values.length)s.append(svg('circle',{cx:x(values.length-1),cy:y(values[values.length-1]),r:3,class:'fx-spark-dot'}));
   return s;
-}
-export function icon(name: IconName): SVGSVGElement {
-  const svg = document.createElementNS('http://www.w3.org/2000/svg','svg');
-  for (const [key,value] of Object.entries({class:'icon',viewBox:'0 0 24 24',fill:'none',stroke:'currentColor','stroke-linecap':'round','stroke-linejoin':'round','aria-hidden':'true',focusable:'false','data-icon':name})) svg.setAttribute(key,value);
-  const path = document.createElementNS(svg.namespaceURI,'path');
-  path.setAttribute('d',iconPaths[name]);svg.append(path);
-  return svg;
 }
 
 export type Child = Node | string | number | null | undefined | false;
@@ -230,32 +131,39 @@ function codeWords(displayName: string): {given: string[]; last: string; fam: st
   const last = w.pop()||'';
   return {given: w, last, fam: codeRules.ignoreAl ? familyStem(last) : last};
 }
+// Letters of any script (an Arabic-only name gets Arabic initials); a saved code is still A–Z and 0–9.
+const codeCharacters = (word: string) => word.toUpperCase().replace(/[^\p{L}\p{N}]/gu,'');
+function codeFromWords({given,last,fam}: ReturnType<typeof codeWords>): string {
+  if (!fam) return '';
+  return codeCharacters(given.length>=2 ? given[0][0]+given[1][0]+fam[0] : (given[0]||last)[0]+(fam[0]||'')+(fam[1]||''));
+}
 /** Automatic 3-letter person code: first + middle + family initial, or first + two family letters; no title or particle. */
 export function autoCode(displayName: string): string {
-  const {given,last,fam} = codeWords(displayName);
-  if (!fam) return '';
-  // Letters of any script (an Arabic-only name gets Arabic initials); a saved code is still A–Z and 0–9.
-  return (given.length>=2 ? given[0][0]+given[1][0]+fam[0] : (given[0]||last)[0]+(fam[0]||'')+(fam[1]||'')).toUpperCase().replace(/[^\p{L}\p{N}]/gu,'');
+  return codeFromWords(codeWords(displayName));
 }
-/** The saved-code contract's length, so an automatic code is one a person could also save. */
 /** Clash candidates in order: the base, a later family letter, a digit, then the first letter and a number as long as
  *  the contract allows (about 100,000 per initial). Lazy: a crowd of look-alike names costs only what it uses. */
-function* codeCandidates(base: string, fam: string) {
+function* codeCandidates(base: string, fam: string, nextSuffix: Map<string,number>) {
+  yield base;
   const two = base.slice(0,2);
-  yield base; for (const c of fam.slice(2)) yield two+c; for (const d of '23456789') yield two+d;
-  for (let n = 10; 1+String(n).length <= PERSON_CODE_MAX; n++) yield base[0]+n;
+  for (const c of codeCharacters(fam).slice(2)) yield two+c;
+  for (const d of '23456789') yield two+d;
+  // Each number tried is already taken or assigned now, and codes stay taken for this list.
+  const initial = base[0];
+  for (let n = nextSuffix.get(initial) ?? 10; 1+String(n).length <= PERSON_CODE_MAX; n++) {
+    nextSuffix.set(initial, n+1);
+    yield initial+n;
+  }
 }
 /** Codes for a whole department: saved codes win, then automatic codes, with clashes resolved by using a later
  * family letter (Pavel Cooper RAL, Clara Lewis RAS) and, failing that, a number. */
 export function uniqueCodes(people: {id: string; display_name?: string; short_code?: string}[]): Map<string,string> {
-  const out = new Map<string,string>(), taken = new Set<string>();
+  const out = new Map<string,string>(), taken = new Set<string>(), nextSuffix = new Map<string,number>();
   for (const p of people) if (p.short_code) { out.set(p.id, p.short_code); taken.add(p.short_code); }
   for (const p of [...people].filter(p=>!p.short_code).sort((a,b)=>String(a.display_name).localeCompare(String(b.display_name)))) {
-    const base = autoCode(p.display_name||''); if (!base) continue;
-    // The same family word autoCode used, so a clash tries every later letter of it.
-    const fam = codeWords(p.display_name||'').fam.toUpperCase().replace(/[^\p{L}\p{N}]/gu,'');
+    const words = codeWords(p.display_name||''), base = codeFromWords(words); if (!base) continue;
     let code = base;
-    if (codeRules.unique) for (const c of codeCandidates(base, fam)) if (!taken.has(c)) { code = c; break; }
+    if (codeRules.unique) for (const c of codeCandidates(base, words.fam, nextSuffix)) if (!taken.has(c)) { code = c; break; }
     out.set(p.id, code); taken.add(code);
   }
   return out;
@@ -340,25 +248,6 @@ export const rankColour=(id:string):string=>!id?'slate':liveRankColours.get(id)
 /** A small coloured tag chip, Notion style: the same tag always gets the same colour. */
 // A tag chip names itself (its words are its meaning): exempt from the legend guard.
 export const tagChip=(text:string)=>el('span',{class:`tag-chip duty-${colourOf(undefined,text.toLowerCase())}`,'data-lg-self':'','data-ctip':text},el('span',{class:'chip-text'},bidi(text)));
-/** One legend registry entry (shared contract for marks, services, duties, days and status).
- *  `short`: a service's pill label, a duty code, or a mark's short code. `colour`: a palette token name. */
-export type LegendKind='service'|'duty'|'mark'|'day'|'status';
-export type LegendItem={kind:LegendKind;key:string;label:string;short:string;colour:string;on?:boolean;order?:number};
-export type LegendMarkItem=LegendItem&{kind:'mark';on:boolean;order:number};
-export type LegendMarkPatch={kind?:'mark';key:string;short?:string;label?:string;colour?:string;on?:boolean;order?:number};
-export const LEGEND_KIND_ORDER:LegendKind[]=['service','duty','mark','day','status'];
-const KIND_TITLE:Record<LegendKind,string>={service:'Services',duty:'Duty',mark:'Marks',day:'Days',status:'Status'};
-const DEFAULT_LEGEND_MARKS=[
-  {kind:'mark',key:'tr',short:'TR',label:'Trainee',colour:'violet',on:true,order:0},
-  {kind:'mark',key:'sup',short:'SUP',label:'Supervisor',colour:'teal',on:true,order:1},
-  {kind:'mark',key:'lead',short:'TL',label:'Team lead',colour:'indigo',on:true,order:2},
-  {kind:'mark',key:'ot',short:'OT',label:'Overtime',colour:'amber',on:true,order:3},
-] as const satisfies readonly LegendMarkItem[];
-export type MarkKey=typeof DEFAULT_LEGEND_MARKS[number]['key'];
-/** Someone from outside, as every sheet and the saved page mark them; no department changes this one. */
-export const EXTERNAL_MARK:LegendItem=Object.freeze({kind:'mark',key:'ext',short:'E',label:'External',colour:'slate',on:true,order:4});
-/** Immutable defaults for the shared legend mark registry (one source for marks and legends). */
-export const LEGEND_MARK_DEFAULTS:readonly Readonly<LegendMarkItem>[]=Object.freeze(DEFAULT_LEGEND_MARKS.map(m=>Object.freeze({...m})));
 const DEFAULT_MARK_BY_KEY=new Map<string,Readonly<LegendMarkItem>>(LEGEND_MARK_DEFAULTS.map(m=>[m.key,m]));
 const effectiveLegendMarks=new Map<string,LegendMarkItem>();
 const legendMarkOverrides=new Map<string,Partial<LegendMarkItem>>();
@@ -430,8 +319,6 @@ const markClass=(m:LegendMarkItem)=>{
   const base=DEFAULT_MARK_BY_KEY.get(m.key);
   return 'wk-tag '+m.key+(m.colour&&m.colour!==base?.colour?' duty-'+m.colour:'');
 };
-/** Sort slot for tag marks inside legend(): strictly inside the marks band (1, 2), preserving effective order. */
-export const markOrder=(m:Pick<LegendMarkItem,'order'>)=>1+(Math.max(-999,Math.min(999,m.order))+1000)/2000;
 /** The short tag drawn on an assignment and its legend, read from the effective registry (null when configured off). */
 export function markTag(k:MarkKey):HTMLElement|null;
 export function markTag(k:string):HTMLElement|null;
@@ -440,7 +327,6 @@ export function markTag(k:string):HTMLElement|null{
   if(!m||!m.on)return null;
   return el('abbr',{class:markClass(m),'data-tip':m.label},m.short);
 }
-export type MarkMode='icons'|'letters'|'off';
 /** The one mark: a 9 px circle in the hue's ink with the short code in its tint (both themes pass), or plain text.
  *  Its accessible name is the mark's label. */
 export const markOf=(m:LegendItem,mode:Exclude<MarkMode,'off'>)=>el('abbr',{class:(mode==='icons'?'mi duty-':'ml duty-')+m.colour,'aria-label':m.label,title:m.label},m.short);
@@ -460,7 +346,7 @@ export function legendSymbol(e:LegendItem,mode:Exclude<MarkMode,'off'>='icons'):
 export function registryKey(entries:readonly LegendItem[],mode:Exclude<MarkMode,'off'>='icons'):HTMLElement{
   const resolved=entries.map(resolveLegendItem).filter(e=>e.on!==false);
   const group=(k:LegendKind)=>{const list=resolved.filter(e=>e.kind===k).sort((a,b)=>(a.order??0)-(b.order??0));
-    return list.length?el('span',{class:'lg'},el('b',{},KIND_TITLE[k]),...list.map(e=>el('span',{class:'li'},legendSymbol(e,mode),e.kind==='service'&&e.label===e.short?'':e.label))):'';};
+    return list.length?el('span',{class:'lg'},el('b',{},LEGEND_KIND_TITLE[k]),...list.map(e=>el('span',{class:'li'},legendSymbol(e,mode),e.kind==='service'&&e.label===e.short?'':e.label))):'';};
   return el('div',{class:'legend','aria-label':'Key'},...LEGEND_KIND_ORDER.map(group));
 }
 /** A name and its marks (DL-057): the name's last word (after its last space or hyphen) and the marks share one no-break
@@ -477,9 +363,6 @@ export function reasoned<T extends HTMLElement>(chip:T,reason:string):T{
   if(reason&&reason!==word)chip.setAttribute('aria-label',reason.toLowerCase().startsWith(word.toLowerCase())?reason:`${word}: ${reason}`);
   return chip;
 }
-/** Single-source band order for legend() entries so meanings stay grouped regardless of draw order:
- *  duty/colour swatches first ([0, 1)), then marks/tags ([1, 2)), codes (2), states (3), layers (4), day cues (5). */
-export const LEGEND_ORDER=Object.freeze({colour:0,mark:1,code:2,state:3,layer:4,day:5});
 /** A view's key (SSOT for every legend). Renderers add an entry for each colour, mark or code as they draw it, so the key
  *  lists only what is on screen now; it is hidden while empty. `mark`: classes for a swatch, or a drawn element.
  *  `order`: LEGEND_ORDER bands (colour 0, mark 1, code 2, state 3, layer 4, day 5; order > 1 sorts by key). */
@@ -750,9 +633,9 @@ export const agree=(n:number,one='needs',many='need')=>n===1?one:many;
  *  before the words, `tip` (the shared tooltip), `as:'button'` for a badge that opens something (pass `onclick`), and
  *  any other attribute (`data-*`, `aria-*`, `id`). */
 export type BadgeTone=Tone|''|`duty-${string}`;
-export type BadgeOptions={icon?:IconName|null;tip?:string;as?:'button'}&Record<string,unknown>;
-export const badge=(value:string,tone:BadgeTone='',cls='',{icon:glyph,tip,as,...attrs}:BadgeOptions={})=>
-  el(as||'span',{...(as?{type:'button'}:{}),...attrs,class:['badge',tone,cls].filter(Boolean).join(' '),'data-tip':tip||undefined},glyph?icon(glyph):null,value.replaceAll('_',' '));
+export type BadgeOptions={icon?:IconName|null;tip?:string;as?:'button';verbatim?:boolean}&Record<string,unknown>;
+export const badge=(value:string,tone:BadgeTone='',cls='',{icon:glyph,tip,as,verbatim,...attrs}:BadgeOptions={})=>
+  el(as||'span',{...(as?{type:'button'}:{}),...attrs,class:['badge',tone,cls].filter(Boolean).join(' '),'data-tip':tip||undefined},glyph?icon(glyph):null,verbatim?value:value.replaceAll('_',' '));
 export const selfApprovedBadge=()=>badge('Self-approved','warn','audit-self');
 /** Explicit read-only marker for a screen or tab where this role holds no write actions. */
 export const viewOnlyBadge=(tip?:string)=>badge('View only','neutral','view-only-badge',{icon:'eye',...(tip?{tip}:{}),'data-view-only':''});
@@ -1677,9 +1560,11 @@ function because<T extends Disableable>(b:T,why:string,more:Child[]=[],at?:HTMLE
 const heldWhy=new WeakMap<HTMLElement,{why:string;more?:Child[];action?:{label:string;run:()=>unknown}}>();
 function applyNotYet<T extends HTMLElement>(n:T,why:string,shown=false,more:Child[]=[],action?:{label:string;run:()=>unknown}):T{
   n.setAttribute('aria-disabled','true');n.dataset.tip=why;if(n instanceof HTMLInputElement)n.readOnly=true;
-  // A menu item's reason is its tip and its press (a menu holds only items). `shown`: the reason is beside it in words
-  // (a rota step waiting for its check), never in a live region.
-  if(!n.matches('[role^=menuitem]')){sayWhy(n,why,more);whyOf.get(n)!.classList.toggle('sr-only',!shown);}
+  // A menu item's reason is its tip and its press (a menu holds only items). `shown`: the control wears a mark (app.css
+  // data-held-why) and says why on hover, focus and press; loose words stand in no bar. Only a reason with a way on
+  // (Retry, Cancel) is drawn, around its button.
+  if(!n.matches('[role^=menuitem]')){const marked=shown&&!more.length;sayWhy(n,why,more);
+    whyOf.get(n)!.classList.toggle('sr-only',!shown);whyOf.get(n)!.classList.toggle('held',marked);if(marked)n.setAttribute('data-held-why','');else n.removeAttribute('data-held-why');}
   // Held again (its reason moved on, e.g. the check started): the words change, the one press listener stays.
   const held=heldWhy.has(n);heldWhy.set(n,{why,more,action});if(held)return n;
   // Capture, on the control itself: before its own click handler (and the footer's delegated one), which never runs.
@@ -1687,7 +1572,7 @@ function applyNotYet<T extends HTMLElement>(n:T,why:string,shown=false,more:Chil
   return n;
 }
 function applyReleaseHold(n:HTMLElement,tip:string){
-  heldWhy.set(n,{why:''});n.removeAttribute('aria-disabled');sayWhy(n,'');
+  heldWhy.set(n,{why:''});n.removeAttribute('aria-disabled');n.removeAttribute('data-held-why');sayWhy(n,'');
   if(tip)n.dataset.tip=tip;else delete n.dataset.tip;
 }
 /** A control in place but not usable yet (DL-007; D59: the whole rota still loading): aria-disabled, so it keeps its
@@ -3114,14 +2999,14 @@ if (typeof window !== 'undefined') window.addEventListener('undo-unclaimed', e =
 const liveRegions = new Map<string, HTMLElement>();
 const topModal = (): HTMLElement => { const modals = [...document.querySelectorAll<HTMLElement>('dialog:modal')].filter(d => !d.classList?.contains('login-resume')); return modals[modals.length - 1] || document.body; };
 /** Say something to screen readers only; `polite` waits for what is being said (a form's problem after its focus move). */
-export function announce(message: string, polite = false) {
+export function announce(message: string, polite = false, current?: () => boolean) {
   const id = polite ? 'sr-live-polite' : 'sr-live';
   // An open modal dialog makes the rest of the page inert, so each region lives in the top one, as toasts do (trayHost),
   // and goes back as it closes (releaseToasts). One node per region: one a removal took is put back, never a second.
   const live = liveRegions.get(id) || document.getElementById(id) || el('div',{id,class:'sr-only','aria-live':polite?'polite':'assertive'});
   liveRegions.set(id, live);
   const into = topModal(); if (live.parentElement !== into) into.append(live);
-  live.textContent = ''; window.setTimeout(() => { live.textContent = message; }, 30);
+  live.textContent = ''; window.setTimeout(() => { if (!current || current()) live.textContent = message; }, 30);
   // SW3-D-10: cleared once said ("Press again to confirm: Discard" no longer lingers after the page moved on).
   window.setTimeout(() => { if (live.textContent === message) live.textContent = ''; }, LIVE_CLEAR_MS);
 }
@@ -3340,7 +3225,9 @@ function watchErrors() {
     e.preventDefault(); showProblem(c); problems++;
     // Every problem of this turn (a whole form, or several checks in a row) is shown; the first on the page gets focus.
     if (!firstProblem) { firstProblem = c; setTimeout(() => { const f = firstProblem, n = problems; firstProblem = null; problems = 0;
-      if (f?.isConnected) { focusProblem(f); announce(n > 1 ? `${n} fields to fix. ${problemSaid(f)}` : problemSaid(f), true); } }); }
+      // A correction can already have cleared the error. Don't take focus back or announce a stale problem.
+      if (!f?.isConnected || f.getAttribute('aria-invalid') !== 'true') return;
+      focusProblem(f); announce(n > 1 ? `${n} fields to fix. ${problemSaid(f)}` : problemSaid(f), true); }); }
     else if (firstProblem.compareDocumentPosition(c) & Node.DOCUMENT_POSITION_PRECEDING) firstProblem = c;
   }, true);
   const recheck = (e: Event) => {
@@ -3572,15 +3459,18 @@ export function select(label: string, choices: Choice[], value = '', required = 
   if(required&&!value&&autoSelectSingle&&open.length===1)value=open[0].value;
   if(required&&!value&&!choices.some(c=>c.value===''))input.append(el('option',{value:'',disabled:true,hidden:true,selected:true},'Choose…'));
   const groups=new Map<string,HTMLElement>();
+  let keywords:WeakMap<HTMLOptionElement,string>|undefined;
   for(const c of choices){
     // A group with a configured place (a person's rank) is carried on the option, never a section: one flat list.
     const placed=c.group&&c.groupOrder!==undefined;
     const option=el('option',{value:c.value,selected:c.value===value,disabled:!!c.disabled,...(c.hint?{'data-hint':c.hint}:{}),...(c.divider?{'data-divider':''}:{}),
       ...(placed?{'data-group':c.group!,'data-group-order':String(c.groupOrder)}:{})},c.label);
+    if(c.keywords)(keywords??=new WeakMap()).set(option,c.keywords);
     if(!c.group||placed){input.append(option);continue;}
     if(!groups.has(c.group)){const g=el('optgroup',{label:c.group});groups.set(c.group,g);input.append(g);}
     groups.get(c.group)!.append(option);
   }
+  if(keywords)selectKeywords(input,option=>keywords.get(option));
   if(value)input.value=value;
   return {wrap:el('div',{class:'field'},el('label',{for:id},label),input),input};
 }
@@ -3970,7 +3860,11 @@ export function returnFocus(o:Opener|null,fallbackEl?:HTMLElement|null){
     if(!o.name)return undefined;
     if(o.row)return [...document.querySelectorAll(`[data-row="${CSS.escape(o.row)}"]`)].flatMap(named)[0];
     const all=named(document);return all.length===1?all[0]:undefined;};
-  const pick=()=>{const prev=o.el.deref()??null,f=fb?.deref()??null;return [prev?.isConnected?prev:null,twin(),f].find(n=>n&&restable(n));};
+  const pick=()=>{
+    const prev=o.el.deref();
+    if(prev&&restable(prev))return prev;
+    return [twin(),fb?.deref()].find(n=>n&&restable(n));
+  };
   let region:WeakRef<HTMLElement>|null=null;
   const lost=()=>focusLost()||(!!region&&document.activeElement===region.deref());
   const t0=pick();

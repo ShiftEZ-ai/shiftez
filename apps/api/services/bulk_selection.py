@@ -14,12 +14,13 @@ from sqlalchemy import Date, DateTime, String, and_, case, false, func, literal,
 from apps.api import models as m
 from apps.api.auth import CATALOGUE_READ_ROLES, department_person, require_catalogue_read, require_role
 from apps.api.errors import Problem, require
-from apps.api.serialization import json_value, record
+from apps.api.serialization import AUDIT_ENVELOPE_FIELDS, json_value, record
 from packages.contracts import schemas as s
 from packages.domain import conditions
 from packages.domain.time import aware, local_midnight
 from packages.domain.validation import ancestor_ids, index_person_rows
 from .common import CATALOGUES, chunked_ids, sql_in_read_chunk_size
+from .duty_types import visible_shifts, visible_type
 from .independence import today
 from .staff_import import match_key, match_people
 
@@ -95,7 +96,7 @@ def _private_columns(actor, collection):
     # Contact values and their role-dependent predicates belong to the shared person/contact reader.
     private = set(PRIVATE) | ({'details'} if collection == 'requests' else set()) | (
         # The log's own reads decide per reader what an event's detail may show (audit_log.py); rows never carry it.
-        {'detail'} if collection == 'history' else set()) | (LEGACY_FIELDS if collection == 'people' else set()) | (
+        {'detail', *AUDIT_ENVELOPE_FIELDS} if collection == 'history' else set()) | (LEGACY_FIELDS if collection == 'people' else set()) | (
         {"workspace_id"} if collection == "requests" and not actor.permits("coordinator", "approver") else set())
     if collection == "identities" and not actor.permits("admin"):
         from .access import ROLE_TARGET_IDENTITY_FIELDS
@@ -555,6 +556,8 @@ def _status_tree(collection, tree):
 
 def _project_records(db, actor, collection, source, *, include_services=True, include_assignments=True):
     records = [json_value(dict(row)) for row in source]
+    if collection == 'assignment_types':
+        return [visible_type(actor, row) for row in records]
     if collection == "requests":
         from .audit_log import SHARED_DECISION_STATES, project_shared_decision, shared_decision_narratives
         shared = shared_decision_narratives(db, {row['id'] for row in records if row.get('status') in SHARED_DECISION_STATES})
@@ -587,6 +590,7 @@ def _project_records(db, actor, collection, source, *, include_services=True, in
              "workspace_id": row["id"], "revision": row["revision"], "status": row.get("status")}
             for row in records for finding in (normalized_check(row["validation"]) or {}).get("findings", [])])
     if collection == "sessions":
+        records = visible_shifts(actor, records)
         by_id = {row["id"]: row for row in records}
         for row in records:
             row.update(service_ids=[], person_ids=[], participants=[])
@@ -841,7 +845,7 @@ def _records(db, actor, selection, depth=0, *, sample_only=False, light_columns=
     columns.append(_status_column(cls, day, _organisation(db, actor).timezone).label("status"))
     source = list(db.execute(query.with_only_columns(*columns).order_by(cls.id).limit(_max_candidates(db, actor) + 1)).mappings())
     require(len(source) <= _max_candidates(db, actor), "BULK_SELECTION_LIMIT", "More than 5,000 candidates; narrow the filter", 422)
-    if collection in {"people", "wishes", "policies", "requests"}:
+    if collection in {"people", "wishes", "policies", "requests", "assignment_types"}:
         source = _project_records(db, actor, collection, source)
     if not tree and not deferred and not parent_field and collection not in {"policy_lines", "issues", "sessions", "events"} \
             and not (where.get("q") and deferred_search) \

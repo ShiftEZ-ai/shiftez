@@ -170,12 +170,16 @@ def test_timeline_staff_self_only_and_operator_forbidden(h):
         read(h, "operator")
 
 
+@pytest.mark.parametrize("h", ["sqlite", pytest.param("postgresql", marks=pytest.mark.postgres)], indirect=True)
 def test_timeline_programme_lead_is_scoped_before_counts_and_paging(h):
     ids = timeline_records(h)
     from tests.governance_support import identity
     identity(h, "timeline_lead", ["programme_lead"])
+    empty = read(h, "timeline_lead", limit=1)
+    assert empty["total"] == 0 and empty["people"] == [] and not empty["has_more"]
     with transaction(h.app.state.engine, write=True) as db:
         db.get(m.Programme, ids["programme"]).owner_identity_id = h.seed["identities"]["timeline_lead"]
+        db.get(m.Person, ids["person"]).staff_number = "SYNTHETIC%_42"
         for attachment in db.scalars(select(m.Mentorship).where(m.Mentorship.person_id == ids["person"])):
             attachment.programme_id = None  # Rotation-linked attachments use no separate programme scope.
         other = m.Programme(department_id=h.seed["department_id"], name="Private other programme", starts_on=START)
@@ -187,6 +191,14 @@ def test_timeline_programme_lead_is_scoped_before_counts_and_paging(h):
     assert any(row["kind"] == "attachment" for row in result["people"][0]["items"])
     assert "Private other programme" not in json.dumps(result)
     assert read(h, "timeline_lead", person_ids=[h.seed["people"][1]])["total"] == 0
+    # Compare the entire page with the full person records and dated facts used for conditions.
+    conditions = s.CollectionFilter.model_validate({"as_of": "2026-10-31", "conditions": {"conditions": [
+        {"field": "programme_ids", "values": [ids["programme"]]},
+        {"field": "staff_number", "op": "is", "value": "SYNTHETIC%_42"}]}}, context={"table_key": "people"})
+    assert result == read(h, "timeline_lead", limit=1, collection_filter=conditions)
+    searched = read(h, q="SYNTHETIC%_42", trainees_only=True, limit=1)
+    assert searched["total"] == 1 and searched["people"][0]["id"] == ids["person"]
+    assert searched == read(h, limit=1, collection_filter=conditions)
 
 
 def test_timeline_never_discloses_private_notes_even_when_planning_findings_allow_details(h):

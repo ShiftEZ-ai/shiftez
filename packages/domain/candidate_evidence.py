@@ -90,7 +90,9 @@ def direct_coverage_shortages(data, evidence, editable, *, definitions=None, pop
     break. That holds for a booking the run may move too: the rota as it stands is a plan. A new placement needs the whole duty."""
     from .generation_scope import population_allows
     check = data.get('_check_budget')
-    indexed = {(row['shift_id'], row['person_id']): row for row in evidence}
+    evidence_by_shift = defaultdict(dict)
+    for row in evidence:
+        evidence_by_shift[row['shift_id']][row['person_id']] = row
     findings = []
     checked_at = clock_now().isoformat()
     rule_names = {p['id']: p['name'] for p in data['policies']}
@@ -136,13 +138,14 @@ def direct_coverage_shortages(data, evidence, editable, *, definitions=None, pop
         start, end = aware(shift['start']), aware(shift['end'])
         existing = {p['person_id'] for p in shift['participants']}
         is_editable = sid in editable
+        evidence_by_person = evidence_by_shift.get(sid, {})
         candidates = []
         available = []
         partial = set()
         for pid in people_ids:
             if check is not None:
                 check()
-            row = indexed.get((sid, pid))
+            row = evidence_by_person.get(pid)
             if row is None:
                 row = candidate_evidence(data, pid, shift)
             in_existing = pid in existing
@@ -652,8 +655,40 @@ def new_candidate_findings(before, after):
         # These comparisons keep the session ID even when attendance splits an interval.
         shared_sessions = {row.get('shift_id') for row in shared_after}
         shared_before = list(shared_rows(row for row in before_rows if row.get('shift_id') in shared_sessions))
+        _GAP_CODES_IGNORE_SCHEDULED = frozenset({
+            'COVERAGE_GAP', 'SCOPED_COVERAGE_GAP', 'CAPABILITY_GAP',
+            'DISTINCT_PERSON_GAP', 'SUPERVISION_GAP',
+        })
+
+        def _shared_same(a, b):
+            if a == b:
+                return True
+            code = a.get('code')
+            if (code not in _GAP_CODES_IGNORE_SCHEDULED
+                    or code != b.get('code')
+                    or a.get('severity') != b.get('severity')
+                    or a.get('rule_id') != b.get('rule_id')
+                    or a.get('shift_id') != b.get('shift_id')
+                    or a.get('person_id') != b.get('person_id')
+                    or a.get('start') != b.get('start')
+                    or a.get('end') != b.get('end')):
+                return False
+            da, db = a.get('detail'), b.get('detail')
+            if not isinstance(da, dict) or not isinstance(db, dict):
+                return da == db
+            if 'maximum' in da or 'maximum' in db:
+                return da == db
+            if da.keys() != db.keys():
+                return False
+            return all(k == 'scheduled' or da[k] == db[k] for k in da)
+
         if (len(shared_after) == len(shared_before)
-                and all(a == b and not _has_missing_measure(a) for a, b in zip(shared_after, shared_before, strict=True))):
+                and all(not _has_missing_measure(a) and _shared_same(a, b)
+                        for a, b in zip(shared_after, shared_before, strict=True))):
+            shared = []
+        elif (len(shared_after) <= len(shared_before)
+                and all(not _has_missing_measure(a) and any(_shared_same(a, b) for b in shared_before)
+                        for a in shared_after)):
             shared = []
         else:
             # Coverage intervals may split or merge when a leave boundary disappears. Compare their measures over the
@@ -782,6 +817,7 @@ class PrepareCandidateEvidence:
                     self.points_by_person[pid] = _qualification_points(data, pid, self.dates_cache)
         # Intern identical mandatory restriction policy lists across shifts so blocking_restrictions reuses its index.
         self._restriction_lists = {}
+        self._frozen_prefixes = {}
 
     def intern_restrictions(self, policies):
         key = tuple(id(p) for p in policies)
@@ -790,7 +826,7 @@ class PrepareCandidateEvidence:
             entry = self._restriction_lists[key] = list(policies)
         return entry
 
-    def shift_reader(self, shift, definition, a, b, *, existing_people=None):
+    def shift_reader(self, shift, definition, a, b, *, existing_people=None, qualifications=None, proven_modes=None):
         """Return a per-shift read-only evidence evaluator sharing shift-invariant setup facts."""
         sid = shift['id']
         start_str, end_str = shift['start'], shift['end']
@@ -820,6 +856,7 @@ class PrepareCandidateEvidence:
         policy_source_id = self.policy_source_id
         qualification_cache = self.qualification_cache
         failures_cache = self.failures_cache
+        frozen_prefixes = self._frozen_prefixes
         dates_cache = self.dates_cache
         people = self.people
         duty_cats = self.duty_cats
@@ -877,6 +914,7 @@ class PrepareCandidateEvidence:
             return result_filter
 
         def evaluate(evidence_data, person_id, restriction_filter=None):
+            prefix = ()
             entry_key = (sid, person_id, a, b)
             if evidence_cache is not None:
                 bucket = evidence_cache.get(policy_source_id)
@@ -889,7 +927,12 @@ class PrepareCandidateEvidence:
                                 'exclusions': _thaw_reasons(frozen),
                                 'boundary': boundary}
             reasons = None
-            if failures_cache is not None:
+            cached = None
+            # Reconciliation already tested this person on this duty before admission.
+            proven = proven_modes.get(person_id) if proven_modes is not None else None
+            if proven and proven[False] and proven[True]:
+                reasons = []
+            elif failures_cache is not None:
                 points = points_by_person.get(person_id)
                 if points is not None and has_span:
                     if not points:
@@ -906,6 +949,9 @@ class PrepareCandidateEvidence:
                                 duty_cats, duty_progs,
                                 tuple(qualification_failures(evidence_data, person_id, shift, definition, a, b)),
                             )
+                        else:
+                            # Only retain frozen prefixes for intervals that actually recur.
+                            prefix = entry[2]
                         cached = entry[2]
                         reasons = list(cached) if cached else []
                 if reasons is None:
@@ -920,6 +966,10 @@ class PrepareCandidateEvidence:
                         reasons = list(cached) if cached else []
             else:
                 reasons = qualification_failures(evidence_data, person_id, shift, definition, a, b)
+            # Only the canonical failure tuple proves qualification. A cached report or
+            # boolean shortcut supplies no such tuple, and subsequent exclusions are separate.
+            if qualifications is not None and cached is not None:
+                qualifications[person_id] = not cached
             if usual_fixed and person_id not in allowed_series:
                 if not (has_supervision and participation_for(evidence_data, person_id, shift, a, b) == 'trainee'):
                     reasons.append(fixed_reason)
@@ -956,7 +1006,19 @@ class PrepareCandidateEvidence:
                     # Keep policy_source beside its id to prevent stale address reuse.
                     bucket = (policy_source, {})
                     evidence_cache[policy_source_id] = bucket
-                bucket[1][entry_key] = _freeze_reasons(reasons)
+                if not reasons:
+                    frozen = ()
+                elif prefix:
+                    key = id(prefix)
+                    pair = frozen_prefixes.get(key)
+                    if pair is None or pair[0] is not prefix:
+                        pair = frozen_prefixes[key] = (prefix, _freeze_reasons(prefix))
+                    frozen = pair[1]
+                    if len(reasons) > len(prefix):
+                        frozen += _freeze_reasons(reasons[len(prefix):])
+                else:
+                    frozen = _freeze_reasons(reasons)
+                bucket[1][entry_key] = frozen
             return result
 
         return evaluate

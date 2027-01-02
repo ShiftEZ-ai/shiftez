@@ -32,6 +32,7 @@ from sqlalchemy.pool import QueuePool
 from sqlalchemy.sql.expression import RollbackToSavepointClause
 from sqlalchemy.util.queue import Empty, Queue
 from packages.contracts import schemas as s
+from . import metrics
 from .errors import Problem
 from .settings import Settings
 
@@ -119,6 +120,7 @@ def read_side_write(connection):
 
 # Security/integrity primitive, not a departmental operational setting.
 WRITE_LOCK_KEY = 704391602
+ORGANISATION_WRITE_LOCK_SCOPE = "organisation"
 log = logging.getLogger("rota.db")
 
 @dataclass
@@ -127,6 +129,7 @@ class RequestDatabase:
     ms: float = 0.0
     # The handler declares whether the user asked to save, independent of its SQL transactions.
     write_intent: bool = False
+    idempotency_replayed: bool = False
     activity_at: datetime | None = None
     has_session_cookie: bool = False
 
@@ -757,6 +760,8 @@ def stamp_snapshot_inputs(session, _flush_context, _instances):
         if isinstance(row, (m.Department, m.Organisation, m.RoleBinding, m.SelfApprovalPermission)):
             session.info.get('_request_parents', {}).clear()
             session.info.get('_request_authority', {}).clear()
+        if isinstance(row, m.Department):
+            session.info.get('_tx_dept_revisions', {}).clear()
         if isinstance(row, m.OrganisationSettings):
             session.info.pop('_organisation_settings_cache', None)
         if isinstance(row, m.PublicationChangeList) and (
@@ -887,6 +892,8 @@ def stamp_snapshot_input_statement(execution):
             SelfApprovalPermission.__tablename__):
         session.info.get('_request_parents', {}).clear()
         session.info.get('_request_authority', {}).clear()
+    if table is not None and getattr(table, 'name', None) == Department.__tablename__:
+        session.info.get('_tx_dept_revisions', {}).clear()
     if table is not None and getattr(table, 'name', None) == PublicationChangeList.__tablename__:
         session.info.pop('_published_change_cache', None)
     if table is not None and getattr(table, 'name', None) == OrganisationSettings.__tablename__:
@@ -1319,6 +1326,7 @@ if hasattr(os, "register_at_fork"):
 
 # Operational faults recorded by sanitized code: service health reports them (operational_faults).
 # Faults tied to an engine stay scoped to its root Engine so independent apps or test harnesses never leak counts.
+CONNECTION_QUARANTINED = "database_connection_quarantined"
 _fault_guard = Lock()
 _faults: dict[str, int] = {}
 _engine_faults: WeakKeyDictionary = WeakKeyDictionary()
@@ -1360,10 +1368,10 @@ def _quarantine(driver_connection, context, *, engine=None):
     try:
         with _fault_guard:
             target = _engine_faults.setdefault(_root_engine(engine), {}) if engine is not None else _faults
-            target["database_connection_quarantined"] = target.get("database_connection_quarantined", 0) + 1
+            target[CONNECTION_QUARANTINED] = target.get(CONNECTION_QUARANTINED, 0) + 1
             if driver_connection is not None:
                 _quarantined.add(driver_connection)
-        log.error("database_connection_quarantined", extra={**context, "known": driver_connection is not None})
+        log.error(CONNECTION_QUARANTINED, extra={**context, "known": driver_connection is not None})
         if driver_connection is not None:
             driver_connection.close()
     except Exception as error:
@@ -1384,6 +1392,14 @@ _checkout_deadline: ContextVar[float | None] = ContextVar("checkout_deadline", d
 
 class _DeadlineQueue(Queue):
     def get(self, block=True, timeout=None):
+        # Only the pool queue can measure waiting separately from connect and pre-ping.
+        started = time.monotonic()
+        try:
+            return self._get_with_deadline(block, timeout)
+        finally:
+            metrics.REGISTRY.observe("db_pool_checkout_wait_seconds", time.monotonic() - started, {"pool": "default"})
+
+    def _get_with_deadline(self, block, timeout):
         deadline = _checkout_deadline.get()
         if not block or deadline is None:
             return super().get(block, timeout)
@@ -1769,16 +1785,20 @@ def _describe_blockers(db, settings, source, parameters, diagnostic):
             savepoint.rollback()  # Restore the caller's timeout before its remaining writes.
 
 
-def _advisory_blockers(db, settings=None):
+def _advisory_blockers(db, settings=None, key=None):
+    # pg_locks splits a bigint advisory key into two unsigned OIDs (objsubid = 1).
+    if key is None:
+        key = WRITE_LOCK_KEY
     # Never select raw query text: even pg_stat_activity can contain private literal values.
     settings = _diagnostic_settings(db, settings)
     return _describe_blockers(db, settings, """
         SELECT l.pid, NULL::oid AS relation
         FROM pg_locks l
-        WHERE l.locktype = 'advisory' AND l.granted AND l.classid = 0
-          AND l.objid = :key AND l.objsubid = 1
+        WHERE l.locktype = 'advisory' AND l.granted AND l.classid = :high
+          AND l.objid = :low AND l.objsubid = 1
           AND {current_database}
-    """.format(current_database=_CURRENT_DATABASE_LOCK), {"key": WRITE_LOCK_KEY}, "advisory")
+    """.format(current_database=_CURRENT_DATABASE_LOCK),
+       {"high": key >> 32, "low": key & 0xffffffff}, "advisory")
 
 
 def _row_lock_blockers(db, settings=None, relations=()):
@@ -2048,6 +2068,7 @@ def discard_released_snapshot_savepoint(session):
 def discard_rolled_back_snapshot(session, previous_transaction):
     session.info.get('_request_parents', {}).clear()
     session.info.get('_request_authority', {}).clear()
+    session.info.get('_tx_dept_revisions', {}).clear()
     session.info.pop('_isolated_publication', None)
     session.info.pop('_baseline_hints', None)
     session.info.pop('_baseline_meta_rows', None)
@@ -2088,6 +2109,7 @@ def discard_finished_snapshot_input_state(session, transaction):
         session.info.pop('_baseline_meta_rows', None)
         session.info.pop('_request_workspace_criteria', None)
         session.info.pop('_snapshot_input_revisions', None)
+        session.info.pop('_tx_dept_revisions', None)
         session.info.pop('_read_projection_memo', None)
         session.info.pop('_conversion_receipts', None)
         session.info.pop('_organisation_settings_cache', None)
@@ -2131,12 +2153,37 @@ def bind_organisation(db, organisation_id):
         raise OrganisationContextError("Bind the organisation before any savepoint")
     # Set before recording, so a refused connection leaves the session unbound and a new transaction sets it once.
     _set_organisation(db.connection(), organisation_id)
+    if bound is None:
+        db.info.get('_tx_dept_revisions', {}).clear()
     db.info["rota_organisation_id"] = organisation_id
 
 
 def organisation_engine(engine, organisation_id):
     """The engine for work that belongs to one organisation: every transaction on it is bound from its first statement."""
     return engine.execution_options(rota_organisation_id=organisation_id)
+
+
+def organisation_write_lock_key(organisation_id):
+    """Return a stable positive PostgreSQL advisory key for one organisation's publications."""
+    return int(sha256(f"shiftez:publication:{organisation_id}".encode()).hexdigest()[:15], 16)
+
+
+def publication_engine(engine, organisation_id):
+    """Bind publication transactions to one organisation's advisory lock scope."""
+    return organisation_engine(engine, organisation_id).execution_options(
+        rota_write_lock_scope=ORGANISATION_WRITE_LOCK_SCOPE)
+
+
+def _writer_locks(options):
+    # Ordinary writers can change publication inputs. Take the installation lock first,
+    # shared only between publishers, then serialize publishers in the same organisation.
+    publishing = options.get("rota_write_lock_scope") == ORGANISATION_WRITE_LOCK_SCOPE
+    yield "installation", WRITE_LOCK_KEY, publishing
+    if publishing:
+        organisation_id = options.get("rota_organisation_id")
+        if not organisation_id:
+            raise OrganisationContextError("Organisation-scoped writes require an organisation context")
+        yield ORGANISATION_WRITE_LOCK_SCOPE, organisation_write_lock_key(organisation_id), False
 
 
 _DRIVER_CONNECTION = "_rota_driver_connection"
@@ -2334,13 +2381,17 @@ def transaction(engine, write: bool = False, *, deadline=None, context=None, ser
                 # Liveness writes use row locks only; they never join the global queue.
                 pass
             else:
-                acquired, state["backend_pid"] = session.execute(
-                    text("SELECT pg_try_advisory_xact_lock(:key), pg_backend_pid()"), {"key": WRITE_LOCK_KEY}).one()
-                if not acquired and engine.get_execution_options().get('rota_defer_busy_writer'):
-                    raise DatabaseWriteDeferred()
-                if not acquired:
+                for scope, key, shared in _writer_locks(engine.get_execution_options()):
+                    suffix = "_shared" if shared else ""
+                    attempt = f"pg_try_advisory_xact_lock{suffix}(:key)"
+                    acquired, state["backend_pid"] = session.execute(
+                        text(f"SELECT {attempt}, pg_backend_pid()"), {"key": key}).one()
+                    if acquired:
+                        continue
+                    if engine.get_execution_options().get('rota_defer_busy_writer'):
+                        raise DatabaseWriteDeferred()
                     log.warning("write_lock_wait", extra={**state["context"], "backend_pid": state["backend_pid"],
-                                "blockers": _advisory_blockers(session, settings)})
+                                "lock_scope": scope, "blockers": _advisory_blockers(session, settings, key)})
                     waiting = engine.get_execution_options().get('rota_write_wait_callback')
                     if waiting:
                         # A worker retaining a completed result can report liveness only
@@ -2349,9 +2400,9 @@ def transaction(engine, write: bool = False, *, deadline=None, context=None, ser
                             waiting()
                             time.sleep(min(settings.worker_poll_seconds,
                                            _remaining(deadline or state['lock_deadline']) / 1000))
-                            acquired = session.scalar(text("SELECT pg_try_advisory_xact_lock(:key)"), {"key": WRITE_LOCK_KEY})
+                            acquired = session.scalar(text(f"SELECT {attempt}"), {"key": key})
                     else:
-                        session.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": WRITE_LOCK_KEY})
+                        session.execute(text(f"SELECT pg_advisory_xact_lock{suffix}(:key)"), {"key": key})
             if writer_slot is not None:
                 writer_slot.acquired()
             state["serializing"] = False
@@ -2365,6 +2416,9 @@ def transaction(engine, write: bool = False, *, deadline=None, context=None, ser
             if engine.dialect.name == "postgresql" and state["context"].get("lock_diagnostic"):
                 # A lock timeout must be observed on this connection before the outer rollback.
                 state["lock_diagnostic_savepoint"] = session.begin_nested()
+        if serialized_write:
+            # The writer lock keeps department inputs stable even under READ COMMITTED.
+            session.info['_tx_dept_revisions'] = {}
         with _write_phase(state, "operation") if write else nullcontext():
             yield session
         activity = session.info.get('_session_activity')

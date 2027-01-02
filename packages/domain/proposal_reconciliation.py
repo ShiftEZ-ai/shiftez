@@ -12,7 +12,7 @@ from .generation import (allocation_overtime_allowed, assignment_fixed, can_prom
                          overtime_role_depends_on_lead)
 from .generation_scope import protects_existing
 from .input_manifest import shift_input, manifest
-from .recurrence import inactive, series_placement_allowed
+from .recurrence import inactive, series_placement_allowed, with_series_state
 from .solver_control import SolverControl, TimeLimit
 from .validation import chosen_role, evaluate
 from .weekly_rounds import current_round_proof
@@ -164,6 +164,9 @@ def overlay(data, result, additions, removals, *, transient=False):
             row['revision'] += 1
         if row.get('series_id'):
             row['series_modified'] = True
+    # Recompute derived per-session state (e.g. capacity_absence) against the overlaid participants
+    # before validation or manifest fingerprinting so reviewed plans match saved DB reconciliation.
+    value = with_series_state(value)
     if not transient:
         value['workspace']['content_revision'] += 1
         value['input_manifest'] = manifest(value)

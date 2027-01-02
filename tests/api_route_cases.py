@@ -36,6 +36,14 @@ def route(*keys):
 
 # ---- Sign-in and accounts ----
 
+@route('POST /api/v1/commands')
+def _(h, method, path):
+    from .api_command_cases import CASES
+    kind = 'notification.ack_all'
+    change = CASES[kind](h, kind)
+    return Send(change.role, {'kind': kind, 'payload': change.payload})
+
+
 @route('POST /api/ui-preference')
 def _(h, method, path):
     return Send('staff', {'ui': 'auto'})
@@ -601,6 +609,14 @@ def _(h, method, path):
         'start': shift['start'], 'end': shift['end'], 'service_ids': [h.seed['services'][0]],
         'participants': [{'person_id': h.seed['people'][0], 'start': shift['start'], 'end': shift['end']}]}},
         path={'workspace_id': workspace['id']})
+
+
+@route('POST /api/workspaces/{workspace_id}/leave-preview')
+def _(h, method, path):
+    workspace, shift = draft(h)
+    kind = h.get('admin', '/api/catalogues')['leave_types'][0]
+    return Send('coordinator', {'person_ids': [h.seed['people'][0]], 'kind': 'recorded_leave',
+        'leave_type_id': kind['id'], 'start': shift['start'], 'end': shift['end']}, path={'workspace_id': workspace['id']})
 
 
 @route('POST /api/workspaces/{workspace_id}/readiness',

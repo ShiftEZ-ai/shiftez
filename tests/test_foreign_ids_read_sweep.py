@@ -32,7 +32,8 @@ NO_ID = set("""action active_only archived archived_only as_of at background boo
     level limit limits lines local metric mine mode month offset on once open_limit open_offset outcome page page_size pairing part partial
     people people_scope phase proof q remediation_type revision search search_options section self_approved sort sort_by
     sort_direction source source_family start starts_on state status table table_key time to tool trainees_only type undo_revision unread
-    upcoming version view whole_day wire within before_at choice collection history code error evidence_hash cause_id identity""".split())
+    upcoming version view whole_day wire within before_at choice collection history code error evidence_hash cause_id identity
+    organisation_limit organisation_search""".split())
 
 
 def tree(field):
@@ -77,6 +78,7 @@ QUERY = {
     ("/api/people/{person_id}/timeline", "workspace_id"): "other_workspace_id",
     ("/api/people/{person_id}/timeline", "filter"): ("category_id", filtered("category_ids")),
     ("/api/planning-groups", "group_id"): "group",
+    ("/api/policies", "policy_id"): "policy_id",
     ("/api/policies/applies", "person_id"): "person_id",
     ("/api/policies/applies", "workspace_id"): "workspace_id",
     ("/api/policies/applies", "service_id"): "service_id",
@@ -106,6 +108,8 @@ QUERY = {
     ("/api/schedule/overlaps", "base_publication_id"): "publication_id",
     ("/api/schedule/overlaps", "replaces_publication_id"): "publication_id",
     ("/api/schedule/sessions", "exclude"): "publication_id",
+    ("/api/score-imports/template.xlsx", "workspace_id"): "workspace_id",
+    ("/api/score-imports/template.xlsx", "publication_id"): "publication_id",
     ("/api/schedule/sessions", "session_id"): "shift_id",
     ("/api/schedule/sessions", "filter"): ("location_id", filtered("location_ids")),
     ("/api/schedule/days", "filter"): ("service_id", filtered("service_ids")),
@@ -146,13 +150,24 @@ QUERY = {
         ("assignment_type_ids", "assignment_type_id"), ("service_ids", "service_id"), ("location_ids", "location_id"))},
 }
 UNPROBED = {
+    ("/api/console/overview", "after_id"): "Exclusive lower bound on the operator's organisation page; test_operator_console.py",
     ("/api/admin/branding/history", "before"): "A version of the installation's own branding, which no organisation owns",
+    ("/api/agent-calls", "cursor"): "Signed position, not a record lookup. Cross-scope replay tested in "
+                                     "test_audit_siem_dev_portal.py::test_agent_calls_scoping_filtering_pagination_and_rbac",
     ("/api/audit.jsonl", "cursor"): "Signed for its organisation and department; test_audit_siem_dev_portal.py",
     ("/api/department/display/versions", "cursor"): "A revision number of the reader's own department",
+    ("/api/feature-rollouts", "cursor"): "Signed platform organisation-selector cursor; test_releases.py",
+    ("/api/feature-rollouts", "organisation_cursor"): "Signed platform organisation-selector cursor; test_releases.py",
     ("/api/events", "since"): "A place in the live messages, sealed for its person, department and roles. Any other, a future, broken "
                               "or too old one reads like none: test_event_stream_continues.py::test_without_proof_a_new_stream_names_nothing",
     ("/api/fairness/distribution", "goal_id"): "Derived from a rule's content and only looked up in the rota named beside it",
     ("/api/fairness/sessions", "goal_id"): "As above",
+    ("/api/platform/organisations", "cursor"): "Signed platform organisation-selector cursor; test_platform_organisations.py",
+    ("/api/platform/organisations/{organisation_id}/support", "cursor"): "Signed platform support cursor; test_support_access.py",
+    ("/api/platform/organisations/{organisation_id}/support", "department_cursor"): "Signed support department cursor; test_support_access.py",
+    ("/api/workspaces/{workspace_id}/baseline/dependencies", "page_token"):
+        "HMAC sealed for this baseline's own manifest and department; any other or unknown token triggers full manifest verification: "
+        "test_baseline_manifest_jobs.py::test_a_list_of_rows_is_checked_when_it_is_opened_not_on_every_page",
 }
 # What a probed parameter needs beside it before its id is looked at.
 BESIDE = {
@@ -182,7 +197,7 @@ REQUIRED = {**dict.fromkeys(("/api/calendar", "/api/timeline", "/api/people/{per
                              "/api/date-sets/resolved"), PERIOD),
             "/api/workspaces/{workspace_id}/parts": {**PERIOD, "part": "shifts"},
             "/api/requests/overtime-eligibility": WINDOW, "/api/events": {"once": "true"},
-            "/api/schedule/overlaps": WINDOW, "/api/time/resolve": {"local": START + "T12:00"},
+            "/api/schedule/overlaps": WINDOW, "/api/score-imports/template.xlsx": WINDOW, "/api/time/resolve": {"local": START + "T12:00"},
             "/api/workspaces/{workspace_id}/compare": {"other_id": "{other_workspace_id}"}}
 # Kinds that seed_security_world() gives no id for, read from the department's own rows.
 ROWS = {"workspace_id": m.Workspace, "job_id": m.Job, "bulk_job_id": m.BulkJob, "service_id": m.Service, "location_id": m.Location,

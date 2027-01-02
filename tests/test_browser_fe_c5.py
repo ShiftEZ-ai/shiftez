@@ -326,6 +326,7 @@ def test_staff_have_no_auto_schedule_animation_choice(browser, live_server):
             context.close()
 
 
+@pytest.mark.full_browser  # The shell reports alerts as denied, and the settings then show other controls.
 def test_an_iphone_is_not_promised_alerts_the_department_has_off(browser, push, live_server):
     """SX-09: push is ready on the server but the department has it off: the install row and Account › Notifications
     promise no alerts."""

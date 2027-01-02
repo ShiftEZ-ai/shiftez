@@ -50,7 +50,7 @@ from .data_crypto import decrypt_secret, encrypt_secret
 from .auth import (authenticate, password_login, password_login_enabled, login_event, login_digest, purpose_key, digest, require_permission, require_role, current_roles, effective_roles, revoke_session, revoke_session_installations, require_catalogue_read,
                    session_event, session_cookie_max_age, identifier_method, rotate_session, department_person, ended_session,
                    session_actor, refuse_support_change)
-from .commands import execute, authorize_receipt, logged_command_kind, command_roles, receipt_result
+from .commands import execute, authorize_receipt, logged_command_kind, command_roles, receipt_result, command_deadline
 from .db import (DatabaseReadTimeout, DatabaseWriteTimeout, DatabaseWriterBusy, RequestDatabase, allow_long_idle,
                  liveness_write, make_engine, operational_faults, request_database, retry_write, transaction)
 from .version import __version__, build
@@ -2044,8 +2044,6 @@ def create_app(settings: Settings | None = None, engine=None):
                     return (hit if fresh else None), building, owner
                 hit, building, owner = cached()
                 if building is not None:
-                    # Concurrent readers can reuse a prior fragment on timeout.
-                    # These lists must agree with the current validator even during a rebuild.
                     if building.wait(settings.catalogue_build_wait_seconds):
                         hit, _, owner = cached()
                     else:
@@ -2053,8 +2051,9 @@ def create_app(settings: Settings | None = None, engine=None):
                             hit = list_cache.get(key)
                             if hit is not None:
                                 list_cache.move_to_end(key)
-                        if hit is None or (kind in {'people', 'programme_memberships', 'department_content'}
-                                           and hit[1] != current_stamp):
+                        # Programme scope can change with the local day, even without a write.
+                        needs_current = restricted or kind in {'people', 'programme_memberships', 'department_content'}
+                        if hit is None or (needs_current and hit[1] != current_stamp):
                             raise Problem(503, "CATALOGUE_BUSY",
                                           "The catalogue is still updating; try again")
                         response.headers["X-FMUC-Stale"] = "1"
@@ -5247,7 +5246,7 @@ def create_app(settings: Settings | None = None, engine=None):
             actor = actor_for(request, db)
             from .services.job_reads import (current_source_digest, full_job_result, generation_currency,
                                               checkpoint_result, legacy_run_context, private_results, result_state_column,
-                                              metadata, result_stale, reconciliation_column, retained_reconciliations)
+                                              metadata, recover_quota_links, result_stale, reconciliation_column, retained_reconciliations)
             from .services.jobs import superseded_flag
             from .serialization import (JOB_RESULT_VISIBILITY, effective_input_fingerprint, job_detail_result,
                                         job_result_with_reconciliation, public_generation_result,
@@ -5274,6 +5273,7 @@ def create_app(settings: Settings | None = None, engine=None):
             workspace = scoped(db, m.Workspace, job.workspace_id, actor)
             legacy = private_results(db, [(job, found[3])], detail=True)
             retained = metadata(job, load_legacy=False, legacy_results=legacy)
+            recover_quota_links(db, [(job.id, job.revision, job.attempts, job.kind, retained['input_snapshot'])])
             snapshot = metadata(job)['input_snapshot'] if full and job.read_metadata is None else retained['input_snapshot']
             if job.id in legacy:
                 result = legacy[job.id]
@@ -5967,9 +5967,12 @@ def create_app(settings: Settings | None = None, engine=None):
     def platform_organisation_list(request: Request, search: str | None = Query(None, max_length=s.PLATFORM_ORGANISATION_LIMITS['max_search']),
                                    cursor: str | None = Query(None, max_length=1000),
                                    limit: int = Query(s.PLATFORM_ORGANISATION_LIMITS['page'], ge=1, le=s.PLATFORM_ORGANISATION_LIMITS['page'])):
-        from .services import platform_organisations
+        from .services import hierarchical_settings, platform_organisations
         with transaction(engine) as db:
-            return platform_organisations.listing(db, actor_for(request, db), settings, search=search, cursor=cursor, limit=limit)
+            page = platform_organisations.listing(db, actor_for(request, db), settings, search=search, cursor=cursor, limit=limit)
+        # The permission check and listing use the operator's tenant. Creation defaults never do.
+        with transaction(engine) as db:
+            return {**page, "creation_timezone": hierarchical_settings.new_organisation_timezone(db)}
 
     @app.get("/api/platform/organisations/{organisation_id}", response_model=s.PlatformOrganisationDetail)
     def platform_organisation(organisation_id: s.ID, request: Request):
@@ -6004,6 +6007,11 @@ def create_app(settings: Settings | None = None, engine=None):
         from .services import platform_organisations
         return platform_organisations.set_paused(engine, platform_writer(request), organisation_id, False, data.reason,
                                                  settings, request.state.correlation_id)
+
+    @app.get("/api/platform/organisations/{organisation_id}/entitlements", response_model=s.PlatformEntitlements)
+    def platform_entitlements(organisation_id: s.ID, request: Request):
+        from .services import platform_organisations
+        return platform_organisations.entitlements(engine, lambda db: actor_for(request, db), organisation_id)
 
     @app.get("/api/platform/organisations/{organisation_id}/billing", response_model=s.BillingAccount)
     def platform_billing_account(organisation_id: s.ID, request: Request):
@@ -6487,10 +6495,9 @@ def create_app(settings: Settings | None = None, engine=None):
 
         def handle():
             log.info("command_handler_started", extra={**fields, "threadpool_wait_ms": round((time.monotonic() - queued) * 1000, 2)})
-            from .services.planning_preparation import may_stage, write_deadline
             # A command that prepares its checks has one deadline from its session lookup and rate limit, before
             # authentication, to its save.
-            deadline = write_deadline(engine) if may_stage(command) else None
+            deadline = command_deadline(engine, command)
             limit_command_request(request.cookies.get(cookie_name), account=command.kind.startswith("account."),
                                   deadline=deadline)
             result = execute(engine, settings, request.cookies.get(cookie_name), request.headers.get("x-csrf-token"),

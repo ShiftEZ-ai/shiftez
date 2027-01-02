@@ -32,6 +32,7 @@ log = logging.getLogger(__name__)
 ACCOUNT_ROLES = list(s.ROLE_NAMES)  # every account ends its own sessions
 DEPARTMENT_ROLES = list(s.DEPARTMENT_MEMBER_ROLES)
 NON_SERIALIZED_COMMANDS = frozenset({"department_content.seen"})
+GITHUB_CHECK_KINDS = frozenset({"integration.github.connect", "integration.github.test"})
 # Generation cancellation coordinates through the job row itself. Other job kinds can mutate shared swap/outbox
 # state, so they must enter the shared writer queue before taking the job row lock.
 COMMAND_PERMISSIONS = {
@@ -310,7 +311,7 @@ def dispatch(db, actor, command, settings, *, github_check=None, github_export=N
         return date_sets.command(db, actor, command)
     if command.kind.startswith("integration.github."):
         from .services import github_integrations
-        if github_check is None and command.kind in {"integration.github.connect", "integration.github.test"}:
+        if github_check is None and command.kind in GITHUB_CHECK_KINDS:
             # Direct maintenance dispatch owns an atomic batch; HTTP prepares the GET outside its transaction.
             context, repo, token = github_integrations.prepare_check(db, actor, command, settings)
             ok, expiry = github_integrations.check_repository(repo, token)
@@ -1180,7 +1181,7 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
                             row.github_export_repo = None
                     retry_write(engine, release_rejected_export)
                 raise
-    if command.kind in {"integration.github.connect", "integration.github.test"}:
+    if command.kind in GITHUB_CHECK_KINDS:
         # Count rejected remote checks too, outside the command transaction. Receipt replays call no upstream.
         from .rate_limit import enforce
         with transaction(engine, deadline=deadline) as db:
@@ -1191,7 +1192,7 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
             department_id = actor.department_id
         if not replay:
             enforce(engine, "integration-github-check", [department_id], 10, 3600,
-                    "Too many GitHub connection checks for this department; try again later")
+                    "Too many GitHub connection checks for this department; try again later", deadline=deadline)
             from .services import github_integrations
             with transaction(engine, deadline=deadline) as db:
                 require_current_schema(db)
@@ -1204,7 +1205,7 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
                     context, repo, credential_token = github_integrations.prepare_check(db, current_actor, command, settings)
             if not replay:
                 # The read transaction is closed and no application writer lock is held during this remote GET.
-                ok, expiry = github_integrations.check_repository(repo, credential_token)
+                ok, expiry = github_integrations.check_repository(repo, credential_token, deadline=deadline)
                 github_check = github_integrations.RepositoryCheck(**context, ok=ok, expiry=expiry)
 
     from .services import generation_reconciliation, planning_groups, planning_preparation
@@ -1686,16 +1687,23 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
     return result
 
 
+def command_deadline(engine, command):
+    """Share one budget across admission, checks outside the writer and the final save."""
+    from .services import planning_preparation
+    if command.kind in GITHUB_CHECK_KINDS or planning_preparation.may_stage(command):
+        return planning_preparation.write_deadline(engine)
+    return None
+
+
 def execute(engine, settings, token, csrf, idempotency_key, command, correlation_id, *, invite_guard=None,
             deadline=None):
     """Run ``command``. A command that prepares its checks has one deadline from its first checkout to its save:
     ``deadline`` when the route started it earlier (before its session lookup and rate limit), or one from now."""
-    from .services import planning_preparation
     actor = None
     command_engine = engine
     row_first_cancel = False
-    if deadline is None and planning_preparation.may_stage(command):
-        deadline = planning_preparation.write_deadline(engine)
+    if deadline is None:
+        deadline = command_deadline(engine, command)
     # A session edit is also read and evaluated here, before it queues for the writer: from one snapshot.
     editing, prepared_edit = command.kind == 'shift.update', None
     try:

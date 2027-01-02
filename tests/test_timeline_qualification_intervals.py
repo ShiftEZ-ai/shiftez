@@ -65,7 +65,9 @@ def test_local_midnight_changes_and_crossing_sessions(order, eligible):
         {"person_id": "c", "rotation_type_id": "visit"},
         {"person_id": "c", "exclude_service_ids": ["clinic"], "ends_on": boundary},
     ]
-    snapshot["rotation_type_service_grants"] = [{"rotation_type_id": "visit", "service_id": "clinic"}]
+    snapshot["rotation_type_service_grants"] = [
+        {"department_id": "d", "rotation_type_id": "visit", "service_id": "clinic"},
+    ]
     snapshot["people"]["d"].update(active=False, inactive_from=boundary)
     expected = {pid: pid in eligible for pid in snapshot["people"]}
     assert _evaluate_rota_eligibility(snapshot, list(expected)) == (expected, len(snapshot["shifts"]))

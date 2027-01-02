@@ -209,3 +209,39 @@ def test_month_open_in_week_keeps_the_editable_draft(browser, live_server, h):
         assert 'edit=' + first['id'] not in page.evaluate('location.hash')
     finally:
         context.close()
+
+
+@pytest.mark.parametrize('todays', [False, True], ids=['new_look', 'todays_look'])
+def test_year_opens_the_covering_draft_beyond_the_picker_page(browser, live_server, h, todays):
+    from datetime import date
+
+    from apps.api import models as m
+    from apps.api.db import transaction
+    from .test_browser import draft_chip
+    from .test_browser_schedule import at, checked
+
+    first = h.workspace('October draft', '2026-10-04', '2026-10-11')
+    target = checked(h, h.shift(h.workspace('November draft', '2026-11-08', '2026-11-15'), *at(14, month=11))['workspace'])
+    # Fill the rest of the first page with earlier periods, leaving the real Year and picker reads intact.
+    actor = h.seed['identities']['coordinator']
+    with transaction(h.app.state.engine, write=True) as db:
+        db.add_all(m.Workspace(department_id=h.seed['department_id'], created_by=actor, last_edited_by=actor,
+                               name=f'October option {i}', starts_on=date(2026, 10, 11), ends_on=date(2026, 10, 18))
+                   for i in range(49))
+    listed = h.get('coordinator', '/api/workspaces?limit=50&offset=0')
+    ids = {row['id'] for row in listed['workspaces']}
+    assert listed['has_more'] and first['id'] in ids and target['id'] not in ids
+    context, page = sign_in(browser, live_server, 'coordinator', todays_look=todays)
+    try:
+        navigate(page, f"schedule/year/2026-10-05?edit={first['id']}")
+        cell = page.locator('.sd-yday[aria-label^="14 Nov 2026"]' if todays else '.wl-yc[data-day="2026-11-14"]')
+        cell.click()
+        panel = page.locator('.sd-panel' if todays else '.dock-panel')
+        expect(panel).to_contain_text('Not planned')
+        expect(panel).not_to_contain_text('November draft')
+        page.get_by_role('button', name='Open in Week' if todays else 'Open the week', exact=True).click()
+        expect(page).to_have_url(re.compile(rf"#schedule/week/2026-11-14\?edit={target['id']}(&|$)"))
+        expect(page.locator('.rota-switcher .rota-name')).to_have_text('November draft')
+        expect(page.locator(f"#schedule-view .wk-cell {draft_chip(h.seed['people'][0])}").first).to_be_visible()
+    finally:
+        context.close()

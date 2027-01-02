@@ -23,7 +23,8 @@ import type {Context} from './forms.js';
 import type {Row,WorkspaceData,Evaluation,DutyRevisions} from './types.js';
 import {sidePanel,panelResizeButton} from './side_panel.js';
 import {clashesOf} from './double_booking.js';
-import {periodLabel,stepAnchor,monthStart,weekOf,UNIT,withStale,scheduleDaysPath} from './schedule_data.js';
+import type {YearDays} from './schedule_year.js';
+import {periodLabel,stepAnchor,monthStart,weekOf,UNIT,withStale,LIVE,scheduleDaysPath} from './schedule_data.js';
 export {withStale} from './schedule_data.js';
 export {overlapChoice,actsOn,scheduleLeave,sessionPieces,periodLabel,stepAnchor,linkMoved,weekOf,joinWindows,chunkStarts,clipDays,periodFor,sessionUnitsBadge,formatScheduleSessionUnits,visibleSessionUnits,footerIsPublished,LIVE,phoneScheduleScope,scheduleDefaultLanding,defaultRota,RANGE_NAMES,VIEW_RANGE,SCHED_VIEWS} from './schedule_data.js';
 
@@ -245,6 +246,13 @@ export interface CalendarOptions{
   onSources?:(sources:PublishedScheduleSource[])=>void;
 }
 const MONTHS=Array.from({length:12},(_,i)=>new Intl.DateTimeFormat('en-GB',{month:'long',timeZone:'UTC'}).format(new Date(Date.UTC(2026,i,15))));
+/** SR-08: keep the draft being edited if it covers the day. Only navigation uses the other authorised
+ *  sources. The dots, descriptions and day panel still show just the chosen layers. */
+export const draftOn=(data:YearDays,day:string,edited:string|undefined)=>{
+  const on=(data.days[day]||[]).map(e=>e.source).filter(id=>{
+    const s=data.sources.find(x=>x.id===id);
+    return s?.kind==='draft'&&LIVE.includes(s.status||'')&&s.starts_on<=day&&day<s.ends_on;});
+  return edited&&on.includes(edited)?edited:on[0]||'';};
 /** Draws Year or Month; resolves with the number of days that need attention (for the footer). */
 export async function calendarDays(ctx:Context,target:HTMLElement,o:CalendarOptions):Promise<{attention:number}>{
   const zone=ctx.me.organisation.timezone,ws=ctx.me.organisation.week_start;
@@ -271,8 +279,6 @@ export async function calendarDays(ctx:Context,target:HTMLElement,o:CalendarOpti
   const marks=(day:string)=>data.date_set_markers?.[day];
   const describe=(day:string,list:DayEntry[])=>`${formatDate(day,zone)}${marks(day)?.length?' · '+dateMarkWords(marks(day)):''}: ${list.length?list.map(e=>describeDayEntry(e,sources.get(e.source)!)).join('; '):'not planned'}${day===o.today?', today':''}`;
   const edit=o.editId?sources.get(o.editId):undefined;
-  // Opening a day keeps the draft being edited when it covers that day; another draft only when it does not (SR-08).
-  const draftOn=(list:DayEntry[])=>o.editId&&list.some(e=>e.source===o.editId)?o.editId:list.map(e=>e.source).find(id=>sources.get(id)?.kind==='draft');
   const cells=new Map<string,HTMLButtonElement>();
   let selected=o.selected;
   const select=(day:string,focus=false)=>{
@@ -282,7 +288,7 @@ export async function calendarDays(ctx:Context,target:HTMLElement,o:CalendarOpti
   const dayButton=(day:string,cls:string,...content:(Node|string|null)[])=>{
     const list=entriesOf(day);
     const b=el('button',{type:'button',class:cls+(day===o.today?' today':'')+(isWeekend(day)?' weekend':'')+(marks(day)?.length?' has-date-mark':''),'aria-label':describe(day,list),...(marks(day)?.length&&o.view==='year'?{'data-tip':dateMarkWords(marks(day))}:{}),'aria-pressed':String(day===selected),tabindex:day===selected?0:-1,...(day===o.today?{'aria-current':'date'}:{})},...content) as HTMLButtonElement;
-    b.addEventListener('click',()=>select(day));b.addEventListener('dblclick',()=>o.open(day,'week',draftOn(list)));
+    b.addEventListener('click',()=>select(day));b.addEventListener('dblclick',()=>o.open(day,'week',draftOn(data,day,o.editId)));
     // Month shades weekends and fills today's number on the cell (Year shades no weekend).
     if(o.view==='month'&&isWeekend(day))markWeekend(key,b);
     if(o.view==='month'&&day===o.today)key.mark(b,'today',el('span',{class:'lg-swatch lg-today-num','aria-hidden':'true'},String(Number(day.slice(8)))),'Today',LEGEND_ORDER.day);
@@ -336,7 +342,7 @@ export async function calendarDays(ctx:Context,target:HTMLElement,o:CalendarOpti
   const panel=sidePanel(el('aside',{class:'rc-panel sd-panel'},inner),{key:'day-summary',width:320,dock:true});
   function renderPanel(){
     const list=entriesOf(selected),long=formatDay(selected,'UTC',true);
-    const draftId=draftOn(list);
+    const draftId=draftOn(data,selected,o.editId);
     const openWeek=el('button',{type:'button',class:'link-button'},'Open in Week',icon('chevronRight'));openWeek.addEventListener('click',()=>o.open(selected,'week',draftId));
     const openDay=el('button',{type:'button',class:'link-button'},'Open day',icon('chevronRight'));openDay.addEventListener('click',()=>o.open(selected,'day',draftId));
     inner.replaceChildren(el('div',{class:'rc-panel-head'},el('div',{class:'rc-panel-head-row'},el('h2',{},long),panelResizeButton()),dateMarks(marks(selected)),list.length?null:el('small',{class:'muted'},'Not planned')),

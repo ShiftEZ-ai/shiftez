@@ -1,6 +1,7 @@
 """A full pull request run starts with the tests most likely to fail, and starts the full suite only when they pass."""
 from datetime import UTC, datetime, timedelta
 from email.message import Message
+import http.client
 import io
 import json
 import os
@@ -9,6 +10,7 @@ import re
 import subprocess
 import sys
 import urllib.error
+import urllib.parse
 import zipfile
 
 import pytest
@@ -344,7 +346,6 @@ def _zip_bytes(files):
     return buf.getvalue()
 
 
-@pytest.mark.unit
 def test_shared_ledger_catches_cross_pr_and_main_failures_on_fresh_branch(checkout, tmp_path):
     now = datetime(2027, 1, 2, 1, 0, 0, tzinfo=UTC)
     failed_dir = tmp_path / "failed-before"
@@ -381,7 +382,6 @@ def test_shared_ledger_catches_cross_pr_and_main_failures_on_fresh_branch(checko
     assert len(shards) <= 2
 
 
-@pytest.mark.unit
 def test_shared_ledger_expires_entries_older_than_24_hours(checkout, tmp_path):
     now = datetime(2027, 1, 2, 1, 0, 0, tzinfo=UTC)
     stale_ts = (now - timedelta(hours=24, seconds=1)).isoformat().replace("+00:00", "Z")
@@ -404,7 +404,6 @@ def test_shared_ledger_expires_entries_older_than_24_hours(checkout, tmp_path):
     assert "tests/test_part_1.py" not in chosen and "tests/test_part_3.py" not in chosen
 
 
-@pytest.mark.unit
 def test_fetch_shared_ledger_retries_transient_503_and_strips_redirect_auth():
     now = datetime(2027, 1, 2, 1, 0, 0, tzinfo=UTC)
     calls, sleeps, transient_left = [], [], {"count": 3}
@@ -438,13 +437,15 @@ def test_fetch_shared_ledger_retries_transient_503_and_strips_redirect_auth():
         "o/r", token="secret-token", now=now, timeout_seconds=7.5, opener=FakeOpener(), sleep=sleeps.append, monotonic=lambda: 0.0,
     )
     assert ledger["meta"]["degraded_reason"] is None and len(sleeps) == 3 and all(t == 7.5 for _, _, t in calls)
-    blob_headers = [h for url, h, _ in calls if "pipelines.actions.githubusercontent.com" in url]
+    blob_headers = [
+        h for url, h, _ in calls
+        if urllib.parse.urlsplit(url).netloc == "pipelines.actions.githubusercontent.com"
+    ]
     assert len(blob_headers) == 1 and not any(k.lower() == "authorization" for k in blob_headers[0])
     assert ledger["runs"] == [{"run_id": 9001, "event": "push", "branch": "main", "completed_at": "2027-01-02T00:50:00Z",
                                "changed": [], "failed": [["tests/test_part_4.py", "test_2"]]}]
 
 
-@pytest.mark.unit
 @pytest.mark.parametrize("status,headers,expected_reason,max_expected_calls", [
     (503, {}, "http_503", 8),
     (429, {"X-RateLimit-Remaining": "0"}, "rate_limited", 1),
@@ -482,7 +483,6 @@ def test_fetch_shared_ledger_degrades_gracefully_on_503_429_and_rate_limit(
     assert written["runs"] == [] and written["meta"]["degraded_reason"] == "missing_token"
 
 
-@pytest.mark.unit
 def test_fork_pr_safety_skips_api_and_filters_fork_runs(tmp_path):
     now = datetime(2027, 1, 2, 1, 0, 0, tzinfo=UTC)
     existing = {"version": 1, "runs": [{"run_id": 7001, "event": "push", "branch": "main",
@@ -540,7 +540,6 @@ def test_fork_pr_safety_skips_api_and_filters_fork_runs(tmp_path):
     assert len(requested_runs) == 1 and "/runs/503/artifacts" in requested_runs[0]
 
 
-@pytest.mark.unit
 def test_tier0_canary_budget_enforcement_and_deterministic_ordering(checkout):
     now = datetime(2027, 1, 2, 1, 0, 0, tzinfo=UTC)
     history = history_of(checkout, seconds=10)
@@ -579,7 +578,6 @@ def test_tier0_canary_budget_enforcement_and_deterministic_ordering(checkout):
     assert {shard["bucket"] for shard in py_only} == {"tests"}
 
 
-@pytest.mark.unit
 def test_base_zero_catch_vs_head_ten_of_ten_shared_ledger_canary(tmp_path):
     """Exact #6480 base-failure (0/10) vs shared-ledger Tier 0 Canary head-pass (10/10) proof."""
     gen_test = ("tests/test_generation_sequence.py", "test_active_step_checks_all_applied_links_in_batches")
@@ -618,3 +616,131 @@ def test_base_zero_catch_vs_head_ten_of_ten_shared_ledger_canary(tmp_path):
         head_args = {arg for shard in head_shards for arg in shard["full"]}
         head_catches += int(any(f"{path}::{name}" in head_args for path, name in actual))
     assert base_catches == 0 and head_catches == 10
+
+
+def test_is_fork_pr_fails_closed_on_missing_or_incomplete_event_payload(tmp_path):
+    assert ci_first_stage.is_fork_pr(event_path=tmp_path / "missing-event.json") is True
+    assert ci_first_stage.is_fork_pr(event_path=tmp_path) is True
+
+    incomplete_payloads = [
+        {"pull_request": None},
+        {"pull_request": "unexpected"},
+        {"pull_request": {}},
+        {"pull_request": {"head": {"repo": {"id": 100, "fork": False}}, "base": {"repo": None}}},
+        {"pull_request": {"head": {"repo": {"fork": False}}, "base": {"repo": {"id": 100}}}},
+        {"pull_request": {"head": {"repo": {"id": 100, "fork": False}}, "base": {"repo": {}}}},
+        {"pull_request": {"head": {"repo": {"id": 100, "fork": True}}, "base": {"repo": {"id": 100}}}},
+    ]
+    for idx, payload in enumerate(incomplete_payloads):
+        path = tmp_path / f"incomplete_{idx}.json"
+        path.write_text(json.dumps(payload), encoding="utf-8")
+        assert ci_first_stage.is_fork_pr(event_path=path) is True, payload
+
+    same_repo_event = tmp_path / "same_repo.json"
+    same_repo_event.write_text(json.dumps({
+        "pull_request": {"head": {"repo": {"id": 100, "fork": False}}, "base": {"repo": {"id": 100}}},
+    }), encoding="utf-8")
+    assert ci_first_stage.is_fork_pr(event_path=same_repo_event) is False
+
+    push_event = tmp_path / "push.json"
+    push_event.write_text(json.dumps({"ref": "refs/heads/main"}), encoding="utf-8")
+    assert ci_first_stage.is_fork_pr(event_path=push_event) is False
+    assert ci_first_stage.is_fork_pr(event_path=None) is False
+    assert ci_first_stage.is_fork_pr(event_path="") is False
+
+
+def test_fetch_shared_ledger_never_sends_auth_to_arbitrary_archive_host_and_filters_incomplete_runs():
+    now = datetime(2027, 1, 2, 1, 0, 0, tzinfo=UTC)
+    calls = []
+    zip_payload = _zip_bytes({"failed-nodeids-tests-1.txt": "tests/test_part_4.py::test_2\n"})
+
+    class MixedRunsOpener:
+        def open(self, req, timeout=None):
+            url = req.full_url
+            calls.append((url, dict(req.header_items())))
+            if "event=push" in url:
+                return _FakeHTTPResponse(b'{"workflow_runs":[]}')
+            if "event=pull_request" in url:
+                return _FakeHTTPResponse(json.dumps({"workflow_runs": [
+                    # Malformed run IDs should be skipped cleanly.
+                    {"event": "pull_request", "conclusion": "failure", "updated_at": "2027-01-02T00:59:00Z",
+                     "repository": {"id": 100}, "head_repository": {"id": 100, "full_name": "o/r", "fork": False}},
+                    {"id": "not-an-int", "event": "pull_request", "conclusion": "failure", "updated_at": "2027-01-02T00:58:00Z",
+                     "repository": {"id": 100}, "head_repository": {"id": 100, "full_name": "o/r", "fork": False}},
+                    {"id": True, "event": "pull_request", "conclusion": "failure", "updated_at": "2027-01-02T00:57:00Z",
+                     "repository": {"id": 100}, "head_repository": {"id": 100, "full_name": "o/r", "fork": False}},
+                    # Missing or non-string full_name must fail closed.
+                    {"id": 601, "event": "pull_request", "conclusion": "failure", "updated_at": "2027-01-02T00:56:00Z",
+                     "repository": {"id": 100}, "head_repository": {"id": 100, "fork": False}},
+                    {"id": 602, "event": "pull_request", "conclusion": "failure", "updated_at": "2027-01-02T00:55:00Z",
+                     "repository": {"id": 100}, "head_repository": {"id": 100, "full_name": 123, "fork": False}},
+                    # Missing head_repository.id when base repo ID is set must fail closed.
+                    {"id": 603, "event": "pull_request", "conclusion": "failure", "updated_at": "2027-01-02T00:54:00Z",
+                     "repository": {"id": 100}, "head_repository": {"full_name": "o/r", "fork": False}},
+                    {"id": 604, "event": "pull_request", "conclusion": "failure", "updated_at": "2027-01-02T00:53:00Z",
+                     "repository": {}, "head_repository": {"full_name": "o/r", "fork": False}},
+                    # Valid same-repo PR run (case-insensitive full_name, matching ID).
+                    {"id": 605, "event": "pull_request", "head_branch": "ok-pr", "conclusion": "failure",
+                     "updated_at": "2027-01-02T00:52:00Z", "repository": {"id": 100},
+                     "head_repository": {"id": 100, "full_name": "O/R", "fork": False}},
+                ]}).encode())
+            if "/actions/runs/605/artifacts" in url:
+                return _FakeHTTPResponse(json.dumps({"artifacts": [{
+                    "name": "failed-nodeids-1-tests-1", "expired": False,
+                    "archive_download_url": "https://evil.example.com/repos/o/r/artifacts/605/zip",
+                }]}).encode())
+            if url == "https://evil.example.com/repos/o/r/artifacts/605/zip":
+                return _FakeHTTPResponse(zip_payload)
+            raise AssertionError(f"Unexpected URL: {url}")
+
+    ledger = ci_first_stage.fetch_shared_ledger(
+        "o/r", token="secret-token", base_repository_id="100", now=now,
+        opener=MixedRunsOpener(), sleep=lambda _: None, monotonic=lambda: 0.0,
+    )
+    assert [run["run_id"] for run in ledger["runs"]] == [605]
+    evil_calls = [h for url, h in calls if urllib.parse.urlsplit(url).netloc == "evil.example.com"]
+    assert len(evil_calls) == 1 and not any(k.lower() == "authorization" for k in evil_calls[0])
+    api_calls = [h for url, h in calls if urllib.parse.urlsplit(url).netloc == "api.github.com"]
+    assert api_calls and all(any(k.lower() == "authorization" for k in h) for h in api_calls)
+
+
+def test_corrupt_deflate_zip_http_exception_and_http_error_close_degrade_gracefully():
+    # Craft a zip whose compressed deflate payload triggers zlib.error on read().
+    good_zip = bytearray(_zip_bytes({"failed-nodeids-tests-1.txt": "tests/test_part_1.py::test_0\n" * 20}))
+    with zipfile.ZipFile(io.BytesIO(good_zip)) as archive:
+        info = archive.infolist()[0]
+        data_offset = info.header_offset + 30 + len(info.filename.encode("utf-8")) + len(info.extra)
+        good_zip[data_offset:data_offset + info.compress_size] = b"\xff" * info.compress_size
+    assert ci_first_stage._extract_failed_from_zip(bytes(good_zip)) == set()
+
+    # http.client.HTTPException (e.g. RemoteDisconnected) degrades cleanly to network_error.
+    now = datetime(2027, 1, 2, 1, 0, 0, tzinfo=UTC)
+
+    class DisconnectingOpener:
+        def open(self, req, timeout=None):
+            raise http.client.RemoteDisconnected("Remote end closed connection without response")
+
+    degraded = ci_first_stage.fetch_shared_ledger(
+        "o/r", token="tok", now=now, max_retries=1, opener=DisconnectingOpener(),
+        sleep=lambda _: None, monotonic=lambda: 0.0,
+    )
+    assert degraded["meta"]["degraded_reason"] == "network_error" and degraded["runs"] == []
+
+    # HTTPError handles must be closed after reading.
+    errors = []
+
+    class TrackingHTTPErrorOpener:
+        def open(self, req, timeout=None):
+            err = _http_error(req.full_url, 500, body=b"boom")
+            errors.append(err)
+            raise err
+
+    ci_first_stage.fetch_shared_ledger(
+        "o/r", token="tok", now=now, max_retries=0, opener=TrackingHTTPErrorOpener(),
+        sleep=lambda _: None, monotonic=lambda: 0.0,
+    )
+    assert errors and all(err.fp.closed for err in errors)
+
+    # Trailing newline in node path/name must be rejected (\Z, not $).
+    assert ci_first_stage._valid_node_pair(("tests/test_part_1.py\n", "test_0")) is None
+    assert ci_first_stage._valid_node_pair(("tests/test_part_1.py", "test_0\n")) is None

@@ -8,6 +8,7 @@ import argparse
 import ast
 from collections import Counter, defaultdict
 from datetime import UTC, datetime, timedelta
+import http.client
 import io
 import json
 import math
@@ -20,6 +21,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import zipfile
+import zlib
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
@@ -37,8 +39,8 @@ START_SECONDS, SECONDS_PER_PLANNED = 70, 0.9
 FAILED_SHARE = 0.3  # Legacy budget share for failed tests. Unused room rolls to the next rule.
 BROAD_FAILURE = 150  # A run that failed more tests than this was broken as a whole, and says nothing about one test.
 NODE = re.compile(r"(tests/[\w/]+\.py)::(\w+)")
-_NODE_PATH_RE, _NODE_NAME_RE = re.compile(r"^tests/[\w/]+\.py$"), re.compile(r"^\w+$")
-_REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
+_NODE_PATH_RE, _NODE_NAME_RE = re.compile(r"^tests/[\w/]+\.py\Z"), re.compile(r"^\w+\Z")
+_REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\Z")
 
 # 24h shared failure ledger defaults and strict safety bounds.
 LEDGER_VERSION, LEDGER_FILENAME = 1, "shared-failure-ledger.json"
@@ -129,22 +131,26 @@ def is_fork_pr(*, is_fork=False, head_repository_id=None, base_repository_id=Non
     base_id = str(base_repository_id).strip() if base_repository_id not in (None, "") else ""
     if head_id and base_id and head_id != base_id:
         return True
-    if event_path and (event_file := Path(event_path)).is_file():
+    if event_path:
         try:
-            payload = json.loads(event_file.read_text(encoding="utf-8"))
+            payload = json.loads(Path(event_path).read_text(encoding="utf-8"))
         except (OSError, ValueError):
             return True
         if not isinstance(payload, dict):
             return True
-        pr = payload.get("pull_request")
-        if isinstance(pr, dict):
+        if "pull_request" in payload:
+            pr = payload.get("pull_request")
+            if not isinstance(pr, dict):
+                return True
             head_repo = pr.get("head", {}).get("repo") if isinstance(pr.get("head"), dict) else None
             base_repo = pr.get("base", {}).get("repo") if isinstance(pr.get("base"), dict) else None
-            if not isinstance(head_repo, dict) or head_repo.get("fork") is True:
+            if (
+                not isinstance(head_repo, dict) or not isinstance(base_repo, dict)
+                or head_repo.get("fork") is True
+                or head_repo.get("id") in (None, "") or base_repo.get("id") in (None, "")
+                or str(head_repo["id"]) != str(base_repo["id"])
+            ):
                 return True
-            if isinstance(base_repo, dict) and head_repo.get("id") is not None and base_repo.get("id") is not None:
-                if str(head_repo["id"]) != str(base_repo["id"]):
-                    return True
     return False
 
 
@@ -314,7 +320,7 @@ def _extract_failed_from_zip(raw_bytes):
                     chunk = handle.read(remaining + 1)[:remaining]
                 remaining -= len(chunk)
                 found.update(NODE.findall(chunk.decode("utf-8", errors="replace")))
-    except (zipfile.BadZipFile, OSError, ValueError):
+    except (zipfile.BadZipFile, zlib.error, EOFError, OSError, ValueError, RuntimeError, NotImplementedError):
         return set()
     return found
 
@@ -361,6 +367,7 @@ def fetch_shared_ledger(
 
     client, started = opener or _DEFAULT_OPENER, monotonic()
     state = {"api_calls": 0, "rate_limited": False, "degraded_reason": None}
+    api_netloc = urllib.parse.urlsplit(api_base).netloc
     auth_headers = {
         "Accept": "application/vnd.github+json", "Authorization": f"Bearer {str(token).strip()}",
         "User-Agent": "shiftez-ci-first-stage", "X-GitHub-Api-Version": "2022-11-28",
@@ -383,7 +390,8 @@ def fetch_shared_ledger(
             state["degraded_reason"] = state["degraded_reason"] or "unsafe_url"
             return None
         https_target = f"{parsed_url.netloc}{parsed_url.path or '/'}" + (f"?{parsed_url.query}" if parsed_url.query else "")
-        headers = dict(auth_headers) if send_auth else {"User-Agent": "shiftez-ci-first-stage"}
+        attach_auth = send_auth and parsed_url.netloc == api_netloc
+        headers = dict(auth_headers) if attach_auth else {"User-Agent": "shiftez-ci-first-stage"}
         for attempt in range(max_retries + 1):
             if not budget_ok():
                 return None
@@ -398,13 +406,15 @@ def fetch_shared_ledger(
                     body = error.read(4096) if hasattr(error, "read") else b""
                 except OSError:
                     body = b""
+                finally:
+                    error.close()
                 if allow_redirect and code in REDIRECT_HTTP_CODES and resp_headers and resp_headers.get("Location"):
                     location = urllib.parse.urljoin(url, resp_headers.get("Location"))
                     loc_parts = urllib.parse.urlsplit(location)
                     if loc_parts.scheme != "https":
                         state["degraded_reason"] = state["degraded_reason"] or "unsafe_redirect"
                         return None
-                    return request_bytes(location, send_auth=send_auth and loc_parts.netloc == parsed_url.netloc, allow_redirect=False)
+                    return request_bytes(location, send_auth=attach_auth and loc_parts.netloc == parsed_url.netloc, allow_redirect=False)
                 rate_limited = _is_rate_limited(code, resp_headers, body)
                 remaining_zero = bool(resp_headers and str(resp_headers.get("X-RateLimit-Remaining", "")).strip() == "0")
                 if rate_limited and (code == 403 or remaining_zero):
@@ -425,7 +435,7 @@ def fetch_shared_ledger(
                 state["degraded_reason"] = "rate_limited" if rate_limited else (state["degraded_reason"] or f"http_{code}")
                 print(f"::warning::GitHub API returned HTTP {code} while fetching shared failure ledger; degrading gracefully.")
                 return None
-            except (urllib.error.URLError, TimeoutError, OSError) as error:
+            except (urllib.error.URLError, http.client.HTTPException, TimeoutError, OSError) as error:
                 if attempt < max_retries:
                     delay = min(API_RETRY_MAX_BACKOFF, API_RETRY_BASE_SECONDS * (2 ** attempt))
                     if monotonic() - started + delay < max_wall_seconds:
@@ -453,13 +463,14 @@ def fetch_shared_ledger(
         if not isinstance(head_repo, dict) or head_repo.get("fork") is True:
             return False
         head_full_name = head_repo.get("full_name")
-        if isinstance(head_full_name, str) and head_full_name.lower() != repo.lower():
+        if not isinstance(head_full_name, str) or head_full_name.lower() != repo.lower():
             return False
-        if isinstance(base_repo, dict) and head_repo.get("id") is not None and base_repo.get("id") is not None:
-            if str(head_repo["id"]) != str(base_repo["id"]):
+        head_id = head_repo.get("id")
+        if isinstance(base_repo, dict) and base_repo.get("id") not in (None, ""):
+            if head_id in (None, "") or str(head_id) != str(base_repo["id"]):
                 return False
-        if base_repository_id not in (None, "") and head_repo.get("id") is not None:
-            if str(head_repo["id"]) != str(base_repository_id):
+        if base_repository_id not in (None, ""):
+            if head_id in (None, "") or str(head_id) != str(base_repository_id):
                 return False
         return True
 
@@ -473,6 +484,9 @@ def fetch_shared_ledger(
         selected = []
         for run in runs:
             if not isinstance(run, dict) or run.get("conclusion") in (None, "success", "skipped", "neutral"):
+                continue
+            run_id = run.get("id")
+            if not isinstance(run_id, int) or isinstance(run_id, bool) or run_id <= 0:
                 continue
             completed = _parse_utc(run.get("updated_at") or run.get("created_at"))
             if completed is None or not _is_within_ttl(completed, now_dt, max_age_seconds):

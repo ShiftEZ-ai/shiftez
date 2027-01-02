@@ -3116,14 +3116,14 @@ if (typeof window !== 'undefined') window.addEventListener('undo-unclaimed', e =
 const liveRegions = new Map<string, HTMLElement>();
 const topModal = (): HTMLElement => { const modals = [...document.querySelectorAll<HTMLElement>('dialog:modal')].filter(d => !d.classList?.contains('login-resume')); return modals[modals.length - 1] || document.body; };
 /** Say something to screen readers only; `polite` waits for what is being said (a form's problem after its focus move). */
-export function announce(message: string, polite = false) {
+export function announce(message: string, polite = false, current?: () => boolean) {
   const id = polite ? 'sr-live-polite' : 'sr-live';
   // An open modal dialog makes the rest of the page inert, so each region lives in the top one, as toasts do (trayHost),
   // and goes back as it closes (releaseToasts). One node per region: one a removal took is put back, never a second.
   const live = liveRegions.get(id) || document.getElementById(id) || el('div',{id,class:'sr-only','aria-live':polite?'polite':'assertive'});
   liveRegions.set(id, live);
   const into = topModal(); if (live.parentElement !== into) into.append(live);
-  live.textContent = ''; window.setTimeout(() => { live.textContent = message; }, 30);
+  live.textContent = ''; window.setTimeout(() => { if (!current || current()) live.textContent = message; }, 30);
   // SW3-D-10: cleared once said ("Press again to confirm: Discard" no longer lingers after the page moved on).
   window.setTimeout(() => { if (live.textContent === message) live.textContent = ''; }, LIVE_CLEAR_MS);
 }
@@ -3342,7 +3342,9 @@ function watchErrors() {
     e.preventDefault(); showProblem(c); problems++;
     // Every problem of this turn (a whole form, or several checks in a row) is shown; the first on the page gets focus.
     if (!firstProblem) { firstProblem = c; setTimeout(() => { const f = firstProblem, n = problems; firstProblem = null; problems = 0;
-      if (f?.isConnected) { focusProblem(f); announce(n > 1 ? `${n} fields to fix. ${problemSaid(f)}` : problemSaid(f), true); } }); }
+      // A correction can already have cleared the error. Don't take focus back or announce a stale problem.
+      if (!f?.isConnected || f.getAttribute('aria-invalid') !== 'true') return;
+      focusProblem(f); announce(n > 1 ? `${n} fields to fix. ${problemSaid(f)}` : problemSaid(f), true); }); }
     else if (firstProblem.compareDocumentPosition(c) & Node.DOCUMENT_POSITION_PRECEDING) firstProblem = c;
   }, true);
   const recheck = (e: Event) => {

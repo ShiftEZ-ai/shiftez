@@ -137458,7 +137458,6 @@
     "required": [
       "id",
       "name",
-      "timezone",
       "week_start",
       "department_name",
       "first_admin",
@@ -137469,6 +137468,27 @@
   },
   "PlatformOrganisationList": {
     "$defs": {
+      "NewOrganisationTimezone": {
+        "additionalProperties": false,
+        "properties": {
+          "value": {
+            "maxLength": 80,
+            "minLength": 1,
+            "title": "Value",
+            "type": "string"
+          },
+          "locked": {
+            "title": "Locked",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "value",
+          "locked"
+        ],
+        "title": "NewOrganisationTimezone",
+        "type": "object"
+      },
       "PlatformOrganisation": {
         "additionalProperties": false,
         "properties": {
@@ -137620,6 +137640,9 @@
         "title": "Organisations",
         "type": "array"
       },
+      "creation_timezone": {
+        "$ref": "#/$defs/NewOrganisationTimezone"
+      },
       "total": {
         "title": "Total",
         "type": "integer"
@@ -137639,6 +137662,7 @@
     },
     "required": [
       "organisations",
+      "creation_timezone",
       "total"
     ],
     "title": "PlatformOrganisationList",
@@ -138064,6 +138088,228 @@
       "organisation"
     ],
     "title": "PlatformOrganisationChanged",
+    "type": "object"
+  },
+  "PlatformEntitlements": {
+    "$defs": {
+      "PlatformQuota": {
+        "additionalProperties": false,
+        "description": "Remaining quota excludes pause and other access restrictions. Null means unbounded.",
+        "properties": {
+          "used": {
+            "minimum": 0,
+            "title": "Used",
+            "type": "integer"
+          },
+          "limit": {
+            "anyOf": [
+              {
+                "maximum": 2147483647,
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Limit"
+          },
+          "remaining": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Remaining"
+          }
+        },
+        "required": [
+          "used",
+          "limit",
+          "remaining"
+        ],
+        "title": "PlatformQuota",
+        "type": "object"
+      },
+      "PlatformQuotaUsage": {
+        "additionalProperties": false,
+        "properties": {
+          "people": {
+            "$ref": "#/$defs/PlatformQuota"
+          },
+          "departments": {
+            "$ref": "#/$defs/PlatformQuota"
+          },
+          "solver_jobs": {
+            "$ref": "#/$defs/PlatformQuota"
+          },
+          "ai_jobs": {
+            "$ref": "#/$defs/PlatformQuota"
+          },
+          "api_jobs": {
+            "$ref": "#/$defs/PlatformQuota"
+          }
+        },
+        "required": [
+          "people",
+          "departments",
+          "solver_jobs",
+          "ai_jobs",
+          "api_jobs"
+        ],
+        "title": "PlatformQuotaUsage",
+        "type": "object"
+      },
+      "PlatformSubscription": {
+        "additionalProperties": false,
+        "description": "The saved agreement, independent of subsequent catalogue edits.",
+        "properties": {
+          "id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Id",
+            "type": "string"
+          },
+          "revision": {
+            "minimum": 1,
+            "title": "Revision",
+            "type": "integer"
+          },
+          "plan_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Plan Id",
+            "type": "string"
+          },
+          "interval": {
+            "enum": [
+              "month",
+              "year"
+            ],
+            "title": "Interval",
+            "type": "string"
+          },
+          "started_on": {
+            "format": "date",
+            "title": "Started On",
+            "type": "string"
+          },
+          "trial_ends_on": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Trial Ends On"
+          },
+          "activated_on": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Activated On"
+          },
+          "ends_on": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ends On"
+          }
+        },
+        "required": [
+          "id",
+          "revision",
+          "plan_id",
+          "interval",
+          "started_on",
+          "trial_ends_on",
+          "activated_on",
+          "ends_on"
+        ],
+        "title": "PlatformSubscription",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "description": "People and departments count today. Job periods use local dates with an exclusive end.",
+    "properties": {
+      "organisation_id": {
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        "title": "Organisation Id",
+        "type": "string"
+      },
+      "paused": {
+        "title": "Paused",
+        "type": "boolean"
+      },
+      "today": {
+        "format": "date",
+        "title": "Today",
+        "type": "string"
+      },
+      "status": {
+        "enum": [
+          "none",
+          "trial",
+          "trial_ended",
+          "active",
+          "ended"
+        ],
+        "title": "Status",
+        "type": "string"
+      },
+      "subscription": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/PlatformSubscription"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "job_period_starts_on": {
+        "format": "date",
+        "title": "Job Period Starts On",
+        "type": "string"
+      },
+      "job_period_ends_on": {
+        "format": "date",
+        "title": "Job Period Ends On",
+        "type": "string"
+      },
+      "usage": {
+        "$ref": "#/$defs/PlatformQuotaUsage"
+      }
+    },
+    "required": [
+      "organisation_id",
+      "paused",
+      "today",
+      "status",
+      "subscription",
+      "job_period_starts_on",
+      "job_period_ends_on",
+      "usage"
+    ],
+    "title": "PlatformEntitlements",
     "type": "object"
   },
   "NamedInput": {

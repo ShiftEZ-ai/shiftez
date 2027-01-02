@@ -12,6 +12,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import aliased, defer, load_only, object_session
 from packages.contracts import schemas as s
 from packages.domain.duty_runs import CAP, CODES as DUTY_RUN_CODES, ONE_DAY, REST
+from packages.domain.finding_causes import SUPERVISION_CODES
 from packages.domain.recurrence import inactive
 from packages.domain.time import aware, overlaps
 from packages.domain.validation import (coverage_boundary_inputs, evaluate, index_person_rows, joined_participants, participation_start_day,
@@ -91,9 +92,6 @@ NOT_FREE_CODES = frozenset((*PRIVATE_TIME_WORDS, "EXTERNAL_ROTATION", "ROTATION_
 ENDED_WORDS = {**dict.fromkeys(NOT_FREE_CODES, ONE_NOT_FREE), SWAP_WAITS: SWAP_WAITS_MESSAGE,
                "MAX_HOURS": TOO_MANY_HOURS, **dict.fromkeys(("SUPERVISION_RANK", "ATTACHMENT_PAIRING"), NOT_A_PAIR),
                **dict.fromkeys(("SUPERVISION_GAP", "SUPERVISION_PAIRING"), NO_SUPERVISOR)}
-# Who may supervise whom on a duty: the words for these say nothing about anybody's time and name nobody.
-SUPERVISION_CODES = {"SUPERVISION_GAP", "SUPERVISION_PAIRING", "SUPERVISION_RANK", "ATTACHMENT_PAIRING",
-                     "SUPERVISOR_CAPACITY", "SUPERVISOR_SCOPED_CAPACITY", "SUPERVISION_LEVEL"}
 SUPERVISOR_CHANGED = "The supervisor named before can no longer take this"
 CONTINUED = "A new version of the rota was published. Both duties are unchanged, so the swap goes on."
 ROTA_ARCHIVED = "The rota it was made for was archived."

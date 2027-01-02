@@ -6242,6 +6242,47 @@ class AvailabilityInput(InstantInterval):
     unresolved: bool = False
 
 
+class LeaveSimulationInput(InstantInterval):
+    person_ids: list[ID] = Field(min_length=1, max_length=500)
+    kind: Literal['recorded_leave', 'actual_absence']
+    leave_type_id: ID
+
+
+class LeaveImpactFinding(Schema):
+    area: Literal['cover', 'supervision', 'unavailable']
+    code: str
+    severity: Literal['error', 'warning']
+    start: datetime | None
+    end: datetime | None
+    required: int | None
+    available: int | None
+
+
+class LeaveQuotaValue(Schema):
+    actual: float
+    amount: float
+    status: str
+
+
+class LeaveQuotaChange(Schema):
+    person_id: ID
+    starts_on: date
+    ends_on: date
+    metric: QuotaMetric
+    comparison: Literal['minimum', 'maximum', 'target']
+    before: LeaveQuotaValue | None
+    after: LeaveQuotaValue | None
+
+
+class LeaveSimulation(Schema):
+    counts_as_unavailable: bool
+    rules_note: str | None = Field(default=None, max_length=200, exclude_if=lambda value: value is None)
+    before: list[LeaveImpactFinding]
+    after: list[LeaveImpactFinding]
+    quotas_complete: bool
+    quota_changes: list[LeaveQuotaChange]
+
+
 class LeaveImportLine(InstantInterval):
     person_id: ID
     leave_type_id: ID

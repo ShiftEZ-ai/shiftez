@@ -30591,6 +30591,294 @@
     "title": "AvailabilityInput",
     "type": "object"
   },
+  "LeaveSimulationInput": {
+    "additionalProperties": false,
+    "properties": {
+      "start": {
+        "bulk": true,
+        "format": "date-time",
+        "title": "Start",
+        "type": "string"
+      },
+      "end": {
+        "bulk": true,
+        "format": "date-time",
+        "title": "End",
+        "type": "string"
+      },
+      "person_ids": {
+        "items": {
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+          "type": "string"
+        },
+        "maxItems": 500,
+        "minItems": 1,
+        "title": "Person Ids",
+        "type": "array"
+      },
+      "kind": {
+        "enum": [
+          "recorded_leave",
+          "actual_absence"
+        ],
+        "title": "Kind",
+        "type": "string"
+      },
+      "leave_type_id": {
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        "title": "Leave Type Id",
+        "type": "string"
+      }
+    },
+    "required": [
+      "start",
+      "end",
+      "person_ids",
+      "kind",
+      "leave_type_id"
+    ],
+    "title": "LeaveSimulationInput",
+    "type": "object"
+  },
+  "LeaveSimulation": {
+    "$defs": {
+      "LeaveImpactFinding": {
+        "additionalProperties": false,
+        "properties": {
+          "area": {
+            "enum": [
+              "cover",
+              "supervision",
+              "unavailable"
+            ],
+            "title": "Area",
+            "type": "string"
+          },
+          "code": {
+            "title": "Code",
+            "type": "string"
+          },
+          "severity": {
+            "enum": [
+              "error",
+              "warning"
+            ],
+            "title": "Severity",
+            "type": "string"
+          },
+          "start": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Start"
+          },
+          "end": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "End"
+          },
+          "required": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Required"
+          },
+          "available": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Available"
+          }
+        },
+        "required": [
+          "area",
+          "code",
+          "severity",
+          "start",
+          "end",
+          "required",
+          "available"
+        ],
+        "title": "LeaveImpactFinding",
+        "type": "object"
+      },
+      "LeaveQuotaChange": {
+        "additionalProperties": false,
+        "properties": {
+          "person_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Person Id",
+            "type": "string"
+          },
+          "starts_on": {
+            "format": "date",
+            "title": "Starts On",
+            "type": "string"
+          },
+          "ends_on": {
+            "format": "date",
+            "title": "Ends On",
+            "type": "string"
+          },
+          "metric": {
+            "enum": [
+              "duties",
+              "session_units",
+              "scheduled_hours",
+              "reserved_hours",
+              "workload_credit",
+              "training_credit",
+              "lead_turns",
+              "weekends"
+            ],
+            "title": "Metric",
+            "type": "string"
+          },
+          "comparison": {
+            "enum": [
+              "minimum",
+              "maximum",
+              "target"
+            ],
+            "title": "Comparison",
+            "type": "string"
+          },
+          "before": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/LeaveQuotaValue"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "after": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/LeaveQuotaValue"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "person_id",
+          "starts_on",
+          "ends_on",
+          "metric",
+          "comparison",
+          "before",
+          "after"
+        ],
+        "title": "LeaveQuotaChange",
+        "type": "object"
+      },
+      "LeaveQuotaValue": {
+        "additionalProperties": false,
+        "properties": {
+          "actual": {
+            "title": "Actual",
+            "type": "number"
+          },
+          "amount": {
+            "title": "Amount",
+            "type": "number"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "actual",
+          "amount",
+          "status"
+        ],
+        "title": "LeaveQuotaValue",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "counts_as_unavailable": {
+        "title": "Counts As Unavailable",
+        "type": "boolean"
+      },
+      "rules_note": {
+        "anyOf": [
+          {
+            "maxLength": 200,
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Rules Note"
+      },
+      "before": {
+        "items": {
+          "$ref": "#/$defs/LeaveImpactFinding"
+        },
+        "title": "Before",
+        "type": "array"
+      },
+      "after": {
+        "items": {
+          "$ref": "#/$defs/LeaveImpactFinding"
+        },
+        "title": "After",
+        "type": "array"
+      },
+      "quotas_complete": {
+        "title": "Quotas Complete",
+        "type": "boolean"
+      },
+      "quota_changes": {
+        "items": {
+          "$ref": "#/$defs/LeaveQuotaChange"
+        },
+        "title": "Quota Changes",
+        "type": "array"
+      }
+    },
+    "required": [
+      "counts_as_unavailable",
+      "before",
+      "after",
+      "quotas_complete",
+      "quota_changes"
+    ],
+    "title": "LeaveSimulation",
+    "type": "object"
+  },
   "RotationBoard": {
     "$defs": {
       "RotationBoardChoices": {

@@ -4061,6 +4061,16 @@ export type LeaveBalanceSettingsChange = {
   "configuration": LeaveBalanceConfiguration | null;
 };
 
+export type LeaveImpactFinding = {
+  "area": "cover" | "supervision" | "unavailable";
+  "code": string;
+  "severity": "error" | "warning";
+  "start": string | null;
+  "end": string | null;
+  "required": number | null;
+  "available": number | null;
+};
+
 export type LeaveInput = {
   "start": string;
   "end": string;
@@ -4076,6 +4086,39 @@ export type LeaveInput = {
   "effective_from"?: string | null;
   "effective_until"?: string | null;
   "unresolved"?: boolean;
+};
+
+export type LeaveQuotaChange = {
+  "person_id": string;
+  "starts_on": string;
+  "ends_on": string;
+  "metric": "duties" | "session_units" | "scheduled_hours" | "reserved_hours" | "workload_credit" | "training_credit" | "lead_turns" | "weekends";
+  "comparison": "minimum" | "maximum" | "target";
+  "before": LeaveQuotaValue | null;
+  "after": LeaveQuotaValue | null;
+};
+
+export type LeaveQuotaValue = {
+  "actual": number;
+  "amount": number;
+  "status": string;
+};
+
+export type LeaveSimulation = {
+  "counts_as_unavailable": boolean;
+  "rules_note"?: string | null;
+  "before": Array<LeaveImpactFinding>;
+  "after": Array<LeaveImpactFinding>;
+  "quotas_complete": boolean;
+  "quota_changes": Array<LeaveQuotaChange>;
+};
+
+export type LeaveSimulationInput = {
+  "start": string;
+  "end": string;
+  "person_ids": Array<string>;
+  "kind": "recorded_leave" | "actual_absence";
+  "leave_type_id": string;
 };
 
 export type LeaveTypeInput = {
@@ -9978,6 +10021,8 @@ export const TRAINING_YEAR_LIMITS = {"max_year": 99, "max_periods": 100} as cons
 export const ORG_FLOOR_ALLOWED_KINDS = ["max_consecutive_days", "max_consecutive_weekends", "max_duties", "max_hours", "min_rest", "restriction"] as const;
 export const ROTATION_BLOCK_UNITS = ["weeks", "months"] as const;
 export const GOAL_WINDOWS = {"duties": {"period": "rolling", "period_months": 12, "period_days": null}, "hours": {"period": "rolling", "period_months": 12, "period_days": null}, "session_units": {"period": "rolling", "period_months": 12, "period_days": null}, "weekends": {"period": "rolling", "period_months": 12, "period_days": null}, "overtime_duties": {"period": "rolling", "period_months": 12, "period_days": null}, "overtime_hours": {"period": "rolling", "period_months": 12, "period_days": null}, "lead_turns": {"period": "rolling", "period_months": 12, "period_days": null}, "supervision": {"period": "rolling", "period_months": 12, "period_days": null}, "pair_exposure": {"period": "rolling", "period_months": 12, "period_days": null}, "workload": {"period": "rota"}} as const;
+export const PARTICIPATION_KINDS = ["staff", "trainee", "supervisor"] as const;
+export const COMPENSATION_RATE_BPS_LIMITS = {"min": 1, "max": 2147483647} as const;
 export const SPREAD_GAP_LIMITS = {"bounds": [0, 100], "levelled": 1} as const;
 export const AUTOSCHEDULE_ANIMATION_DEFAULTS = {"mode": "hybrid", "big_move": {"min_row_distance": 4, "swaps": true, "fills_from_open": true, "cross_session": true}, "big_style": "fly", "small_style": "roll", "max_concurrent_flights": 16, "max_updates_per_second": 3, "step_change": "roll", "speed": 1.0} as const;
 export const AUTOSCHEDULE_ANIMATION_LIMITS = {"max_concurrent_flights": [4, 32], "max_updates_per_second": [1, 8], "speed": [0.5, 2.0], "min_row_distance": [1, 40]} as const;
@@ -10077,6 +10122,7 @@ export const NOTICE_KINDS_HEADER = "X-Rota-Notice-Kinds" as const;
 export const COVER_ALERT_EVENT_ID = "cover_shortfall" as const;
 export const EVENT_OCCURRENCE_RANGE_MAX_DAYS = 366 as const;
 export const SCHEDULE_SESSIONS_MAX_DAYS = 92 as const;
+export const MAX_DUTY_DURATION_MINUTES = 2160 as const;
 export const AVAILABILITY_RANGE_MAX_DAYS = 366 as const;
 export const SCHEDULE_EXPORT_PATH = "/api/schedule/export" as const;
 export const SCHEDULE_EXPORT_MAX_SHIFTS = 2000 as const;

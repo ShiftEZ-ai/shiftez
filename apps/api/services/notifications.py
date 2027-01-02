@@ -20,7 +20,8 @@ def _scope(db, actor):
     roles = getattr(actor, 'roles', None)
     coordinator_only = (
         m.Outbox.kind.not_in(('generation_finished', published_cover_alerts.KIND)),
-        ~((m.Outbox.kind == 'review') & (m.Outbox.payload['action'].as_string() == 'published_limit_missed')),
+        ~((m.Outbox.kind == 'review') & (m.Outbox.payload['action'].as_string().in_(
+            ('published_limit_missed', 'no_eligible_approver')))),
     ) if (roles is not None and 'coordinator' not in roles) else ()
     person = getattr(actor, 'person_id', None)
     own_reminder = (m.Outbox.payload['person_id'].as_string() == person
@@ -201,6 +202,8 @@ def _rows(db, actor, *filters, limit=100, offset=0, scope=None):
                    and not (key == "swap_id" and (payload or {}).get("open_offer_step")
                        and not ((payload or {}).get("open_offer_step") == "taken" and actor.person_id is not None
                                 and actor.person_id in {proposer, recipient}))},
+                **({"blocked_step": payload["blocked_step"]}
+                   if kind == "review" and payload.get("action") == "no_eligible_approver" else {}),
                 **({"policy_id": (payload or {}).get("policy_id"),
                     **({"policy_name": rule_policies[(payload or {}).get("policy_id")]}
                        if rule_policies[(payload or {}).get("policy_id")] else {})}

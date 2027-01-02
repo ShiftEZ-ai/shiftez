@@ -29,12 +29,12 @@ from .test_department_create import name_test_administrators, payload, token
 from .test_postgres_roles import runtime  # noqa: F401 (the production-shaped role harness)
 from .unit_seed import SqliteScenarioPool, restore_scenario
 
-pytestmark = pytest.mark.invariant(guards=(
+pytestmark = [pytest.mark.integration, pytest.mark.invariant(guards=(
     "tests/conftest.py", "requirements/", "pyproject.toml",
     "migrations/", "alembic.ini", "apps/api/db.py", "apps/api/models.py", "apps/api/schema.py",
     "packages/contracts/tenancy.py", "apps/api/auth.py", "apps/api/services/test_classification.py",
     "apps/api/services/access.py", "tests/test_postgres_roles.py",
-))
+))]
 
 # What these checks do not cover yet; each line leaves when a check for it lands.
 KNOWN_GAPS = (
@@ -536,6 +536,21 @@ def test_staffing_proposal_access_is_department_scoped(tenants):
     assert save(h, duty, edit(duty), kind='rule.propose', role=OTHER + 'admin', status=404)['error']['code'] == 'NOT_FOUND'
     assert h.get('staff', PENDING, status=403)['error']['code'] == 'FORBIDDEN'
     assert h.get('approver', PENDING)['proposals'][0]['proposal'] == proposal
+
+
+def test_contract_dates_and_compensation_reports_are_department_scoped(tenants):
+    from .test_mandatory_compensation import contract, date_set, duty
+
+    h, _, _, _ = tenants
+    dates = date_set(h)
+    value = duty(mandatory_compensation=contract(dates, 13250))
+    denied = h.configure('assignment_types', value, role=OTHER + 'admin', status=404)
+    assert denied['error']['code'] == 'NOT_FOUND'
+    typ = h.configure('assignment_types', value)['record']
+    issued = h.publish(h.shift(h.workspace(), typ=typ['id'])['workspace'])
+    url = '/api/reports/' + issued['publication_id'] + '?format=compensation'
+    assert h.get('coordinator', url)['rows'][0]['overtime_rate_bps'] == 13250
+    assert h.get(OTHER + 'coordinator', url, status=404)['error']['code'] == 'NOT_FOUND'
 
 
 def test_service_free_overtime_observations_stay_in_their_department(tenants):

@@ -37,7 +37,7 @@ NAMES = {'coverage': 'Places filled / needed', 'closed': 'Closed sessions', 'tot
 PLAIN = {'Compact cells', 'Repeat column headers on every page', 'Include validation findings'}  # the last: tests/test_exports_session_units_parity.py
 
 FILES = """async ({data, flags, twins, include}) => {
-    const e = await window.importBundle('schedule_export.js'), {STANDARD} = await window.importBundle('print_presets.js'), x = await window.importBundle('export_layout.js'), {markup} = await window.importBundle('export_render.js'), out = [];
+    const e = await (await window.importBundle('page_code.js')).exportCode.load(), {STANDARD} = await window.importBundle('print_presets.js'), x = await window.importBundle('export_layout.js'), {markup} = await window.importBundle('export_render.js'), out = [];
     // The files of one sheet: each page as the PDF and the picture draw it, the web page, the data, and the names with the ZIP's contents.
     const files = async (layout, include) => {
         const src = {title: 'Own title', period: 'Own period', department: 'Own department', status: 'Own rota', draft: false, by: 'Own author', filters: ['Own filter'], view: document.createElement('div'),

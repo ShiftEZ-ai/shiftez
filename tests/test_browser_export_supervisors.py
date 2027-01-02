@@ -257,7 +257,7 @@ def test_a_team_taller_than_a_page_continues_in_month_and_as_a_box(browser, live
 # drawn above it: per (n, fill), the most a page runs past its paper, the pages with group headers and no row, the pages
 # whose last row is a group header, the trainees drawn, the pages the team is on and the summary's count of continued rows.
 SWEEP = r"""async ({mode, repeat, layout, sizes, then = 'none', fills = [0]}) => {
-  const {pagesOf} = await window.importBundle('schedule_export.js');
+  const {pagesOf} = await (await window.importBundle('page_code.js')).exportCode.load();
   const {STANDARD} = await window.importBundle('print_presets.js');
   const day = '2026-10-01', start = day + 'T08:00:00Z', end = day + 'T12:00:00Z';
   const days = mode === 'week' ? ['2026-10-01', '2026-10-02', '2026-10-03', '2026-10-04', '2026-10-05', '2026-10-06', '2026-10-07']
@@ -344,7 +344,7 @@ def test_a_team_near_a_page_tall_stays_on_its_paper_with_or_without_repeated_hea
 # that fits under no row; else a short row after it. Per size: the most a page runs past its paper, how many pages draw
 # each empty child, the trainees drawn, the pages, and whether the short row left the team's last page with room for it.
 GRID = r"""async ({sizes, n, notes}) => {
-  const {pagesOf} = await window.importBundle('schedule_export.js');
+  const {pagesOf} = await (await window.importBundle('page_code.js')).exportCode.load();
   const {STANDARD} = await window.importBundle('print_presets.js');
   const make = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text) e.textContent = text; return e; };
   const out = [];

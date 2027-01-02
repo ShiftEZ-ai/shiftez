@@ -396,6 +396,7 @@ CACHES = {
     "web/src/bulk:bulkSettingsCache": scoped("departments"),
     "web/src/dom:dateFormatterCache": platform("Locale and calendar date formatters"),
     "web/src/dom:ruleCache": scoped("departments"),
+    "web/src/feedback_capture:sheetCache": platform("Inlined public stylesheets and fonts for feedback capture"),
     **_names("web/src/person_label", "codeCache nowCache narrowCache", scoped("departments")),
     "web/src/kept_answers:answersCache": scoped("workspaces"),
     "web/src/planner_people:rotationCache": scoped("departments"),

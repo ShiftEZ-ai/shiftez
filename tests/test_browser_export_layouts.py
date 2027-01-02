@@ -245,7 +245,7 @@ BARS_READ = """pages => pages.map(p => {
 
 # Lays synthetic data out as pages in the real page, and reads them with READ.
 BARS_PAGES = """async ({data, next}) => {
-    const {pagesOf} = await window.importBundle('schedule_export.js'), {STANDARD} = await window.importBundle('print_presets.js'), x = await window.importBundle('export_layout.js');
+    const {pagesOf} = await (await window.importBundle('page_code.js')).exportCode.load(), {STANDARD} = await window.importBundle('print_presets.js'), x = await window.importBundle('export_layout.js');
     const layout = x.normaliseLayout({...x.LAYOUTS.find(l => l.key === 'bars').layout, ...next});
     const {doc} = pagesOf([{title: 'Coverage bars', period: 'December 2026', department: 'Department', status: 'Published', draft: false, by: 'Coordinator', filters: [],
         view: document.createElement('div'), schedule: data, layout, days: {asked: data.days, shown: data.days}}], {...STANDARD, layout});
@@ -285,7 +285,7 @@ def test_the_key_of_bars_explains_what_is_drawn_and_no_more(browser, live_server
 
 
 HEADS = """async ({small, large}) => {
-    const {pagesOf} = await window.importBundle('schedule_export.js'), {STANDARD} = await window.importBundle('print_presets.js'), x = await window.importBundle('export_layout.js'), out = [];
+    const {pagesOf} = await (await window.importBundle('page_code.js')).exportCode.load(), {STANDARD} = await window.importBundle('print_presets.js'), x = await window.importBundle('export_layout.js'), out = [];
     const cases = [[small, true, ['key'], 'normal'], [large, true, ['key'], 'normal'], [large, true, ['key', 'title', 'period'], 'narrow'], [large, false, ['key', 'title', 'period'], 'normal'], [large, false, ['key', 'status'], 'wide']];
     for (const {key, layout} of x.LAYOUTS) for (const [data, draft, include, margins] of cases) {
         const {doc} = pagesOf([{title: 'Own title', period: 'Own period', department: 'Own department', status: 'Own rota', draft, by: 'Coordinator', filters: [], view: document.createElement('div'),

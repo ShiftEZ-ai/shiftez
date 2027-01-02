@@ -12613,7 +12613,7 @@ const turnWords=(data:WorkspaceData)=>{const byId=new Map(data.shifts.map(x=>[x.
     duty:(id:string)=>{const x=byId.get(id);return x?`${dayName(x.start)} · ${hours(x.start,x.end)}`:'Context duty';}};};
 function weeklyRoundDetails(data:WorkspaceData,rounds:WeeklyRoundReport,title:string,run:Row){
   const baseline=run.generation_manifest?.baseline,omitted=run.generation_manifest?.sources?.omitted;
-  const build=/^(cp-sat|bounded-greedy)-(\d+)$/.exec(run.algorithm_version||'');
+  const build=/^(cp-sat|bounded-greedy)-(\d+|[0-9a-f]{12})$/.exec(run.algorithm_version||'');
   const scheduler=build?(build[1]==='cp-sat'?'Constraint scheduler':'Basic scheduler')+' · Build '+build[2]
     :run.algorithm_version?'Scheduler build '+run.algorithm_version:'Scheduler version missing';
   const byId=new Map(data.shifts.map(x=>[x.id,x]));

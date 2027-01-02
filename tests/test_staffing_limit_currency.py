@@ -12,7 +12,8 @@ from apps.api.db import transaction
 from apps.api.services import jobs
 from apps.api.services.jobs import application_recheckable
 from packages.domain.input_manifest import digest, toolchain
-from packages.domain.solver_rules import COMPILER_VERSION
+from packages.domain.solver_rules import COMPILER_REVISIONS, COMPILER_VERSION
+from packages.domain.versioning import is_revision_stamp
 from tests import test_catalogue_proof_jobs_rc12 as proofs
 from tests.test_approval_completeness import approval_receipt, assert_stale_compiler_receipt, backend  # noqa: F401
 from tests.test_handover_overlap import assert_stale_job_refused
@@ -21,13 +22,10 @@ from tests.test_handover_overlap import assert_stale_job_refused
 PRE_STAFFING_LIMIT = ('cp-sat-62', 'cp-sat-63')
 
 
-def number(version):
-    return int(version.rsplit('-', 1)[1])
-
-
 def test_compiler_moves_past_every_version_without_the_limit():
     assert COMPILER_VERSION not in PRE_STAFFING_LIMIT
-    assert number(COMPILER_VERSION) > max(map(number, PRE_STAFFING_LIMIT))
+    assert is_revision_stamp(COMPILER_VERSION, 'cp-sat')
+    assert {'cp-sat-169', 'cp-sat-164', 'cp-sat-171'} <= COMPILER_REVISIONS
 
 
 def test_pre_staffing_limit_runs_and_checks_cannot_be_rechecked():

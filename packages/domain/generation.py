@@ -33,6 +33,7 @@ from .conditions import eligible_supervisors, supervisor_condition, trainee_plac
 from .supervision_levelling import levelled_order, session_spread_policies, spread_policy_key, spread_tie_key  # noqa: E501
 from .participation import presence_intervals
 from .patterns import day_of, wish_outcomes, wish_shape
+from .versioning import revision_stamp
 from .recurrence import active_absence_closure_policies, counts_in_workload_targets, inactive, with_series_state, usual_assignee_fixed, series_candidate_allowed
 from .fill_priority import (STAGE_ORDER, allocation_order_rules, allocation_tier, mandatory_order_groups,
                             allocation_week, counts_distinct_trainees, recorded_trainee_pairs, stage_progress,
@@ -89,7 +90,13 @@ from .staffing_combinations import CODE as STAFFING_COMBINATION_TARGET
 # 130: reconsider placements rejected by a false weekly hours breach at a midnight change of group (#5398).
 # 127: bind paired duty windows to verified full-window leave (#6248).
 # 132: route shortage-only staffing to CP-SAT for an independent minimum before Apply.
-ALGORITHM_VERSION = "bounded-greedy-132"
+# Add a distinct opaque token to ALGORITHM_REVISIONS whenever greedy generation semantics change; order does not matter.
+ALGORITHM_REVISIONS = frozenset({
+    "bounded-greedy-130",
+    "bounded-greedy-127",
+    "bounded-greedy-132",
+})
+ALGORITHM_VERSION = revision_stamp("bounded-greedy", ALGORITHM_REVISIONS)
 # Person-level errors that only the person's own duties decide (overlap, rest, travel, transitions, hours and duty limits).
 OWN_DUTY_CODES = {'TIME_OVERLAP', 'MIN_REST', 'TRAVEL_BUFFER', 'FORBIDDEN_TRANSITION', 'MAX_HOURS', 'MAX_DUTIES',
                   'CONSECUTIVE_DAYS', 'CONSECUTIVE_WEEKENDS', DAY_PAIRING_CODE, *DUTY_RUN_CODES.values()}

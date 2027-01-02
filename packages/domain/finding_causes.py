@@ -19,6 +19,7 @@ from .date_sets import DateSetRangeError
 from .recurrence import (SeriesResourceUnknown, expand_dated, inactive, occurrence_participants, occurrence_snapshot,
                          stored_series_definition, template_bookings, usable_occurrences, usual_assignee_ids)
 from . import leadership
+from .versioning import revision_stamp
 
 
 # One reader per quota metric (QuotaMetric): a metric without its own reader fails loudly instead of counting zero.
@@ -299,7 +300,11 @@ def quota_shortfalls(data):
                          'required': required, 'possible': possible})
     return rows
 
-DIAGNOSTIC_VERSION = 'finding-causes-v8'
+# Add a distinct opaque token to DIAGNOSTIC_REVISIONS whenever diagnostic output semantics change; order does not matter.
+DIAGNOSTIC_REVISIONS = frozenset({
+    "finding-causes-v8",
+})
+DIAGNOSTIC_VERSION = revision_stamp("finding-causes", DIAGNOSTIC_REVISIONS)
 
 # Who may supervise whom on a duty: the words for these say nothing about anybody's time and name nobody.
 SUPERVISION_CODES = {"SUPERVISION_GAP", "SUPERVISION_PAIRING", "SUPERVISION_RANK", "ATTACHMENT_PAIRING",

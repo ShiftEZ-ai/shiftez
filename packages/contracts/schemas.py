@@ -5732,17 +5732,33 @@ class CheckoutRefresh(Schema):
     received: int
 
 
+def _matches_integer(value: str, info: ValidationInfo) -> str:
+    original = info.field_name.removesuffix('_exact')
+    if value != str(info.data.get(original)):
+        raise ValueError(f'Must match {original}')
+    return value
+
+
+# Declare each exact field after its numeric counterpart so validation sees the original integer.
+ExactInteger = Annotated[str, StringConstraints(strip_whitespace=False, pattern=r'^(0|-?[1-9][0-9]*)$'),
+                         AfterValidator(_matches_integer)]
+
+
 class InvoiceLine(Schema):
     description: str
     quantity: int
+    quantity_exact: ExactInteger
     unit_minor: int
+    unit_minor_exact: ExactInteger
     amount_minor: int
+    amount_minor_exact: ExactInteger
     tax_rate_bp: int
 
 
 class InvoiceTax(Schema):
     rate_bp: int
     amount_minor: int
+    amount_minor_exact: ExactInteger
 
 
 class Invoice(Schema):
@@ -5756,15 +5772,19 @@ class Invoice(Schema):
     currency: str
     lines: list[InvoiceLine]
     subtotal_minor: int
+    subtotal_minor_exact: ExactInteger
     tax_name: str
     # One for each rate: unused days are given back at the rate they were charged with.
     taxes: list[InvoiceTax]
     tax_minor: int
+    tax_minor_exact: ExactInteger
     total_minor: int
+    total_minor_exact: ExactInteger
     seller: InvoiceParty
     buyer: InvoiceParty
     # Payments and credits settle the oldest invoice first.
     paid_minor: int
+    paid_minor_exact: ExactInteger
     status: InvoiceStatus
 
 
@@ -5788,6 +5808,7 @@ class Payment(Schema):
     id: ID
     received_on: date
     amount_minor: int
+    amount_minor_exact: ExactInteger
     source: str
     reference: str
 

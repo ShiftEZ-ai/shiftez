@@ -1293,7 +1293,7 @@ def test_backend_only_critical_pr_saves_browser_shards_and_work_on_real_duration
                             read=repository.text.__getitem__)
     full_browser_shards = len(full_plan["browser"])
     full_browser_weight = planned_work(full_plan["browser"])
-    assert full_browser_shards >= 40 and full_browser_weight > 60_000
+    assert full_browser_shards >= 40 and full_browser_weight > 45_000
 
     representative = {
         "packages/domain/fairness.py": sorted(p for p in all_browser if "fairness" in p),

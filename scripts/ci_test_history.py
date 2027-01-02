@@ -15,6 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 SEED = ROOT / "scripts/ci_test_durations.json"
+SEED_ITEM_THRESHOLD = 60.0  # Keep per-item/case timings in the committed seed for files long enough to split.
 PREFIX = str(ROOT) + os.sep
 SOURCES = ("apps/", "packages/", "scripts/", "migrations/", "tests/", "infra/", "requirements/")
 WEB_BUILD = "apps/web/dist/"
@@ -382,18 +383,57 @@ def skew_summary(directory):
     return "\n".join(lines) + "\n"
 
 
+def seed_record(record, *, item_threshold=SEED_ITEM_THRESHOLD):
+    """Compact one file record for the committed seed while preserving every planning field."""
+    entry = {"seconds": record["seconds"]}
+    if record.get("unit"):
+        entry["unit"] = record["unit"]
+    if record.get("postgres"):
+        entry["postgres"] = True
+    if record.get("web"):
+        entry["web"] = True
+    if record["seconds"] >= item_threshold and record.get("items"):
+        entry["items"] = {name: record["items"][name] for name in sorted(record["items"])}
+        if record.get("cases"):
+            entry["cases"] = {name: record["cases"][name] for name in sorted(record["cases"])}
+    return entry
+
+
+def format_seed(history, *, item_threshold=SEED_ITEM_THRESHOLD):
+    """Deterministic one-file-per-line JSON for scripts/ci_test_durations.json."""
+    files = {path: seed_record(record, item_threshold=item_threshold)
+             for path, record in sorted(history["files"].items())}
+    lines = ['{"files":{']
+    keys = list(files)
+    for index, path in enumerate(keys):
+        comma = "," if index < len(keys) - 1 else ""
+        lines.append(f"{json.dumps(path)}:{json.dumps(files[path], separators=(',', ':'), sort_keys=True)}{comma}")
+    lines.append("}}")
+    return "\n".join(lines) + "\n"
+
+
 if __name__ == "__main__":
     from scripts.ci_select_tests import Repository
 
     parser = argparse.ArgumentParser(description="Merge the records of a main run into the cached history.")
     parser.add_argument("--records", type=Path, required=True)
-    parser.add_argument("--history", type=Path, required=True)
+    parser.add_argument("--history", type=Path, help="Path to the merged cache history JSON.")
+    parser.add_argument("--seed", type=Path, help="Write a compact committed seed JSON merged fresh from records.")
     parser.add_argument("--summary", type=Path, help="Append the shard balance to this Markdown file.")
     options = parser.parse_args()
-    merged = merge(load(SEED, options.history), options.records, Repository().signature)
-    options.history.parent.mkdir(parents=True, exist_ok=True)
-    options.history.write_text(json.dumps(merged, separators=(",", ":"), sort_keys=True), encoding="utf-8")
-    print(f"Recorded {len(merged['files'])} test files and {len(merged['sources'])} source files")
+    if not options.history and not options.seed:
+        parser.error("at least one of --history or --seed is required")
+    repository = Repository()
+    if options.history:
+        merged = merge(load(SEED, options.history), options.records, repository.signature)
+        options.history.parent.mkdir(parents=True, exist_ok=True)
+        options.history.write_text(json.dumps(merged, separators=(",", ":"), sort_keys=True), encoding="utf-8")
+        print(f"Recorded {len(merged['files'])} test files and {len(merged['sources'])} source files")
+    if options.seed:
+        fresh = merge(empty(), options.records, repository.signature)
+        options.seed.parent.mkdir(parents=True, exist_ok=True)
+        options.seed.write_text(format_seed(fresh), encoding="utf-8")
+        print(f"Wrote seed with {len(fresh['files'])} test files to {options.seed}")
     if options.summary:
         with options.summary.open("a", encoding="utf-8") as file:
             file.write(skew_summary(options.records))

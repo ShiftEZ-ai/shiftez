@@ -33,11 +33,7 @@ PACKET = (
 
 @pytest.fixture(autouse=True)
 def fixed_clock(monkeypatch):
-    def now(zone):
-        assert zone is UTC
-        return datetime(2026, 10, 3, 7, 0, 0, 123456, tzinfo=UTC)
-
-    monkeypatch.setattr(request_timing, "datetime", SimpleNamespace(now=now))
+    monkeypatch.setattr(request_timing, "now", lambda: datetime(2026, 10, 3, 7, 0, 0, 123456, tzinfo=UTC))
     monkeypatch.setattr(request_timing, "time", SimpleNamespace(monotonic=lambda: 0))
 
 

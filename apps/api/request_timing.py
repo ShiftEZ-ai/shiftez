@@ -1,6 +1,5 @@
 """Opt-in request completions for a dedicated local collector. Never consume log records."""
 
-from datetime import UTC, datetime
 import json
 import logging
 import math
@@ -9,6 +8,8 @@ from pathlib import Path
 import re
 import socket
 import time
+
+from packages.domain.time import now
 
 
 _METHODS = frozenset({"GET", "HEAD", "OPTIONS", "POST", "PUT", "PATCH", "DELETE"})
@@ -82,7 +83,7 @@ class RequestTimings:
             event = {
                 "logger": "rota.api",
                 "message": message,
-                "ts": datetime.now(UTC).isoformat(timespec="milliseconds"),
+                "ts": now().isoformat(timespec="milliseconds"),
                 "method": method,
                 "route": route,
                 "status": status,

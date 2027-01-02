@@ -5,6 +5,7 @@ from types import SimpleNamespace
 from apps.api.services import staffing
 from packages.contracts.schemas import FillOptionsInput
 from packages.domain import ranked_turns
+from tests.clock_support import freeze_clock
 from tests.rota_strategies import DEPARTMENT, policy, snapshot, uid
 
 
@@ -29,7 +30,7 @@ def test_fill_options_reuses_person_policy_views_without_changing_pages(monkeypa
     monkeypatch.setattr(staffing, 'fill_options_workspace', lambda *_: workspace)
     monkeypatch.setattr(staffing, '_get_staffing_bundle', lambda *_: bundle)
     monkeypatch.setattr(staffing, 'assignment_stamp', lambda *_: 'assign:' + '1' * 64)
-    monkeypatch.setattr(staffing.m, 'now', lambda: datetime(2027, 6, 14, tzinfo=UTC))
+    freeze_clock(monkeypatch, datetime(2027, 6, 14, tzinfo=UTC))
     evaluate = staffing.evaluate
     asks = ranked_turns.asks_for_ranked_turns
 

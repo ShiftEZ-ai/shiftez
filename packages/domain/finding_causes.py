@@ -299,7 +299,7 @@ def quota_shortfalls(data):
                          'required': required, 'possible': possible})
     return rows
 
-DIAGNOSTIC_VERSION = 'finding-causes-v8'
+DIAGNOSTIC_VERSION = 'finding-causes-v9'
 
 # Who may supervise whom on a duty: the words for these say nothing about anybody's time and name nobody.
 SUPERVISION_CODES = {"SUPERVISION_GAP", "SUPERVISION_PAIRING", "SUPERVISION_RANK", "ATTACHMENT_PAIRING",

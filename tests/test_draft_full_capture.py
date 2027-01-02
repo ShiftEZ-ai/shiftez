@@ -200,6 +200,42 @@ def _with(**extra):
     return {**_full_payload(), **extra}
 
 
+def test_calendar_drift_ignores_sibling_departments():
+    rows = {"org": {"department_id": None}, "own": {"department_id": DEPARTMENT}, "other": {"department_id": "sibling"}}
+    group = workspace_baselines._drift_group(_with(accounting_calendars=rows), "calendars", DEPARTMENT)
+    assert set(group["accounting_calendars"]) == {"org", "own"}
+
+
+def test_display_only_baseline_before_accounting_calendars_tracks_only_visible_changes():
+    ws = m.Workspace(id="draft", department_id=DEPARTMENT)
+    mode, requested, included, omitted, _ = workspace_baselines._scope({"mode": "custom", "sources": ["display"]})
+    historical = _full_payload()
+    historical.pop("accounting_calendars", None)
+    row = _row(workspace_baselines.scoped_payload(historical, included), version=1, mode=mode,
+               requested=requested, included=included, omitted=omitted)
+    row.provenance = {
+        "omitted_default_hash_version": 4, "omitted_rules_workspace_scoped": True,
+        "omitted_default_hashes": {
+            source: snapshot_hash(workspace_baselines._drift_group(historical, source, DEPARTMENT, workspace_id=ws.id))
+            for source in omitted
+        },
+    }
+
+    def changes(calendars):
+        current = {**historical, "accounting_calendars": calendars}
+        _, changed, unknown, _ = workspace_baselines._diff(row, ws, current)
+        assert unknown == []
+        return [(entry["source"], entry["status"]) for entry in changed]
+
+    current = {**historical, "accounting_calendars": {}}
+    assert workspace_baselines._drift_group_hash(current, "calendars", DEPARTMENT) == (
+        row.provenance["omitted_default_hashes"]["calendars"])
+    assert changes({}) == []
+    assert changes({"other": {"department_id": "sibling"}}) == []
+    for owner in (None, DEPARTMENT):
+        assert changes({"new": {"department_id": owner}}) == [("calendars", "department")]
+
+
 MALFORMED_V2 = {
     "identity only": _row({key: _full_payload()[key] for key in ("organisation", "departments", "department_ids")}),
     "missing configured family": _row(_without("policies")),

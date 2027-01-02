@@ -1187,9 +1187,17 @@ def prospective_safety_policies(frozen, current, overrides):
     return prospective, set(selected) | explicit.keys()
 
 
+def _default_group_hash(group):
+    # Omitted groups store only a digest. Preserve the historical encoding when no accounting
+    # calendars are visible. Captured groups still need the empty key to prove coverage.
+    if group.get("accounting_calendars") == {}:
+        group = {key: value for key, value in group.items() if key != "accounting_calendars"}
+    return snapshot_hash(group)
+
+
 def _drift_group_hash(payload, source, department_id=None, *, workspace_id=None):
     """Hash only refreshable baseline inputs; live person data is never a refresh conflict."""
-    return snapshot_hash(_drift_group(payload, source, department_id, workspace_id=workspace_id))
+    return _default_group_hash(_drift_group(payload, source, department_id, workspace_id=workspace_id))
 
 
 def _workspace_rule(row, department_id, workspace_id):
@@ -1205,6 +1213,9 @@ def _drift_group(payload, source, department_id=None, *, tag_owners=None, worksp
         def belongs(row):
             return row.get("department_id", (tag_owners or {}).get(row.get("id"))) == department_id
 
+        if "accounting_calendars" in value:
+            value["accounting_calendars"] = {ident: row for ident, row in value["accounting_calendars"].items()
+                                             if row["department_id"] in (None, department_id)}
         if source == "rules" and workspace_id is not None:
             for key in {"policies", "source_bindings"} & value.keys():
                 value[key] = [row for row in value[key] if _workspace_rule(row, department_id, workspace_id)]
@@ -2870,7 +2881,7 @@ def _diff(row, workspace, current, *, people_labels=None, tag_labels=None,
 
     for source in SOURCE_NAMES:
         current_group = _drift_group(current, source, department_id, tag_owners=owners, workspace_id=workspace.id)
-        department_hashes[source] = snapshot_hash(current_group)
+        department_hashes[source] = snapshot_hash(current_group) if source in included else _default_group_hash(current_group)
         cur_shape = _group_shape_key(current_group) if (cached_base_digests is not None or new_base_digests is not None) else None
 
         base_group = None

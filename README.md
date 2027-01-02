@@ -67,7 +67,7 @@ python scripts/dev.py
 
 The development server listens on `http://127.0.0.1:8000` (pass `--port <port>` to change it) and runs both the FastAPI app and the background worker in the foreground.
 
-After modifying shared contracts in `packages/contracts/schemas.py`, regenerate the TypeScript definitions:
+After changing shared schemas or API definitions, regenerate the contracts for both `apps/web` and `apps/web-v2` and commit the updated files.
 
 ```bash
 npm run contracts
@@ -90,7 +90,7 @@ Use a fresh demo database for each set. The seeder waits whenever the server's r
 ## Running Tests & Checks
 
 ```bash
-# TypeScript typecheck + contract sync check
+# Typecheck apps/web and check both web clients for contract drift
 npm run check
 
 # Individual frontend checks

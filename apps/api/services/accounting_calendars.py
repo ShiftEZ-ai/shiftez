@@ -48,6 +48,9 @@ def _new_calendar(actor, value: s.AccountingCalendarInput):
 
 def command(db, actor, command):
     require_role(actor, 'admin')
+    if command.kind == 'accounting_calendar.create':
+        require(command.target_id is None and command.expected_revision is None, 'CALENDAR_CREATE_TARGET',
+                'Create a calendar without a target or revision')
     value = s.AccountingCalendarInput.model_validate(command.payload)
     calendar = m.AccountingCalendar
     require(value.department_id in (None, actor.department_id), 'NOT_FOUND', 'Department not found', 404)

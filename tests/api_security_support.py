@@ -26,10 +26,12 @@ from .test_rule_catalogue_v2_api import proposed
 from .test_scheduling_facts_api import workload
 from .test_series_overlap_api import candidate, reviewed
 from .test_staff_wishes import wish
+from .two_api_processes import serving
 
 START = "2026-10-04"
 END = "2026-10-11"
 PERIOD = {"start": START, "end": END}
+CALENDAR_SLUG = "security-default"
 MISSING_ID = "00000000-0000-4000-8000-000000000001"
 MISSING_TOKEN = "unused-synthetic-link-with-a-valid-length"
 
@@ -247,7 +249,7 @@ class ActorClient:
 @contextmanager
 def shared_test_client(h):
     """Enter one TestClient portal for the whole sweep and expose a factory for ActorClient wrappers."""
-    with TestClient(h.app, base_url=h.settings.public_origin, follow_redirects=False) as tc:
+    with serving(h.app, h.settings) as app, TestClient(app, base_url=h.settings.public_origin, follow_redirects=False) as tc:
         def wrap(existing_client) -> ActorClient:
             return ActorClient(
                 tc,
@@ -321,7 +323,7 @@ def seed_security_world(h, owner, other, sibling) -> SecurityWorld:
             (other["organisation_id"], other["department_id"], h.seed["identities"][OTHER + "admin"]),
         ):
             db.add(m.AccountingCalendar(
-                organisation_id=org_id, department_id=scope_dept, slug="security-default",
+                organisation_id=org_id, department_id=scope_dept, slug=CALENDAR_SLUG,
                 label="Synthetic period", kind="calendar_month", timezone="UTC", week_start=0,
                 planning_cadence="calendar_month", effective_from=date(2026, 1, 1),
                 created_by=actor_id, updated_by=actor_id,

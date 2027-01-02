@@ -6,6 +6,7 @@ predicates, so a date set has one meaning for every caller.
 """
 from __future__ import annotations
 
+from bisect import bisect_right
 from collections import Counter
 from dataclasses import dataclass, fields
 from datetime import date, datetime, timedelta
@@ -147,20 +148,21 @@ class CadenceResolver:
     """Resolve department rows over organisation defaults without mutating rows."""
 
     def __init__(self, calendars: Iterable[AccountingCalendar | Mapping]):
-        rows = tuple(row if isinstance(row, AccountingCalendar) else AccountingCalendar(**dict(row)) for row in calendars)
         by_id: dict[str, AccountingCalendar] = {}
-        for row in rows:
+        by_scope: dict[tuple[str, str | None, str], list[AccountingCalendar]] = {}
+        for value in calendars:
+            row = value if isinstance(value, AccountingCalendar) else AccountingCalendar(**dict(value))
             if row.id in by_id:
                 raise ValueError(f"Duplicate accounting calendar id: {row.id}")
             by_id[row.id] = row
-        for scope in {(row.organisation_id, row.department_id, row.slug) for row in rows}:
-            scoped = sorted((row for row in rows if (row.organisation_id, row.department_id, row.slug) == scope),
-                            key=lambda row: row.effective_from)
+            by_scope.setdefault((row.organisation_id, row.department_id, row.slug), []).append(row)
+        for scope, scoped in by_scope.items():
+            scoped.sort(key=lambda row: row.effective_from)
             for previous, current in zip(scoped, scoped[1:], strict=False):
                 if previous.effective_to is None or current.effective_from < previous.effective_to:
                     label = f"{scope[0]}/{scope[1] or 'organisation'}/{scope[2]}"
                     raise ValueError(f"Overlapping effective ranges for accounting calendar scope {label}")
-        self._rows = rows
+        self._by_scope = MappingProxyType({scope: tuple(rows) for scope, rows in by_scope.items()})
         self._by_id = MappingProxyType(by_id)
 
     def resolve_calendar_by_id(self, calendar_id: str) -> AccountingCalendar:
@@ -169,26 +171,30 @@ class CadenceResolver:
         except KeyError as error:
             raise ValueError(f"Unknown accounting calendar id: {calendar_id}") from error
 
-    @staticmethod
-    def _active(rows: Iterable[AccountingCalendar], on: date) -> AccountingCalendar | None:
-        matches = [row for row in rows if row.effective_from <= on and
-                   (row.effective_to is None or on < row.effective_to)]
-        return max(matches, key=lambda row: (row.effective_from, row.revision), default=None)
+    def resolve_calendar_until_change(self, organisation_id: str, department_id: str | None,
+                                      slug: str, on: date | str) -> tuple[AccountingCalendar, date | None]:
+        """Return the active row and the exclusive end of its precedence, if bounded."""
+        day = _day(on)
+        next_override = None
+        scopes = (department_id, None) if department_id is not None else (None,)
+        for department in scopes:
+            rows = self._by_scope.get((organisation_id, department, slug), ())
+            index = bisect_right(rows, day, key=lambda row: row.effective_from)
+            # Ranges cannot overlap within a scope, so only the last start can be active.
+            if index:
+                calendar = rows[index - 1]
+                end = calendar.effective_to
+                if end is None or day < end:
+                    if next_override is not None and (end is None or next_override < end):
+                        end = next_override
+                    return calendar, end
+            if department is not None and index < len(rows):
+                next_override = rows[index].effective_from
+        raise ValueError(f"No accounting calendar for organisation {organisation_id}, slug {slug}, on {day}")
 
     def resolve_calendar_for_day(self, organisation_id: str, department_id: str | None,
                                  slug: str, on: date | str) -> AccountingCalendar:
-        day = _day(on)
-        department = self._active((row for row in self._rows
-                                   if row.organisation_id == organisation_id and row.department_id == department_id
-                                   and row.slug == slug), day) if department_id is not None else None
-        if department is not None:
-            return department
-        organisation = self._active((row for row in self._rows
-                                     if row.organisation_id == organisation_id and row.department_id is None
-                                     and row.slug == slug), day)
-        if organisation is None:
-            raise ValueError(f"No accounting calendar for organisation {organisation_id}, slug {slug}, on {day}")
-        return organisation
+        return self.resolve_calendar_until_change(organisation_id, department_id, slug, on)[0]
 
     def accounting_window_for_day(self, organisation_id: str, department_id: str | None,
                                   slug: str, on: date | str) -> AccountingWindow:
@@ -202,14 +208,13 @@ class CadenceResolver:
         windows: list[AccountingWindow] = []
         cursor = start
         while cursor < end:
-            calendar = self.resolve_calendar_for_day(organisation_id, department_id, slug, cursor)
-            window = calendar.window_for_day(cursor)
-            if not windows or windows[-1] != window:
-                windows.append(window)
-            # A cadence transition can occur inside a nominal window. Stop at the
-            # transition so the next row is resolved for the next segment.
-            boundary = calendar.effective_to or end
-            cursor = min(end, window.ends_on, boundary)
+            calendar, change = self.resolve_calendar_until_change(organisation_id, department_id, slug, cursor)
+            stop = min(end, change) if change is not None else end
+            while cursor < stop:
+                window = calendar.window_for_day(cursor)
+                if not windows or windows[-1] != window:
+                    windows.append(window)
+                cursor = min(stop, window.ends_on)
         return tuple(windows)
 
 

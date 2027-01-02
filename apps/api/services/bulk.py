@@ -262,6 +262,9 @@ def prepare(db, actor, payload, settings, *, fingerprint=None):
             items = _rule_items(db, actor, value, resolved["records"])
             value["common"], value["changes"], value["item_kind"] = {}, [], "rule.propose"
     require(0 < len(items) <= maximum, "BULK_ITEM_LIMIT", f"Choose between 1 and {maximum} records per bulk change")
+    if validated.leave_return:
+        from . import leave_import
+        leave_import.validate_changes(db, actor, validated)
     if validated.leave_import_retractions is not None:
         from . import leave_import
         require(validated.item_kind == 'availability.record' and not validated.selection and not validated.common
@@ -2779,8 +2782,16 @@ def _check_rows(db, actor, value, items, settings, only=None, undo_source=None, 
             value = deepcopy(value)
             replace_withdrawal_reasons(value, reason, shared)
             items = value["items"]
-        return _simulate_rows(db, actor, value, items, settings, only, undo_source, cover=cover,
-                              include_leavers=include_leavers)
+        result = _simulate_rows(db, actor, value, items, settings, only, undo_source, cover=cover,
+                                include_leavers=include_leavers)
+        if value.get("leave_return"):
+            # Only ready rows can be applied. Never advertise a fix the reviewed import cannot accept.
+            for row in result[0]:
+                for issue in row["issues"]:
+                    issue.update(fixable_here=False, resolutions=[])
+                    issue.pop("handoff", None)
+                    _group_issue(issue)
+        return result
     finally:
         _restore_preview_metadata(db, previous, state)
 
@@ -3318,7 +3329,7 @@ def apply(db, actor, command, settings):
     stage_owner = source_stage.owner_id if source_stage else None
     stage_review_role = source_stage.review_role if source_stage and source_stage.status == "waiting" else None
     loaded = _preload(db, actor, items, value)
-    require((token is None and value.get('leave_import_retractions') is None
+    require((token is None and value.get('leave_import_retractions') is None and not value.get('leave_return')
              and value.get('request_import') is None) or bool(fingerprint),
             "PREVIEW_REQUIRED", "Preview the selection before applying it", 428)
     if fingerprint:
@@ -3402,6 +3413,7 @@ def _apply_prepared(db, actor, value, items, settings, *, only, undo_source, sta
         # Rolled-back trials expire ORM targets; refresh together instead of reloading every row during dispatch.
         loaded = _preload(db, actor, items, value)
     rows, undo, kept, waiting = [], [], [], defaultdict(list)
+    unavailable = []
     batch_id = db.info.get("receipt_id") or m.uid()
     sources = _impact_sources(db, actor, value, items) if check_after_write else None
     with _batch(db, actor, batch_id, undo_source, settings=settings, session_creation=creation_only,
@@ -3414,7 +3426,12 @@ def _apply_prepared(db, actor, value, items, settings, *, only, undo_source, sta
             if error := entry.get("resolution_error"):
                 raise Problem(error.status, error.code, error.message, {"failed_index": index, "completed": 0})
             if entry["status"] == "staged":
-                kept.append((index, original))
+                # Leave returns accept no resolutions. A blocked row cannot become an actionable saved change.
+                if value.get("leave_return") and row_preview.get("result") == "problem":
+                    unavailable.append({"index": index, "target_id": original["target_id"], "result": "skipped",
+                                        "issues": row_preview["issues"]})
+                else:
+                    kept.append((index, original))
                 continue
             item, extra = entry["item"], entry["extra"]
             if entry["status"] == "skipped":
@@ -3480,6 +3497,7 @@ def _apply_prepared(db, actor, value, items, settings, *, only, undo_source, sta
             **{str(new): resolutions[str(old)] for new, (old, _) in enumerate(kept) if str(old) in resolutions}}
         staged = keep(db, actor, preserved, settings, review_role=stage_review_role, owner_id=stage_owner)
     applied_count, repeated = len(rows), _repeated_times(db, actor, value, value["items"], rows)
+    rows.extend(unavailable)
     indexed = {r["index"] for r in rows}
     rows.extend({"index": index, "target_id": item.get("target_id"), "result": "staged",
                  "before": suggestions.get(index, {}).get("before", {}),

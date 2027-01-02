@@ -16,7 +16,6 @@ until it is marked ready. main runs everything after merge.
 import argparse
 import ast
 from collections import Counter, defaultdict
-from concurrent.futures import ThreadPoolExecutor
 from functools import cache
 import hashlib
 from html.parser import HTMLParser
@@ -28,8 +27,6 @@ import posixpath
 import re
 import subprocess
 import sys
-import time
-from urllib.request import Request, urlopen
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
@@ -106,19 +103,17 @@ BACKEND_WEB_ASSET_PATHS = (
 )
 # The verifier starts a separate worker process, so Python import tracing cannot record its backend use.
 ALWAYS_BROWSER_INVARIANTS = frozenset({"tests/test_browser_verify_journeys.py"})
-# Defaults of CI_MAIN_MAX_WORKERS and CI_MAIN_TARGET_SHARD_SECONDS, which size such a pull request.
-FULL_WORKERS, FULL_TARGET_SECONDS = 120, 90.0
+# Defaults of CI_MAIN_MAX_WORKERS and CI_MAIN_TARGET_SHARD_SECONDS, which size every run of the whole suite. The work in it
+# decides the number of shards, never the number of runners: more shards than this cost all waiting runs more than they
+# save one, whatever the limit on concurrent jobs is. The time also keeps a slow runner's shard within its 24 minutes.
+FULL_WORKERS, FULL_TARGET_SECONDS = MATRIX_LIMIT, 600.0
 # The same for any other pull request: CI_PR_MAX_WORKERS and CI_PR_TARGET_SHARD_SECONDS.
 PR_WORKERS, PR_TARGET_SECONDS = 16, 60.0
-PR_FULL_WORKERS = 90  # Leave half of the organisation's runners for review-gate, release, and deploy.
 # Runner minutes of the first stage of a full pull request run, start-up included: CI_PR_FIRST_STAGE_MINUTES. 0 means none.
 FIRST_STAGE_MINUTES = 0
 DRAFT_WORKERS = 16  # The most shards of a draft pull request, whatever it changes. Lower limits still apply.
 MIN_TARGET_SECONDS = 1  # Far less, such as 1e-320, would ask for endless shards.
 MAX_TARGET_SECONDS = 20 * 60  # A longer shard could reach its 30-minute job limit.
-MIN_FULL_WORKERS = 90  # With fewer, a full run's shards can breach the 24-minute limit on a slow runner.
-MIN_ORG_WORKERS = 16  # The same for every browser test, whatever CI_ORG_CONCURRENCY says: more shards only queue.
-API_SECONDS = 15  # For all requests together: a page of 100 jobs can take 4. Planning goes on without the answer.
 # Until main has recorded which tests use which files, changes in these areas also run these tests' unit layer.
 COLD_AREAS = {
     "packages/domain/": ("quotas", "condition_cases", "rule_lines", "rule_groups", "weighted_score", "weekend_rules",
@@ -659,36 +654,6 @@ def prepare_base(branch):
     return git("merge-base", "HEAD", remote)
 
 
-def busy_jobs():
-    """How many jobs of this repository's workflow runs have a runner or wait for one."""
-    root = f"{os.environ.get('GITHUB_API_URL') or 'https://api.github.com'}/repos/{os.environ['GITHUB_REPOSITORY']}/actions/runs"
-    headers = {"Accept": "application/vnd.github+json", "Authorization": f"Bearer {os.environ['GH_TOKEN']}"}
-    deadline = time.monotonic() + API_SECONDS
-
-    def rows(path, key):
-        found, total = [], 1
-        for page in range(1, 100):
-            if len(found) >= total:
-                break
-            left = deadline - time.monotonic()
-            if left <= 0:
-                raise TimeoutError("GitHub took too long to list the running jobs")
-            with urlopen(Request(f"{root}{path}&per_page=100&page={page}", headers=headers), timeout=left) as response:
-                answer = json.load(response)
-            total = answer["total_count"]
-            if not answer[key]:
-                break
-            found += answer[key]
-        return found
-
-    active = ("in_progress", "queued")
-    with ThreadPoolExecutor(8) as pool:
-        listed = pool.map(lambda status: rows(f"?status={status}", "workflow_runs"), active)
-        runs = {run["id"] for found in listed for run in found}
-        jobs = pool.map(lambda run: rows(f"/{run}/jobs?filter=latest", "jobs"), sorted(runs))
-        return sum(job["status"] in active for found in jobs for job in found)
-
-
 def full_ci():
     """Whether this is a pull request with the full-ci label, which runs every test file."""
     return os.environ.get("EVENT_NAME") == "pull_request" and os.environ.get("FULL_CI") == "true"
@@ -774,66 +739,6 @@ def select_backend_critical_browser_tests(changed, repository, history):
     return invariant_browser | changed_browser | static_browser | history_browser | (all_browser - set(history.get("files", ()))), None
 
 
-def worker_limit(full_pr=False, most=None):
-    """most (CI_MAX_WORKERS), or for a full run what is free now of the organisation's CI_ORG_CONCURRENCY runners.
-
-    A pull request that runs every test file gets no token, so it cannot ask which runners are free. It takes the
-    organisation's limit less CI_PR_BUFFER, and never more than most."""
-    full = full_pr or os.environ.get("EVENT_NAME") in FULL_RUNS
-    # A limit above MATRIX_LIMIT is only lowered to it.
-    fixed = min(most if most is not None else setting("CI_MAX_WORKERS", FULL_WORKERS if full else PR_WORKERS, int, 1, 10_000), MATRIX_LIMIT)
-    if full_pr and os.environ.get("GITHUB_EVENT_NAME") == "pull_request" and not os.environ.get("GH_TOKEN") and most is None:
-        if (os.environ.get("CI_PR_FULL_MAX_WORKERS") or "").strip():
-            fixed = min(setting("CI_PR_FULL_MAX_WORKERS", PR_FULL_WORKERS, int, 1, MATRIX_LIMIT), MATRIX_LIMIT)
-        else:
-            fixed = min(fixed, PR_FULL_WORKERS)
-    total = (os.environ.get("CI_ORG_CONCURRENCY") or "").strip()
-    if not total or not full:
-        return fixed
-    try:
-        total, buffer = int(total), int(os.environ.get("CI_PR_BUFFER") or 16)
-        if os.environ.get("GITHUB_EVENT_NAME") == "push" and os.environ.get("GITHUB_REF", "").startswith("refs/heads/release/"):
-            buffer = 0  # An emergency hotfix takes every free runner. Running pull requests keep theirs.
-        if total < 1 or buffer < 0:
-            raise ValueError("CI_ORG_CONCURRENCY must be positive and CI_PR_BUFFER not negative")
-        busy = 0 if full_pr or os.environ.get("EVENT_NAME") == "merge_group" else busy_jobs()
-    except Exception as error:  # Sizing is an optimisation: whatever goes wrong here must not fail the run.
-        print(f"::warning::Using {fixed} workers, because the free runners are unknown: {type(error).__name__}")
-        return fixed
-    most = min(total, MATRIX_LIMIT, fixed) if full_pr else min(total, MATRIX_LIMIT)
-    workers = max(min(MIN_FULL_WORKERS, most), min(total - busy - buffer, most))
-    known = "" if full_pr else f"{busy} busy or queued jobs, "
-    print(f"{workers} workers: {total} runners, {known}{buffer} kept for pull requests")
-    return workers
-
-
-def full_web_worker_limit(most):
-    """The workers of a pull request that runs every browser test: most, within the organisation's CI_ORG_CONCURRENCY.
-
-    A pull request gets no token, so it cannot ask which runners are free. CI_PR_BUFFER is not deducted: those runners
-    are kept for pull requests like this one."""
-    most = min(most, MATRIX_LIMIT)
-    text = (os.environ.get("CI_ORG_CONCURRENCY") or "").strip()
-    if not text:
-        return most
-    try:
-        total = int(text)
-        if total < 1:
-            raise ValueError
-    except ValueError:
-        print(f"::warning::CI_ORG_CONCURRENCY must be a positive whole number; using {most} workers")
-        return most
-    most = min(most, max(total, MIN_ORG_WORKERS))
-    if not os.environ.get("GH_TOKEN"):
-        return most
-    try:
-        free = total - busy_jobs()
-    except Exception as error:  # As in worker_limit().
-        print(f"::warning::Using {most} workers, because the free runners are unknown: {type(error).__name__}")
-        return most
-    return max(min(MIN_FULL_WORKERS, most), min(free, most))
-
-
 def setting(name, default, kind, low, high, above_low=False):
     """An optional repository variable. A value that makes no sense must not fail or distort a pull request's plan.
     above_low also refuses low itself."""
@@ -889,11 +794,12 @@ def main():
         edited = changed_lines(base)
     escalated = [] if draft else full_ci_escalation(changed or ())
     if escalated:  # ci.yml sized this run as an ordinary pull request, before anyone knew what it changes.
-        fixed = worker_limit(full_pr=True, most=setting("CI_MAIN_MAX_WORKERS", FULL_WORKERS, int, 1, MATRIX_LIMIT))
+        fixed = setting("CI_MAIN_MAX_WORKERS", FULL_WORKERS, int, 1, MATRIX_LIMIT)
         target = setting("CI_MAIN_TARGET_SHARD_SECONDS", FULL_TARGET_SECONDS, float, MIN_TARGET_SECONDS, MAX_TARGET_SECONDS)
     else:
-        fixed = worker_limit(labelled)
         full = labelled or os.environ.get("EVENT_NAME") in FULL_RUNS
+        # A limit above MATRIX_LIMIT is only lowered to it.
+        fixed = min(setting("CI_MAX_WORKERS", FULL_WORKERS if full else PR_WORKERS, int, 1, 10_000), MATRIX_LIMIT)
         target = setting("CI_TARGET_SHARD_SECONDS", FULL_TARGET_SECONDS if full else PR_TARGET_SECONDS, float,
                          MIN_TARGET_SECONDS, MAX_TARGET_SECONDS)
     if draft:
@@ -914,7 +820,7 @@ def main():
     if selected is not None:
         importer_overflow = reverse_importer_escalation(changed, repository, history, workers * target * cores)
     if importer_overflow and not draft:
-        fixed = worker_limit(full_pr=True, most=setting("CI_MAIN_MAX_WORKERS", FULL_WORKERS, int, 1, MATRIX_LIMIT))
+        fixed = setting("CI_MAIN_MAX_WORKERS", FULL_WORKERS, int, 1, MATRIX_LIMIT)
         target = setting("CI_MAIN_TARGET_SHARD_SECONDS", FULL_TARGET_SECONDS, float, MIN_TARGET_SECONDS, MAX_TARGET_SECONDS)
         packed = max(target - STARTUP_SECONDS, target / 4)
         workers = fixed
@@ -941,11 +847,10 @@ def main():
                            force_test_importers=not (draft and importer_overflow))
     if web and not draft:
         threshold = setting("CI_PR_WEB_BLAST_THRESHOLD", WEB_BLAST_THRESHOLD, float, 0, 1, above_low=True)
-        full_web_workers = setting("CI_PR_FULL_WEB_WORKERS", FULL_WEB_WORKERS, int, 1, MATRIX_LIMIT)
         blast = web_blast_radius(changed, repository, history, threshold)
     if blast:  # The Python tests stay as selected above.
         selection.update((path, "full") for path in repository.tests if is_browser(path))
-        workers = full_web_worker_limit(full_web_workers)
+        workers = setting("CI_PR_FULL_WEB_WORKERS", FULL_WEB_WORKERS, int, 1, MATRIX_LIMIT)
         # Thousands of browser tests spend roughly 261s in collection before xdist starts.
         packed = max(target - WEB_BLAST_STARTUP_SECONDS, target / 4)
     selection = without_empty_unit_layers(selection, repository)

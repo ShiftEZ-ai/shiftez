@@ -4,11 +4,12 @@ from datetime import timedelta
 import pytest
 from sqlalchemy import select, text, update
 
-from apps.api import models as m
+from apps.api import auth, models as m, session_activity
 from apps.api.db import bind_organisation, transaction
 from apps.api.auth import digest, session_actor
 from apps.api.errors import Problem
 from packages.contracts import schemas as s
+from packages.domain.time import aware
 from .test_accounts import PASSWORD, sign_in
 from .test_platform_organisations import PATH, REASON, harbour, listed, platform, post, runtime  # noqa: F401 (fixtures)
 
@@ -170,6 +171,39 @@ def test_a_refused_command_from_support_records_the_grant(inside, role_fields):
     listed = client.get("/api/audit")
     assert listed.status_code == 200 and event_id in listed.text
     assert "Synthetic private" not in listed.text
+
+
+def test_support_upload_refusal_belongs_only_to_the_approved_department(inside, monkeypatch):
+    h, organisation, _, grant, client = inside
+    with transaction(h.app.state.engine) as db:
+        session = db.scalar(select(m.Session).where(m.Session.token_hash == digest(client.cookies['rota_session'])))
+        later = aware(session.last_active_at) + timedelta(minutes=2)
+    monkeypatch.setattr(auth, 'now', lambda: later)
+    for headers, status, error in [
+        ({'x-csrf-token': 'invalid'}, 403, 'CSRF_FAILED'),
+        ({'x-session-id': 'stale'}, 401, 'SESSION_EXPIRED'),
+    ]:
+        assert code(client.post('/api/score-imports', headers=headers), status) == error
+    response = client.post('/api/score-imports', headers={'user-agent': 'private-agent'})
+    assert code(response, 403) == 'SUPPORT_READ_ONLY'
+    with transaction(h.app.state.engine) as db:
+        bind_organisation(db, organisation)
+        assert session_activity.load(db.connection(), session.id) is None
+        current = db.get(m.Session, session.id)
+        assert (current.last_active_at, current.expires_at) == (session.last_active_at, session.expires_at)
+        event, = db.scalars(select(m.AuditEvent).where(m.AuditEvent.action == 'command.refused'))
+        assert event.correlation_id == response.json()['correlation_id']
+        assert event.action == 'command.refused' and event.outcome == 'denied'
+        assert event.detail['error_code'] == 'SUPPORT_READ_ONLY'
+        assert event.organisation_id == organisation and event.support_grant_id == grant['id']
+        assert event.impersonator_id == event.actor_id == h.seed['identities']['operator']
+        assert event.user_agent is None
+        event_id = event.id
+    path = f'/api/audit/{event_id}'
+    visible = client.get(path)
+    assert visible.status_code == 200 and visible.json()['outcome'] == 'denied'
+    assert {'impersonator_id', 'support_grant_id', 'user_agent', 'trace_id'}.isdisjoint(visible.json())
+    assert h.client('auditor').get(path).status_code == 404
 
 
 def test_leaving_returns_to_the_operators_own_organisation(inside):

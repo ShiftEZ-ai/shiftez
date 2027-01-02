@@ -14,12 +14,14 @@ from playwright.sync_api import expect
 from apps.api import models as m
 from apps.api.db import transaction
 from apps.api.serialization import record
-from .test_browser import browser, live_server, navigate, sign_in, route_fetch  # noqa: F401
+from apps.worker.main import claim_job
+from .test_be18_command_latency import edit, worker_up
+from .test_browser import DRAFT_CHIP, browser, live_server, navigate, reads_settled, sign_in  # noqa: F401
+from .test_browser_live_scopes import RECORD_PULSES
+from .test_browser_published_currency import Other
 
-from .test_browser import DRAFT_CHIP, draft_chip  # noqa: F401
 pytestmark = pytest.mark.browser
 DECEMBER = date(2026, 12, 6)  # a Sunday: a four-week December draft
-# Time the bar is on, in ms, while the page is watched (a MutationObserver on its class).
 # The bar's visible time, sampled every 100 ms (a lit sample counts 100 ms; a new lit run counts once).
 BAR_CLOCK = """window.__bar={on:0,count:0,was:false};setInterval(()=>{const b=document.querySelector('.top-progress'),
   lit=!!b&&b.classList.contains('on')&&getComputedStyle(b).visibility!=='hidden';if(lit){window.__bar.on+=100;if(!window.__bar.was)window.__bar.count++;}
@@ -55,62 +57,66 @@ def december_at_scale(h):
     return h.lifecycle(w, 'validate')['workspace']
 
 
-def background_traffic(page, w):
-    """What runs under an idle Planner besides live updates: the draft reads as an edit's complete check still pending
-    on the server (scope command_changes), so the page joins that validation job (an opening alone starts none, #432)
-    and polls it each second (no worker ever finishes it)."""
-    def unchecked(route):
-        reply = route_fetch(route)  # unconditional (no If-None-Match), as before
-        body = reply.json()
-        if body.get('workspace', {}).get('id') == w['id']:
-            body['workspace']['validation'] = {**(body['workspace'].get('validation') or {}), 'scope': 'command_changes'}
-            body['workspace']['validation_current'] = False
-        route.fulfill(status=200, json=body)
-    page.route(re.compile(r'.*/api/workspaces/' + w['id'] + r'(\?.*)?$'), unchecked)
-    page.route('**/health/service', lambda route: route.fulfill(status=200, json={'status': 'ok'}))
-    job = {'id': 'idle-check', 'revision': 1, 'kind': 'validation', 'status': 'running', 'workspace_id': w['id']}
-    page.route('**/api/jobs/idle-check/status', lambda route: route.fulfill(json={'job': job}))
-
-    def commands(route):
-        body = route.request.post_data_json or {}
-        if body.get('kind') == 'job.create' and (body.get('payload') or {}).get('kind') == 'validation':
-            return route.fulfill(json={'job': job})
-        route.continue_()
-    page.route('**/api/commands', commands)
+def running_check(h, w):
+    """An assignment edit queues the complete check. Claim it, leaving its real status and stream available."""
+    worker_up(h)
+    reply = edit(h, w, h.detail(w)['shifts'][0], [])
+    with transaction(h.app.state.engine, write=True) as db:
+        job = claim_job(db, kinds=('validation',))
+    assert job and job['id'] == reply['delta']['validation_job_id']
+    return job['id']
 
 
-def idle_planner_bar_ms(page, h, w, seconds):
-    """Opens the December draft, waits until it has drawn, then leaves it idle for `seconds` while someone else changes
-    another rota every 5 s (a live update the page reads quietly) and the check job is polled. Returns the time the
-    bar was on (ms) and how many times it lit. The waits measure the idle period itself (no state to wait for)."""
-    other = h.workspace('Someone else\'s rota', '2027-02-07', '2027-02-14')
-    navigate(page, f"schedule/week/{DECEMBER.isoformat()}?edit={w['id']}")
+def idle_planner_bar_ms(page, h, w, colleague, seconds):
+    """Measure only idle time, including real job polls and live edits of a different rota every five seconds."""
+    other = h.workspace("Someone else's rota", '2027-02-07', '2027-02-14')
+    job_id = running_check(h, w)
+    page.evaluate(RECORD_PULSES)
+    with page.expect_response(lambda r: r.request.resource_type == 'eventsource' and f'job_id={job_id}' in r.url) as stream:
+        navigate(page, f"schedule/week/{DECEMBER.isoformat()}?edit={w['id']}")
+    assert stream.value.ok, stream.value.status
     expect(page.locator(f'#schedule-view {DRAFT_CHIP}').first).to_be_visible(timeout=60_000)
-    # The opening's own bar ends first (it stays its 400 ms once shown): only the idle time is measured.
+    # A visible chip and an unlit bar can still be inside the opening reads' 300 ms delay.
+    # Finish those reads first, then let any visible opening bar finish its minimum display.
+    reads_settled(page)
     expect(page.locator('.top-progress')).not_to_have_class(re.compile(r'\bon\b'), timeout=30_000)
-    page.evaluate("window.__bar.on=0;window.__bar.count=0;window.__bar.was=false")
+    replies = set()
+    page.on('response', lambda r: replies.add(r.url) if r.ok else None)
+    page.evaluate(BAR_CLOCK)
     started = page.evaluate('performance.now()')
-    n = 0
-    while page.evaluate('performance.now()') - started < seconds * 1000:
-        other = h.shift(other, start=f'2027-02-07T{8 + n % 8:02}:00:00+02:00', end=f'2027-02-07T{9 + n % 8:02}:00:00+02:00')['workspace']
-        n += 1
-        mark = page.evaluate('performance.now()')
-        page.wait_for_function('t => performance.now() - t > 5000', arg=mark, timeout=30_000)
+    # Keep the original observation period and cadence inclusive of the live command's own latency.
+    for n in range(seconds // 5):
+        # Only writes through the live server push changes to this SQLite browser session.
+        start, end = f'2027-02-07T{8 + n % 8:02}:00:00+02:00', f'2027-02-07T{9 + n % 8:02}:00:00+02:00'
+        other = colleague.command('shift.create', {
+            'workspace_id': other['id'], 'assignment_type_id': h.seed['type'], 'location_id': h.seed['locations'][0],
+            'service_ids': [h.seed['services'][0]], 'start': start, 'end': end,
+            'participants': [{'person_id': h.seed['people'][0], 'start': start, 'end': end}],
+            'override_reason': 'Synthetic live edit',
+        }, revision=other['revision'])['workspace']
+        page.wait_for_function('t => performance.now() >= t', arg=started + (n + 1) * 5000, timeout=30_000)
+    assert any(url.endswith(f'/api/jobs/{job_id}/status') for url in replies), 'no successful idle check poll'
+    assert page.evaluate("""id => window.livePulses.some(p => (p.changes || []).some(
+        c => c.scope === 'workspace' && c.id === id))""", other['id']), 'no live edit of the other rota'
+    assert any('/api/workspaces?' in url for url in replies), 'the rota list never refreshed'
     return round(page.evaluate(BAR_ON)), page.evaluate('window.__bar.count')
+
+
+@pytest.fixture
+def colleague(browser, live_server):
+    with Other(browser, live_server, 'coordinator') as planner:
+        yield planner
 
 
 @pytest.mark.wall_benchmark
 @pytest.mark.both_looks
-def test_measure_idle_planner_bar_seconds_per_minute(browser, live_server, h, record_property):
+def test_measure_idle_planner_bar_seconds_per_minute(browser, live_server, h, colleague, record_property):
     """The owner's measure (not a gate): seconds per minute the bar is on while the December Planner is idle.
     PW_API_DELAY_MS reproduces a loaded server (dev: reads of 0.3–2.4 s)."""
     w = december_at_scale(h)
     context, page = sign_in(browser, live_server, 'coordinator')
     try:
-        page.add_init_script(BAR_CLOCK)
-        page.reload()
-        background_traffic(page, w)
-        on, lit = idle_planner_bar_ms(page, h, w, 60)
+        on, lit = idle_planner_bar_ms(page, h, w, colleague, 60)
         result = {'bar_on_seconds_per_minute': round(on / 1000, 1), 'times_lit': lit, 'api_delay_ms': os.getenv('PW_API_DELAY_MS', '0')}
         print('IDLE-BAR', json.dumps(result))
         record_property('bar_on_seconds', result['bar_on_seconds_per_minute'])
@@ -122,23 +128,17 @@ def test_measure_idle_planner_bar_seconds_per_minute(browser, live_server, h, re
 
 @pytest.fixture
 def slow_api(monkeypatch):
-    """Every API answer takes 600 ms (set before live_server starts it): background reads outlast the bar's 300 ms."""
+    """API answers take up to 600 ms, spanning the bar's 300 ms delay."""
     monkeypatch.setenv('PW_API_DELAY_MS', '600')
 
 
-def test_an_idle_planner_never_shows_the_bar(browser, slow_api, live_server, h):
+def test_an_idle_planner_never_shows_the_bar(browser, slow_api, live_server, h, colleague):
     """A December draft open and idle for 20 s while someone else changes another rota (live updates read quietly) and
-    the automatic check's job is polled each second, every answer slow: the bar never lights."""
+    the automatic check's job is polled, with slow API replies: the bar never lights."""
     w = december_at_scale(h)
     context, page = sign_in(browser, live_server, 'coordinator')
     try:
-        page.add_init_script(BAR_CLOCK)
-        page.reload()
-        background_traffic(page, w)
-        polled = []
-        page.on('request', lambda r: polled.append(r.url) if '/api/jobs/idle-check/status' in r.url else None)
-        on, lit = idle_planner_bar_ms(page, h, w, 20)
-        assert polled, 'the check job was never polled'
+        on, lit = idle_planner_bar_ms(page, h, w, colleague, 20)
         assert (on, lit) == (0, 0), (on, lit)
         # The data stayed on screen throughout: no page skeleton replaced it.
         expect(page.locator('#main .loading.page-sk')).to_have_count(0)

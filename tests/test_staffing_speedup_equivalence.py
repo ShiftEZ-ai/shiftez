@@ -1398,6 +1398,34 @@ def test_quota_widened_recurring_blocking_event_invalidates_warm_cache(h, monkey
         assert w_mid.json()['source_fingerprint'] == w_mid_ref.json()['source_fingerprint']
 
 
+def test_first_recurring_blocker_invalidates_windowless_staffing_and_why(h, monkeypatch):
+    from .clock_support import freeze_clock
+    from .test_events import event, event_type, repeat
+    from .test_planner_why import why
+
+    freeze_clock(monkeypatch, datetime.fromisoformat('2026-10-03T07:00:00+00:00'))
+    person = h.seed['people'][0]
+    blocking_type = event_type(h, blocks_duties=True)
+    shift = h.shift(h.workspace('First recurring blocker'), people=[])
+    workspace, shift_id = shift['workspace'], shift['shift_id']
+    payload = {'workspace_id': workspace['id'], 'shift_id': shift_id, 'person_id': person,
+               'expected_revision': workspace['revision']}
+
+    def statuses():
+        response = h.client('coordinator').post('/api/planner/fill-options', json=payload)
+        assert response.status_code == 200, response.text
+        [candidate] = response.json()['candidates']
+        [row] = why(h, workspace, [shift_id], person_id=person)['sessions'][0]['rows']
+        return candidate['status'] == 'blocked', row['group']
+
+    assert statuses() == statuses() == (False, 'free')
+    for cache in (staffing._STAFFING_INDEX_CACHE, staffing._WHY_SOURCE_CACHE):
+        [entry] = [v for k, v in cache.items() if k[3] == workspace['id']]
+        assert entry['event_window'] is None and not entry['has_recurring_events']
+    event(h, blocking_type, repeat=repeat(), audience={'person_ids': [person]})
+    assert statuses() == statuses() == (True, 'rule')
+
+
 def test_recurring_blocking_events_warm_cache_and_invalidation(h, monkeypatch):
     """Regression test for PR #4003 recurring-event blocker:
     departments with recurring blocking events must never 500 on warm cache hits,

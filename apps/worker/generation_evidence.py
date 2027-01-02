@@ -22,8 +22,13 @@ def evidence_batches(dialect, job_id, evidence):
         if dialect.name == 'postgresql':
             buffer = io.StringIO()
             # PostgreSQL CSV distinguishes an unquoted NULL from a quoted empty string.
-            writer = csv.writer(buffer, quoting=csv.QUOTE_NOTNULL)
-            writer.writerows((job_id, ordinal, row.get('shift_id'), json.dumps(row)) for ordinal, row in rows)
+            writer = csv.writer(buffer, quoting=csv.QUOTE_NOTNULL, lineterminator='')
+            for ordinal, row in rows:
+                writer.writerow((job_id, ordinal, row.get('shift_id')))
+                # JSON is always a quoted field. Double its quotes in bulk outside the CSV writer.
+                buffer.write(',"')
+                buffer.write(json.dumps(row).replace('"', '""'))
+                buffer.write('"\r\n')
             yield buffer.getvalue()
         else:
             yield [{'job_id': job_id, 'ordinal': ordinal, 'shift_id': row.get('shift_id'), 'payload': row}

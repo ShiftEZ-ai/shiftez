@@ -7729,10 +7729,29 @@
                 "calendar_month",
                 "rolling",
                 "fixed",
-                "block"
+                "block",
+                "date_set_occurrence"
               ],
               "title": "Kind",
               "type": "string"
+            },
+            "date_set_id": {
+              "anyOf": [
+                {
+                  "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Date Set Id"
+            },
+            "independent_minimum": {
+              "default": false,
+              "title": "Independent Minimum",
+              "type": "boolean"
             },
             "days": {
               "anyOf": [

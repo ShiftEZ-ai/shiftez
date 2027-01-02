@@ -45,7 +45,8 @@ def test_repeated_saves_patch_in_place_without_dom_or_listener_growth(browser, l
             if p['person_id'] == trainee
         )
 
-        page.locator(drawn(shift)).first.wait_for(timeout=30000)
+        # Not wait_for: Playwright then keeps a handle to the element, and so the whole grid it was drawn in.
+        expect(page.locator(drawn(shift)).first).to_be_visible(timeout=30000)
 
         # Open the first editor so the one-time window-draft -> whole-draft load settles before we capture DOM refs.
         first_box = open_editor(page, targets[0])
@@ -112,12 +113,12 @@ def test_repeated_saves_patch_in_place_without_dom_or_listener_growth(browser, l
         # Clear test handles so heap snapshot reflects only app-held retainers.
         page.evaluate('() => { window.__viewRef = null; window.__siblingRef = null; }')
         after = gc_metrics(20000)
-        paths = detached_paths(snapshot(cdp))
+        paths = detached_paths(snapshot(cdp), top=None)  # every path: a leak can be far from the biggest
         leaked_retainers = [
             p for p, _ in paths['holders']
             if 'wg-pbody' in p or 'wg-bench' in p or 'wk-panel' in p or 'PointerEvent' in p
         ]
-        assert leaked_retainers == [], f'Detached bench/panel/PointerEvent retainers leaked: {leaked_retainers}'
+        assert leaked_retainers == [], f'Detached bench/panel/PointerEvent retainers leaked ({len(leaked_retainers)} paths): {leaked_retainers[:4]}'
         # Listener count stays bounded (on main, repeated saves + detached grids grew listeners by >550 across 4 saves).
         assert after['listeners'] - base['listeners'] < 350, (
             f'Excessive post-GC listener growth across 4 saves: base={base} after={after}'

@@ -434,10 +434,43 @@ def through_the_row(policies, issued=None):
     return back
 
 
+@pytest.mark.parametrize('setting, credits', [
+    ({'independent_minimum': True}, [0, 1]),
+    ({'independent_minimum': False}, [1, 1]),
+    ({}, [1, 1]),
+])
+def test_published_occurrence_minima_keep_their_duty_credits(setting, credits):
+    from tests.test_occurrence_quotas import overlapping, rows
+    data = overlapping([4], independent=False)
+    for policy in data['policies']:
+        policy['definition']['rule'].update(setting)
+    restored = through_the_row(data['policies'])
+    for saved, original in zip(restored, data['policies'], strict=True):
+        assert 'name' not in saved
+        assert saved['definition'] == original['definition']
+        saved['name'] = original['name']
+    assert sorted(row['actual'] for row in rows({**data, 'policies': restored})) == credits
+
+
 def without_notes(value):
     if isinstance(value, dict):
         return {key: without_notes(item) for key, item in value.items() if key != 'note'}
     return [without_notes(item) for item in value] if isinstance(value, list) else value
+
+
+def test_occurrence_quotas_keep_the_selected_date_set_when_published():
+    from packages.contracts.schemas import PolicyDefinition
+
+    dates = {'date_set_id': str(uuid.UUID(int=1)), 'starts_on': '2026-10-01', 'repeat': True}
+    direct = {'kind': 'block_quota', 'metric': 'duties', 'comparison': 'minimum', 'amount': 3,
+              'window_alignment': 'date_set_occurrence', **dates}
+    catalogue = {'kind': 'catalogue', 'catalogue_version': 2, 'id': 'workload_limit', 'on': True,
+                 'lines': [{'id': str(uuid.UUID(int=2)), 'measure': 'duties',
+                            'period': {'kind': 'date_set_occurrence', **dates},
+                            'numbers': {'min': {'value': 3, 'level': 'mandatory'}}}]}
+    definitions = [PolicyDefinition.model_validate({'rule': rule}).model_dump(mode='json')
+                   for rule in (direct, catalogue)]
+    assert through_the_row(definitions) == without_notes(definitions)
 
 
 def more_kinds(types, ranks, services):

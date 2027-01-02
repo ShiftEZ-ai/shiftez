@@ -46,6 +46,12 @@ def clock_projected_inputs(db, workspace):
     return db.scalar(recurring_blockers(department.organisation_id).with_only_columns(m.Event.id).limit(1)) is not None
 
 
+def assignment_stamp_available(db, workspace, *, has_blockers=None):
+    """Amendments and expiring protected time require a fresh snapshot."""
+    return not workspace.base_publication_id and not (
+        clock_projected_inputs(db, workspace) if has_blockers is None else has_blockers)
+
+
 def assignment_stamp(db, workspace, shift_id):
     from apps.api.snapshots import _baseline_hint, _in_write_transaction, remember_verified_baseline
     from .read_projections import input_stamp
@@ -64,7 +70,7 @@ def assignment_stamp(db, workspace, shift_id):
             org = db.get(m.Organisation, department.organisation_id) if department is not None else None
             if org is not None and org.availability_revision == prepared.stamp.get('availability_revision'):
                 has_blockers = prepared.has_recurring_blockers
-    if workspace.base_publication_id or (clock_projected_inputs(db, workspace) if has_blockers is None else has_blockers):
+    if not assignment_stamp_available(db, workspace, has_blockers=has_blockers):
         return None
     hint = _baseline_hint(db, workspace) if baseline_hint is None else baseline_hint
     token = input_stamp(db, workspace) if stamp_token is None else stamp_token
@@ -377,6 +383,9 @@ def preview_fingerprint(db, actor, workspace, command):
 
 
 def assert_precondition(db, actor, command):
+    from .opening_dates import is_opening
+    if is_opening(command):
+        return  # opening_dates.reconcile binds the full rechecked plan, including actor and live inputs.
     if command.preview_job_id is not None:
         job = scoped(db, m.Job, command.preview_job_id, actor)
         require(job.kind == 'planner_preview' and job.status == 'succeeded', 'STALE_PREVIEW',

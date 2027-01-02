@@ -19,7 +19,7 @@ from apps.api.errors import require
 from apps.api.schema import require_current_schema
 from apps.api.serialization import json_value
 from packages.contracts import schemas as s
-from packages.domain.time import aware
+from packages.domain.time import aware, zone_info
 
 from . import billing, invoices
 from .audit_log import command_event
@@ -49,17 +49,65 @@ def _first_admins(db, organisation_ids):
             for organisation, ident in invited.items() if ident in accounts}
 
 
+def _sign_ins(db, organisations):
+    """Count current people and find the last sign-in by an eligible identity in each organisation."""
+    from scripts.system_command import MAINTENANCE_ISSUER
+    from .access import SWAP_AUTOMATION_ISSUER
+
+    moment = m.now()
+    by_day = {}
+    for row in organisations:
+        if row.paused_at is None:
+            day = moment.astimezone(zone_info(row.timezone)).date()
+            by_day.setdefault(day, []).append(row.id)
+    if not by_day:
+        return {}
+
+    # The same live holders as access.live_role_holder, batched by local date for this page.
+    D, B = m.Department, m.RoleBinding
+    current = or_(*(
+        D.organisation_id.in_(ids) & (B.starts_on <= day) & or_(B.ends_on.is_(None), B.ends_on > day)
+        for day, ids in by_day.items()))
+    eligible = (select(D.organisation_id, B.identity_id, m.Identity.person_id)
+                .join(B, B.department_id == D.id).join(m.Identity, m.Identity.id == B.identity_id)
+                .outerjoin(m.Account, m.Account.identity_id == B.identity_id)
+                .where(current, B.revoked.is_(False), m.Identity.disabled.is_(False),
+                       m.Identity.issuer.not_in([SWAP_AUTOMATION_ISSUER, MAINTENANCE_ISSUER]),
+                       or_(m.Account.id.is_(None), m.Account.accepted_at.is_not(None))).distinct().cte())
+    # One row per identity above. Collapse aliases, keeping each unlinked identity separate.
+    people = func.count(eligible.c.person_id.distinct()) + func.count().filter(eligible.c.person_id.is_(None))
+    counts = select(eligible.c.organisation_id, people.label('people')).group_by(eligible.c.organisation_id).subquery()
+
+    query = (select(D.organisation_id, counts.c.people, func.max(_latest_sign_in(eligible)).label('last'))
+             .join(counts, counts.c.organisation_id == D.organisation_id)
+             .group_by(D.organisation_id, counts.c.people))
+    return {row.organisation_id: row for row in db.execute(query)}
+
+
+def _latest_sign_in(eligible):
+    """Use the department/action/time index newest first. Session pruning leaves this evidence intact."""
+    D, E = m.Department, m.AuditEvent
+    identity = E.detail['identity_id'].as_string()
+    held = select(eligible.c.identity_id).where(
+        eligible.c.organisation_id == D.organisation_id, eligible.c.identity_id == E.actor_id).correlate(D, E)
+    # Legacy session events predate the audit envelope. A context switch is not a fresh authentication.
+    return (select(E.created_at).where(
+        E.department_id == D.id, E.action == 'auth.sign_in', held.exists(),
+        E.support_grant_id.is_(None), E.impersonator_id.is_(None),
+        or_(E.organisation_id.is_(None), E.organisation_id == D.organisation_id),
+        or_(E.outcome.is_(None), E.outcome == 'success'),
+        or_(E.target_type.is_(None), E.target_type == 'session'),
+        or_(identity.is_(None), identity == E.actor_id),
+        E.detail['context_switch'].as_boolean().is_not(True))
+        .order_by(E.created_at.desc()).limit(1).correlate(D).scalar_subquery())
+
+
 def _rows(db, actor, organisations):
     ids = [row.id for row in organisations]
-    D, B, today = m.Department, m.RoleBinding, m.now().date()
+    D = m.Department
     departments = dict(db.execute(select(D.organisation_id, func.count()).where(D.organisation_id.in_(ids))
                                   .group_by(D.organisation_id)).all())
-    sign_ins = {row.organisation_id: row for row in db.execute(select(
-        D.organisation_id, func.count(m.Identity.id.distinct()).label('people'),
-        func.max(m.Identity.last_sign_in_at).label('last'))
-        .join(B, B.department_id == D.id).join(m.Identity, m.Identity.id == B.identity_id).where(
-            D.organisation_id.in_(ids), B.revoked.is_(False), m.Identity.disabled.is_(False),
-            or_(B.ends_on.is_(None), B.ends_on > today)).group_by(D.organisation_id))}
+    sign_ins = _sign_ins(db, organisations)
     admins = _first_admins(db, ids)
     return [s.PlatformOrganisation.model_validate(json_value({
         **{key: getattr(row, key) for key in ('id', 'name', 'timezone', 'week_start')},
@@ -215,6 +263,19 @@ def set_paused(engine, authorise, organisation_id, paused, reason, settings, cor
                     'Give an administrator of another organisation a password account first, then pause it', 409)
         return _changed(db, actor, organisation)
     return _write(engine, authorise, organisation_id, operation, correlation_id)
+
+
+def entitlements(engine, authorise, organisation_id):
+    """Authenticate in the operator's own organisation before opening the target's read snapshot."""
+    from .organisation_usage import entitlement_snapshot
+    with transaction(engine) as db:
+        actor = authorise(db)
+        require_permission(actor, PERMISSION)
+        require(actor.support_grant_id is None and actor.agent_grant_id is None,
+                'FORBIDDEN', 'An operator session is required', 403)
+        _found(db, organisation_id)
+    with transaction(organisation_engine(engine, organisation_id), snapshot=True) as db:
+        return entitlement_snapshot(db, _found(db, organisation_id))
 
 
 def billing_account(engine, authorise, organisation_id):

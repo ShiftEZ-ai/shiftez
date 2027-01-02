@@ -10187,7 +10187,7 @@ class OrganisationSignupInput(Schema):
     display_name: Name
     organisation_name: Name
     department_name: Name
-    timezone: Annotated[str, StringConstraints(min_length=1, max_length=80), AfterValidator(valid_timezone)]
+    timezone: OrganisationTimezone
     week_start: int = Field(ge=0, le=6, strict=True)
     terms_version: SignupVersion
     privacy_version: SignupVersion

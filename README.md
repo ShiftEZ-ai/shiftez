@@ -200,10 +200,13 @@ on all API replicas. Set `ROTA_SIGNUP_ENABLED=true` only with these prerequisite
 `GET /api/signup/policy` returns only `{"available":false}` when unavailable. When available it
 also returns both versions and URLs, `week_start` and `verification_hours`. Both acceptances
 must be explicit. A changed version requires a fresh signup and email, invalidating the old link.
+The submitted time zone must match any installation lock both at signup and at verification.
+If a new lock disallows the original time zone, resubmit with the allowed zone for a new link.
 After the relay accepts the email, `POST /api/signup` returns HTTP 200 with only
-`{"status":"accepted"}`. A repeat request for the same pending address, current consent and unchanged trial
-gets the same response without sending another email. Neither response exposes reservation
-details or guarantees inbox delivery. On recorded failure, resubmit after 30 seconds for a fresh token subject
+`{"status":"accepted"}`. Repeat requests for a pending address get the same response without another
+email while the original time zone remains allowed, consent is current and the trial is unchanged.
+Neither response exposes reservation details or guarantees inbox delivery.
+On recorded failure, resubmit after 30 seconds for a fresh token subject
 to the same limits. If the process stops before recording the outcome, further sends and
 verification are blocked until that reservation expires. No raw token is stored for redelivery.
 

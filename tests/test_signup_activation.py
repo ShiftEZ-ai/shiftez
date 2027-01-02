@@ -137,6 +137,54 @@ def test_accepted_only_after_send_no_secret_and_no_second_invite(h, signup, capl
     assert all(token not in body for body in (response.text, again.text, verified.text, replay.text, caplog.text))
 
 
+def test_locked_timezone_rejects_before_reservation_or_mail_and_accepts_a_match(h, signup):
+    add_plan(h)
+    client = signup()
+    zone = "Europe/Dublin"
+    with transaction(h.app.state.engine, write=True) as db:
+        db.add(m.InstallationSetting(setting_key="default_timezone", state="locked", value=zone))
+    refused = client.post(REQUEST, json=SIGNUP)
+    assert refused.status_code == 409 and refused.json()["error"]["code"] == "SETTING_LOCKED"
+    assert zone not in refused.text and not h.mail and users_file(h) == {}
+    with transaction(h.app.state.engine) as db:
+        assert db.scalar(select(m.OrganisationSignup.id)) is None
+        assert db.scalar(select(m.OrganisationSignupAudit.id)) is None
+    matched = {**SIGNUP, "timezone": zone}
+    assert_accepted(client.post(REQUEST, json=matched))
+    assert_accepted(client.post(REQUEST, json=matched))
+    assert len(h.mail) == 1
+    assert client.post(VERIFY, json={"token": token_from(h)}).status_code == 200
+
+
+def test_corrected_signup_replaces_a_link_only_when_its_zone_becomes_disallowed(h, signup):
+    add_plan(h)
+    client = signup()
+    assert_accepted(client.post(REQUEST, json=SIGNUP))
+    old = token_from(h)
+    changed = {**SIGNUP, "timezone": "Europe/Dublin"}
+    assert_accepted(client.post(REQUEST, json=changed))
+    assert len(h.mail) == 1
+    with transaction(h.app.state.engine, write=True) as db:
+        db.add(m.InstallationSetting(setting_key="default_timezone", state="locked", value=changed["timezone"]))
+    for path, payload in ((VERIFY, {"token": old}), (REQUEST, SIGNUP)):
+        refused = client.post(path, json=payload)
+        assert refused.status_code == 409 and refused.json()["error"]["code"] == "SETTING_LOCKED"
+    assert len(h.mail) == 1 and users_file(h) == {}
+    with transaction(h.app.state.engine) as db:
+        row = db.scalars(select(m.OrganisationSignup)).one()
+        assert row.status == "pending" and row.timezone == SIGNUP["timezone"] and row.token_hash == digest(old)
+        assert row.organisation_id is None and row.token_used_at is None
+    assert_accepted(client.post(REQUEST, json=changed))
+    assert len(h.mail) == 2 and token_from(h) != old
+    with transaction(h.app.state.engine) as db:
+        previous = db.scalars(select(m.OrganisationSignup).where(m.OrganisationSignup.token_hash == digest(old))).one()
+        assert previous.status == "expired" and previous.timezone == SIGNUP["timezone"]
+        current = db.scalars(select(m.OrganisationSignup).where(m.OrganisationSignup.status == "pending")).one()
+        assert current.timezone == changed["timezone"] and current.token_hash == digest(token_from(h))
+    assert client.post(VERIFY, json={"token": old}).status_code == 404
+    assert client.post(VERIFY, json={"token": token_from(h)}).status_code == 200
+
+
 def test_stale_consent_cannot_promote_or_be_silently_refreshed(h, signup):
     add_plan(h)
     client = signup()

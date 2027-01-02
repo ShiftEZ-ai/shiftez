@@ -14,6 +14,7 @@ from packages.domain.time import aware
 
 from . import accounts, signup_delivery
 from .common import history
+from .hierarchical_settings import new_organisation_timezone
 from .independence import today
 from .organisations import provision
 
@@ -93,6 +94,7 @@ def request(db, value, settings, correlation_id):
         m.OrganisationSignup.status == "pending")
         .with_for_update().execution_options(populate_existing=True))
     offer = resolve_trial_offer(db, settings)
+    zone = new_organisation_timezone(db, value.timezone)
     moment = m.now()
     if existing is not None and aware(existing.token_expires_at) > moment:
         delivery = _delivery(db, existing)
@@ -100,7 +102,9 @@ def request(db, value, settings, correlation_id):
         if delivery.action == "mail_failed":
             # Only an explicit failure can be retried, with a new token, after backoff and admission limits.
             require_delivery(moment >= aware(delivery.created_at) + timedelta(seconds=s.EmailSettings().retry_base_seconds))
+        # A different submission cannot replace a valid link. A new lock can invalidate its zone.
         elif (delivery.action == "mail_sent" and _current(existing, settings)
+              and (not zone.locked or existing.timezone == zone.value)
               and (existing.trial_plan_id, existing.trial_terms) == offer):
             return {"signup_id": existing.id, "status": "already_pending",
                     "expires_at": aware(existing.token_expires_at), "verification_token": None}
@@ -113,7 +117,7 @@ def request(db, value, settings, correlation_id):
     token = secrets.token_urlsafe(32)
     signup = m.OrganisationSignup(email=value.email.strip(), email_normalized=normalized,
         organisation_name=value.organisation_name.strip(), department_name=value.department_name.strip(),
-        display_name=value.display_name.strip(), timezone=value.timezone, week_start=value.week_start,
+        display_name=value.display_name.strip(), timezone=zone.value, week_start=value.week_start,
         terms_version=value.terms_version, privacy_version=value.privacy_version, consented_at=moment,
         trial_plan_id=offer[0], trial_terms=offer[1], token_hash=digest(token),
         token_expires_at=moment + timedelta(hours=settings.signup_verification_hours))

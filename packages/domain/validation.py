@@ -114,7 +114,8 @@ from .request_leave_provenance import UNAVAILABLE_SAFE_MESSAGE, UNRESOLVED_SAFE_
 # 150: check lead nominations and handovers in each attendee's booked mode (#6256).
 # 153: quota windows include earlier shared drafts beyond the direct context (#6090).
 # 154: verify weekly and ranked supervision against the actual bookings (#6254).
-ENGINE_VERSION = "manual-core-154"
+# 155: explicit eligible-duty quotas use the planned dates across linked rotas (#6248).
+ENGINE_VERSION = "manual-core-155"
 STAFFING_RULE_KINDS = frozenset({'minimum_cover', 'maximum_participants'})
 LEAVE_BUFFER_KINDS = frozenset({'approved_leave', 'recorded_leave'})
 OVER_MAXIMUM = {"MAXIMUM_PARTICIPANTS", "SCOPED_PARTICIPANT_LIMIT"}
@@ -2941,9 +2942,17 @@ def deciding(data, policy, pid, entries, *placed, beside=False):
         return None
     rule, own, entries = policy['definition']['rule'], Deciding(), week_parts(data, policy, entries)
     whole = rule['kind'] == 'max_consecutive_days'  # the last day of a run is decided by its duties, not by its hours
-    for shift, participant, a, b, *rest in entries:
-        if rule.get('include_overtime', True) or not participant.get('overtime', False):
-            own.extend((shift, participant, lo, hi, *rest) for lo, hi in _hours_of(data, policy, pid, shift, a, b, whole))
+    include_overtime = rule.get('include_overtime', True)
+    for row in entries:
+        if not include_overtime and row[1].get('overtime', False):
+            continue
+        hours = _hours_of(data, policy, pid, row[0], row[2], row[3], whole)
+        # Reuse only unchanged tuples. Equal wall times can denote different instants across a fold.
+        if len(hours) == 1 and hours[0][0] is row[2] and hours[0][1] is row[3] and type(row) is tuple:
+            own.append(row)
+        else:
+            for lo, hi in hours:
+                own.append((row[0], row[1], lo, hi, *row[4:]))
     outside = []
     for r in person_rows(data, 'availability', pid) if data.get('availability') else ():
         if r['person_id'] == pid and r['kind'] == 'external_commitment':
@@ -2952,13 +2961,19 @@ def deciding(data, policy, pid, entries, *placed, beside=False):
             own.extend((*outside[-1][:2], lo, hi, *placed) for lo, hi in own_hours(data, policy, pid, known, *outside[-1][2:4], whole=whole))
     if not beside and ('_others' in policy or '_beside' in policy):
         own.others = [row for other in numbers_beside(data, policy, pid) for row in deciding(data, other, pid, entries, *placed, beside=True)]
-        work = [(shift['id'], shift, *(shift[COUNTED][1:] if COUNTED in shift else (a, b))) for shift, _, a, b, *_ in entries]
-        work += [(known['id'], None, a, b) for known, _, a, b, *_ in outside]
         held = {row[0]['id'] for row in own}
-        own.through = [row for row in (*entries, *outside) if row[0]['id'] in held]
+        own.through = [row for row in chain(entries, outside) if row[0]['id'] in held] if held else []
         if '_own_scope' in policy:
             alone = policy['_own_scope'] if policy['definition'].get('severity') != 'mandatory' else without_level(policy['_own_scope'])  # as `workload_matches`
-            own.alone = {ident for ident, shift, a, b in work if scope_applies(data, alone, pid, shift, a, b)}
+            own.alone = set()
+            for row in entries:
+                shift = row[0]
+                a, b = shift[COUNTED][1:] if COUNTED in shift else (row[2], row[3])
+                if scope_applies(data, alone, pid, shift, a, b):
+                    own.alone.add(shift['id'])
+            for row in outside:
+                if scope_applies(data, alone, pid, None, row[2], row[3]):
+                    own.alone.add(row[0]['id'])
     return own
 
 

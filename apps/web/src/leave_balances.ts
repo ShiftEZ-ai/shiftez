@@ -1,5 +1,5 @@
 import {ApiError,background,command,get,sessionChanged} from './api.js';
-import {alive,area,button,el,field,formatDate,formDialog,labelOf,plural,readFailed,select} from './dom.js';
+import {alive,area,button,choiceTemplate,el,field,formatDate,formDialog,labelOf,plural,readFailed,select} from './dom.js';
 import {dateValue} from './date_picker.js';
 import {type Context} from './forms.js';
 import {peopleChoices} from './form_facts.js';
@@ -59,9 +59,14 @@ export async function leaveAllowanceSettings(ctx:Context){
     const carry=field('Maximum carry-over days','number',configuration.carry_over_days??0,{required:true,min:0,max:366,step:1});
     const rows=el('div',{class:'span-2'});
     const entries=new Map<HTMLElement,()=>LeaveAllowanceLine>();
+    let personOptions:DocumentFragment|undefined;
     const add=(line?:LeaveAllowanceLine)=>{
       const type=select('Leave type',types,line?.leave_type_id||'',true);
-      const person=select('Person',people,line?.person_id||'',false,'Everyone');
+      const person=select('Person',[],'',false,'Everyone');
+      // Each row needs all people before focus. Build the options once per dialog, then select on the copy.
+      personOptions??=choiceTemplate(people);
+      person.input.append(personOptions.cloneNode(true));
+      if(line?.person_id)person.input.value=line.person_id;
       const from=field('First leave year starting on or after','date',line?.starts_on||'');
       const days=field('Calendar days per year','number',line?.days??0,{required:true,min:0,max:366,step:1});
       const closed=!!(line&&!line.person_id&&defaultMin&&(!line.starts_on||line.starts_on<defaultMin));

@@ -1,7 +1,7 @@
 """Lane I speed & cancellation guards (Refs #1227):
 - Slot-based AbortController cancellation in api.ts (latestSignal, abortSlot, leavePage, clearSessionState, awaitJob).
 - Immediate POST & job-wait cancellation in candidates.ts (fillOptions + askRegistry).
-- Single DocumentFragment <option> template cloning + superseded search abort safety in people_picker.ts.
+- Complete option templates in the people picker and Leave allowances, and superseded search abort safety.
 - Per-form preview isolation, reconcileStaleDraft retry protection, and duplicate supervisors-ready suppression in draft_impact.ts.
 - Lazy buildPrintData and memoized sessionTest facts in app.ts.
 
@@ -547,3 +547,54 @@ console.log(JSON.stringify({equal: JSON.stringify(kept) === JSON.stringify(expec
     assert got['keptCount'] > 0
     # 10 people x 7 unique days = at most 70 memoized membership lookups (instead of 200 shifts x 2 participants x 2 evals = 800+).
     assert got['activeOnCalls'] <= 70, got
+
+
+def test_leave_allowance_person_options(client_modules):
+    """Count JS option construction, including a row added after opening. Each row still has the full native list."""
+    from tests.test_client_empty_picker_next_steps import run
+
+    got = run(client_modules, r"""
+const {leaveAllowanceSettings}=await mod('leave_balances.js');
+const people=Array.from({length:40},(_,i)=>({id:'p'+i,display_name:'Person '+i,short_code:'P'+i}));
+people[1].display_name=people[0].display_name;
+const leave_types=[{id:'annual',name:'Annual'}];
+const allowances=people.slice(0,10).map(p=>({person_id:p.id,leave_type_id:'annual',starts_on:'2027-01-01',days:5}));
+globalThis.fetch=async()=>json({configuration:{allowances}});
+const created=[],create=document.createElement;
+document.createElement=tag=>{const el=create(tag);if(tag==='option')created.push(el);return el;};
+document.createDocumentFragment=()=>new N('#fragment');
+N.prototype.cloneNode=function(deep){
+  const copy=new N(this.tagName,this._t);
+  copy.attrs={...this.attrs};copy.value=this.value;
+  if(deep)copy.append(...this.kids.map(child=>child.cloneNode(true)));
+  return copy;
+};
+const append=N.prototype.append;
+N.prototype.append=function(...nodes){append.call(this,...nodes.flatMap(n=>n.tagName==='#FRAGMENT'?[...n.kids]:[n]));};
+await leaveAllowanceSettings({...ctx,catalogues:{people,leave_types}});
+const dlg=document.querySelector('dialog');
+dlg.querySelectorAll('button').find(b=>b.textContent==='Add allowance').click();
+const fields=dlg.querySelectorAll('select').filter(s=>s.attrs.name==='Person');
+const choices=fields.map(s=>s.options.map(o=>o.value));
+const last=fields.at(-1).options, named=id=>last.find(o=>o.value===id);
+const built=created.filter(o=>o.value.startsWith('p')).length;
+dlg.querySelectorAll('button').filter(b=>b.textContent==='Remove allowance').at(-1).click();
+const remaining=dlg.querySelectorAll('select').filter(s=>s.attrs.name==='Person').length;
+(await mod('dom.js')).closeDialogs();
+people[2].display_name='Updated name';
+await leaveAllowanceSettings({...ctx,catalogues:{people,leave_types}});
+const reopened=document.querySelector('dialog').querySelectorAll('option').find(o=>o.value==='p2');
+console.log(JSON.stringify({
+  built,remaining,reopened:reopened.textContent,
+  values:fields.map(s=>s.value),
+  complete:choices.every(list=>list.length===41&&list[0]===''&&people.every(p=>list.includes(p.id))),
+  labels:[last[0].textContent,named('p0').textContent,named('p1').textContent],
+  hint:named('p2').getAttribute('data-hint'),
+  rank:['data-group','data-group-order'].map(attr=>named('p2').getAttribute(attr)),failures
+}));process.exit(0);
+""")
+    assert got == {
+        'built': 40, 'remaining': 10, 'reopened': 'Updated name',
+        'values': [f'p{i}' for i in range(10)] + [''], 'complete': True,
+        'labels': ['Everyone', 'Person 0 · P0', 'Person 0 · P1'], 'hint': 'P2', 'rank': ['No rank', '0'], 'failures': [],
+    }, got

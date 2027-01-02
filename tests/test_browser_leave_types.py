@@ -221,6 +221,57 @@ def test_admin_edits_and_undoes_leave_allowances(browser, live_server, h):
         context.close()
 
 
+def test_admin_saves_individual_allowances_before_focusing_person_fields(browser, live_server, h):
+    from .test_leave_balances import configure as configure_allowances
+
+    first, second = h.seed['people'][:2]
+    override = {'person_id': first, 'starts_on': '2027-01-01', 'days': 12}
+    configure_allowances(h, 15, overrides=[override])
+    before = h.get('admin', '/api/leave-balance-settings')
+    context, page = sign_in(browser, live_server, 'admin')
+    try:
+        open_config(page, 'Leave types')
+        page.get_by_role('button', name='Leave allowances', exact=True).click()
+        dialog = page.get_by_role('dialog', name='Leave allowances')
+        closed = dialog.get_by_role('group', name='Allowance for closed leave years', exact=True)
+        everyone = closed.get_by_label('Person', exact=True)
+        expect(everyone).to_be_disabled()
+        expect(everyone.locator('option:checked')).to_have_text('Everyone')
+        rows = dialog.get_by_role('group', name='Allowance', exact=True)
+        untouched = rows.first.get_by_label('Person', exact=True)
+        expect(untouched).to_have_value(first)
+        # The saved choice is a live selection. A native form reset still falls back to Everyone.
+        assert not untouched.evaluate('s => [...s.options].some(o => o.defaultSelected)')
+        dialog.get_by_role('button', name='Add allowance', exact=True).click()
+        entry = rows.nth(1)
+        entry.get_by_label('Leave type', exact=True).select_option(label='Sick')
+        person = entry.get_by_label('Person', exact=True)
+        start = entry.get_by_label('First leave year starting on or after', exact=True)
+        expect(person).to_have_value('')
+        expect(start).to_have_attribute('min', before['default_starts_on_min'])
+        expect(start).not_to_have_attribute('required', '')
+        # Assign directly, without focusing or opening the picker. A partial option list would clear the selection.
+        person.evaluate("""(s, id) => {
+            s.value = id;
+            s.dispatchEvent(new Event('change', {bubbles: true}));
+        }""", second)
+        expect(person).to_have_value(second)
+        expect(start).to_have_attribute('required', '')
+        expect(start).to_have_attribute('min', '')
+        expect(untouched).to_have_value(first)
+        expect(everyone).to_have_value('')
+        start.fill('1 Jan 2027')
+        entry.get_by_label('Calendar days per year', exact=True).fill('8')
+        dialog.get_by_label('Reason', exact=True).fill('Add an individual allowance')
+        save_dialog(dialog, 'Save allowances')
+        saved = h.get('admin', '/api/leave-balance-settings')['configuration']['allowances']
+        assert saved == [*before['configuration']['allowances'],
+                         {'leave_type_id': selected(h, 'SICK')['id'], 'person_id': second,
+                          'starts_on': '2027-01-01', 'days': 8}]
+    finally:
+        context.close()
+
+
 def test_admin_adds_a_dated_department_allowance(browser, live_server, h):
     from .test_leave_balances import configure as configure_allowances
 

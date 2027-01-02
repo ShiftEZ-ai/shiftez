@@ -121,7 +121,8 @@ from .request_leave_provenance import (
 # 157: recurring opportunity hints follow the date sets of the reviewed draft (#6248).
 # 158: exact regular workload exemptions use nominal days and skip exempt credits (#6248).
 # 159: count duties once per date-set occurrence (#6248).
-ENGINE_VERSION = "manual-core-159"
+# 160: allocate separate credits only for opted-in occurrence minima (#6248).
+ENGINE_VERSION = "manual-core-160"
 STAFFING_RULE_KINDS = frozenset({'minimum_cover', 'maximum_participants'})
 LEAVE_BUFFER_KINDS = frozenset({'approved_leave', 'recorded_leave'})
 OVER_MAXIMUM = {"MAXIMUM_PARTICIPANTS", "SCOPED_PARTICIPANT_LIMIT"}

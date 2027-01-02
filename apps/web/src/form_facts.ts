@@ -1,7 +1,7 @@
 // What rules, duty types and records say, read by the pages that list them: without forms.ts, which edits them and which a
 // page loads only when somebody opens a form.
 import {activeOn} from './dated_facts.js';
-import {helpButton,CAPABILITY,departmentToday,el,field,select,labelOf,COLOUR_NAMES,byLabel} from './dom.js';
+import {check,helpButton,CAPABILITY,departmentToday,el,field,select,labelOf,COLOUR_NAMES,byLabel} from './dom.js';
 import {PARTICIPATION} from './terms.js';
 import {PARTICIPATION_KINDS,RULE_KINDS as GEN_RULE_KINDS,RULE_NUMBER_FIELD as GEN_RULE_NUMBER_FIELD,RULE_TOPICS as GEN_RULE_TOPICS,LINE_NUMBER_FIELDS,NEVER_OVERRIDDEN} from './generated.js';
 import {RULE_CATALOGUE,RULE_CATALOGUE_V2} from './generated_tables.js';
@@ -20,10 +20,17 @@ import {locationChoices} from './location_paths.js';
 export type ChoiceRow = Pick<Row, 'id'> & Partial<Row>;
 export const options=(rows:ChoiceRow[])=>rows.map(r=>({value:r.id,label:labelOf(r)+(r.active===false?' · inactive':'')}));
 export const occurrencePeriod={value:'date_set_occurrence',label:'Per date-set occurrence'};
-export function occurrenceSet(sets:Row[],saved?:string|null){
+export function occurrenceSet(sets:Row[],saved?:string|null,separate=false){
   const choices=options(sets.filter(r=>r.active!==false||r.id===saved));
   if(saved&&!choices.some(c=>c.value===saved))choices.push({value:saved,label:'Unavailable date set'});
-  return select('Date set',choices,saved||'',true,undefined,false);
+  const field=select('Date set',choices,saved||'',true,undefined,false);
+  const independent=check('Require separate duties for this minimum',separate,'Only mandatory minimums with this setting compete for duties.');
+  const sync=(kind:string,minimum:boolean)=>{
+    field.wrap.hidden=kind!==occurrencePeriod.value;field.input.required=!field.wrap.hidden;
+    independent.wrap.hidden=field.wrap.hidden||!minimum;};
+  const read=()=>field.wrap.hidden?{}:{date_set_id:field.input.value,
+    ...(!independent.wrap.hidden&&independent.input.checked?{independent_minimum:true}:{})};
+  return {...field,independent,sync,read};
 }
 export function participationPicker(selected='',assigning=false){
   return select('Participation role',PARTICIPATION_KINDS.map(value=>({value,

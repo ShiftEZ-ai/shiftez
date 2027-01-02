@@ -434,6 +434,24 @@ def through_the_row(policies, issued=None):
     return back
 
 
+@pytest.mark.parametrize('setting, credits', [
+    ({'independent_minimum': True}, [0, 1]),
+    ({'independent_minimum': False}, [1, 1]),
+    ({}, [1, 1]),
+])
+def test_published_occurrence_minima_keep_their_duty_credits(setting, credits):
+    from tests.test_occurrence_quotas import overlapping, rows
+    data = overlapping([4], independent=False)
+    for policy in data['policies']:
+        policy['definition']['rule'].update(setting)
+    restored = through_the_row(data['policies'])
+    for saved, original in zip(restored, data['policies'], strict=True):
+        assert 'name' not in saved
+        assert saved['definition'] == original['definition']
+        saved['name'] = original['name']
+    assert sorted(row['actual'] for row in rows({**data, 'policies': restored})) == credits
+
+
 def without_notes(value):
     if isinstance(value, dict):
         return {key: without_notes(item) for key, item in value.items() if key != 'note'}

@@ -93,17 +93,18 @@ def test_browser_regexes_have_no_backspaces_and_busy_class_matches():
     assert not busy.search('button primary is-busier')
 
 
-def test_the_browser_fixture_runs_cyclic_gc_only_on_the_test_thread_after_its_contexts_close():
+@pytest.mark.parametrize('failing', [False, True], ids=['passes', 'fails'])
+def test_the_browser_fixture_runs_cyclic_gc_only_on_the_test_thread_after_its_contexts_close(failing, monkeypatch):
     """G62: a held route's suspended coroutine, collected on a thread with another running loop, sent to the driver from
-    there and broke the connection (KeyError '<call id>'). The fixture keeps cyclic GC off during the test and collects on
-    teardown, after the contexts are closed. After the worker's first test it also sets aside what is left (gc.freeze)."""
+    there and broke the connection (KeyError '<call id>'). The fixture keeps cyclic GC off, and one collection follows when
+    pytest has let go of the test: after the contexts are closed. What is left is then set aside (gc.freeze)."""
     import gc
     import threading
-    from . import test_browser
+    from . import conftest, test_browser
     events = []
     context = SimpleNamespace(close=lambda: events.append('context closed'))
     raw = SimpleNamespace(on=lambda *a: None, remove_listener=lambda *a: None, contexts=[context])
-    session = SimpleNamespace(ensure=lambda whole: raw, alive=lambda: True, settled=False)
+    session = SimpleNamespace(ensure=lambda whole: raw, alive=lambda: True)
     collect, freeze, thread = gc.collect, gc.freeze, threading.get_ident()
 
     def noted(what):
@@ -114,6 +115,8 @@ def test_the_browser_fixture_runs_cyclic_gc_only_on_the_test_thread_after_its_co
         finalizers = []
         request = SimpleNamespace(addfinalizer=finalizers.append, fixturenames=[], config=SimpleNamespace(getoption=lambda name: 'chromium'),
                                   node=SimpleNamespace(nodeid='t', get_closest_marker=lambda name: None))
+        protocol = conftest.pytest_runtest_protocol()
+        next(protocol)
         fixture = test_browser.browser.__wrapped__(session, request, 'earlier')
         next(fixture)
         assert not gc.isenabled() and events == []
@@ -121,12 +124,22 @@ def test_the_browser_fixture_runs_cyclic_gc_only_on_the_test_thread_after_its_co
             next(fixture)
         for finalizer in reversed(finalizers):
             finalizer()
+        assert not gc.isenabled() and events == ['context closed']
+        with pytest.raises(ValueError if failing else StopIteration, match='the test itself' if failing else None):
+            protocol.throw(ValueError('the test itself')) if failing else protocol.send(True)
         assert gc.isenabled()
         return list(events)
+    monkeypatch.delattr('sys.last_value', raising=False)  # left by a failed test of this run
     try:
         gc.collect, gc.freeze = noted('collected'), noted('frozen')
-        assert one_test() == ['context closed', ('collected', False, True), ('frozen', False, True)]
-        assert one_test() == ['context closed', ('collected', False, True)]
+        for _ in range(2):
+            assert one_test() == ['context closed', ('collected', False, True), ('frozen', False, True)]
+        ordinary = conftest.pytest_runtest_protocol()
+        next(ordinary)
+        events.clear()
+        with pytest.raises(StopIteration):
+            ordinary.send(True)
+        assert events == [] and gc.isenabled()  # a test without the browser is left alone
     finally:
         gc.collect, gc.freeze = collect, freeze
         gc.enable()

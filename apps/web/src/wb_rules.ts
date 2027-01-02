@@ -9,7 +9,7 @@ import {askFirst,closeDock} from './side_panel.js';
 import {writeAddress} from './routes.js';
 import {loadStyle} from './wb_switch.js';
 import {rulesStore} from './wb_store.js';
-import {wbIcon,type WbIcon} from './wb_icons.js';
+import {wbIcon,type WbIcon} from './icons.js';
 import {ruleExceptions} from './wb_rules_exceptions.js';
 import {ruleIcon,wbButton,linkButton,sameIssues,ownClashes,type RulesDesk} from './wb_rules_model.js';
 import {ruleLines,isTable,forgetPlaces,type OpenLines} from './wb_rules_lines.js';

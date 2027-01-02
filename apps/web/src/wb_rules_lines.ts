@@ -7,7 +7,7 @@ import {lastIncludedDate} from './date_picker.js';
 import {markOpen,rowMark,type PanelPosition} from './side_panel.js';
 import {countsWhole,datesTip,tier,setsSafety,lineFacts,validText,numbersText,appliesWord,unitText,hasRunOut,endsIn,type Entry,type Issue,type LinesView,type RuleLines} from './rule_catalogue.js';
 import {RULE_ENDING_DAYS} from './terms.js';
-import {wbIcon,type WbIcon} from './wb_icons.js';
+import {wbIcon,type WbIcon} from './icons.js';
 import {whenShort,placeKey,sayKey,only,placeIcon,placeName,isEnded,bigNumber,replacedBy,lockOf,whoPills,wherePills,reachMark,linkButton,cellOf,daysOf,wholeDay,lineState,ownClashes,numberShown,numberSaid,type RulesDesk} from './wb_rules_model.js';
 import {staffingTable,preferenceTable,orderCell,SHEET_FROM} from './wb_rules_sheet.js';
 import type {Condition,Conditions,RuleLine} from './generated.js';

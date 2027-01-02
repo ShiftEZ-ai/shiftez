@@ -135,7 +135,7 @@ def test_settle_times_out_when_animation_frames_stop(chromium, monkeypatch):
 
 class Guard:
     def __init__(self, page, role):
-        self.page, self.role, self.found, self._fonts_checked = page, role, {}, False
+        self.page, self.role, self.found, self._fonts_checked, self.measured = page, role, {}, False, 0
 
     def check(self, state):
         """Every width, light and dark, of what is on screen now."""
@@ -154,6 +154,7 @@ class Guard:
             for scheme in ('dark', 'light'):
                 page.emulate_media(color_scheme=scheme)
                 focus = scheme == 'light'  # ring geometry does not change with the theme
+                self.measured += 1
                 for f in page.evaluate(GUARD_SETTLED, {'allow': list(ALLOW), 'focus': focus}):
                     self.found.setdefault((state, f['kind'], f['where'], f['detail']), []).append(f'{width}{scheme[0]}')
                 if os.getenv('OVERFLOW_SHOTS') and scheme == 'light':
@@ -234,6 +235,27 @@ def test_open_first_row_skips_group_headings_and_noninteractive_rows(browser, mo
         context.close()
 
 
+def test_a_sweep_with_no_pages_or_nothing_measured_fails(browser, monkeypatch):
+    from . import test_browser_overflow as overflow
+    from .test_browser_sticky import Sticky
+    context = new_context(browser)
+    try:
+        page = context.new_page()
+        page.set_content('<nav class="sidebar"></nav><main id="main"></main>')
+        with pytest.raises(AssertionError, match='no pages to sweep'):
+            surfaces(page)
+        with pytest.raises(AssertionError, match='nothing was measured'):
+            Sticky(page, 'synthetic').done()
+        monkeypatch.setattr(overflow, 'sign_in', lambda *_: (context, page))
+        monkeypatch.setattr(overflow, 'surfaces', lambda _: [])
+        page.set_content('<button aria-label="Account menu, synthetic"></button>')
+        monkeypatch.setattr(Guard, 'check', lambda *_: None)
+        with pytest.raises(AssertionError, match='nothing was measured'):
+            sweep(browser, None, None, 'operator', prepared=({'id': 'synthetic'}, 'synthetic'))
+    finally:
+        context.close()
+
+
 @pytest.mark.parametrize('layout', ['table', 'cards'])
 def test_open_first_row_fails_when_an_interactive_record_does_not_open(browser, monkeypatch, layout):
     context = new_context(browser)
@@ -300,6 +322,7 @@ SCHEDULE = ('schedule/month', 'schedule/week', 'schedule/day', 'schedule/people'
 def surfaces(page):
     """The pages this role's sidebar offers, with the tabs of merged pages as their own addresses."""
     routes = page.locator('.sidebar [data-route]').evaluate_all('bs => bs.map(b => b.dataset.route)')
+    assert len(routes) > 1, f'the sidebar offers no pages to sweep: {routes}'
     out = []
     for r in routes:
         if r == 'schedule':
@@ -375,6 +398,7 @@ def sweep(browser, live_server, h, role, *, prepared=None):
         page.keyboard.press('Escape')
     finally:
         context.close()
+    assert guard.measured, 'nothing was measured'
     lines = guard.lines()
     if os.getenv('OVERFLOW_REPORT'):
         with open(os.environ['OVERFLOW_REPORT'], 'a', encoding='utf-8') as out:

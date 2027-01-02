@@ -17,6 +17,8 @@ export interface ChangedWhileEditingOptions {
   id?: string;
   /** Reloads fresh server state cleanly; returning false keeps the notice when a leave guard cancels. */
   reload: () => unknown;
+  /** What the form does with one's own entries on Reload, when it keeps them. */
+  keeps?: string;
   /** Optional async check confirming this form's specific server revision moved before showing the live notice. */
   check?: () => Promise<boolean>;
 }
@@ -71,7 +73,7 @@ export function watchChangedWhileEditing(opts: ChangedWhileEditingOptions): Chan
   const show = (refused = false) => {
     if (!refused && entry.shown !== 'none' && opts.slot.children.length > 0) return;
     const message = refused
-      ? `Someone else changed the ${opts.what}. Reload to see them; your changes here are not saved.`
+      ? `Someone else changed the ${opts.what}. ${opts.keeps || 'Reload to see them; your changes here are not saved.'}`
       : `Someone else changed the ${opts.what} while you were editing. Reload to see the latest.`;
     const box = note(message, 'warning');
     box.setAttribute('role', refused ? 'alert' : 'status');

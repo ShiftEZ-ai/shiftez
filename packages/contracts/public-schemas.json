@@ -41895,7 +41895,7 @@
           "physical",
           "virtual"
         ],
-        "title": "Mode",
+        "title": "Consultation mode",
         "type": "string"
       },
       "calendar_id": {

@@ -652,12 +652,16 @@ def sessions_past_midnight(db, actor, day, zone, *, publications=None, recurring
     series_iter = recurring_series if recurring_series is not None else db.scalars(select(m.RecurringSeries).where(
         m.RecurringSeries.department_id == actor.department_id, m.RecurringSeries.active.is_(True), m.RecurringSeries.starts_on <= day,
         or_(m.RecurringSeries.ends_on.is_(None), m.RecurringSeries.ends_on > day)))
+    calendar = None
     for series in series_iter:
         get = series.__getitem__ if isinstance(series, dict) else lambda k: getattr(series, k)
         definition = stored_series_definition(get('definition'))
+        if calendar is None and definition.excluded_date_set_ids:
+            from .date_sets import data as date_set_data
+            calendar = {'date_sets': date_set_data(db, [actor.department_id])}
         rows += [{'id': get('id'), '_quota_subject_context': True, 'assignment_type_id': get('assignment_type_id'),
                   'location_id': get('location_id'), 'service_ids': definition.service_ids, 'start': times['start'], 'end': times['end']}
-                 for times in expand_dated(definition, day, day + timedelta(days=1), [])]
+                 for times in expand_dated(definition, day, day + timedelta(days=1), [], data=calendar)]
     return [row for row in rows if a <= aware(row['start']) < b < aware(row['end'])]
 
 
@@ -673,7 +677,7 @@ def rules_for_person(db, actor, person_id, day, *, partial=False, loaded=None, w
     names the rules with such a line. A reader who does not know that field never takes a part for the whole. `scope`
     says whom and where the deciding line is for, as written.
     `loaded`: (people_data with all of this person, the day it ends before), read once for several days (week_for_person)."""
-    from packages.domain.conditions import ScopeContextLimit, active_rules, change_points
+    from packages.domain.conditions import EvaluationSnapshot, ScopeContextLimit, active_rules, change_points
     from packages.domain.person_day import holds_on_day, night_duties, night_duty
     from packages.domain.quotas import MAX_SUBJECT_CONTEXTS, counted_periods, period_bounds
     from packages.domain.rule_map import session_side
@@ -744,7 +748,11 @@ def rules_for_person(db, actor, person_id, day, *, partial=False, loaded=None, w
     data["policies"] = active_rules(policies, context=data)
     data['_person_rows'] = index_person_rows(data)
     data['_line_index_cache'], data['_person_dates_cache'] = {}, {}
+    data['_categories_cache'], data['_capabilities_cache'] = {}, {}
+    data['_scope_matches_cache'], data['_quota_witness_cache'] = {}, {}
+    data['_bucket_keys_cache'], data['_person_day_cache'] = {}, {}
     data['_quota_subject_context_budget'] = [MAX_SUBJECT_CONTEXTS]
+    data = EvaluationSnapshot(data)
     data['exceptions'] = ([e for e in shared_exceptions if e['status'] == 'approved']
                           if shared_exceptions is not None else rule_rows['exceptions'])
     plain = active_rules(policies, overrides=False, context=data)

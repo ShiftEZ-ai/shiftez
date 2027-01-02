@@ -760,7 +760,7 @@ def _first_meet(xs, ys):
     return None
 
 
-def _both_in_time(db, actor, row, today, near, *, same=None):
+def _both_in_time(db, actor, row, today, near, *, same=None, groups=None, winners_by_number=None):
     """[(k, n, people, first_day)]: equal-tier pairs that hold for the same person at the same moment.
 
     Evaluates each candidate pair over its overlapping dates (or from today across all planned changes when
@@ -774,7 +774,7 @@ def _both_in_time(db, actor, row, today, near, *, same=None):
     from packages.domain.time import local_midnight
     from packages.domain.validation import index_person_rows, named_people, person_active_end, person_rows
 
-    pairs = both_apply(row, same=same)
+    pairs = both_apply(row, same=same, by_number=groups, winners_by_number=winners_by_number)
     if not pairs:
         return []
     rule = row['definition']['rule']
@@ -3127,7 +3127,7 @@ def _check(db, actor, entry, body, people=None, reach_preview=False, *, reach_re
     from packages.domain.solver_rules import definition_issues
     from . import independence
     catalogue_id = entry["id"]
-    from packages.domain.rule_lines import default_line_strengths, line_relations, uncounted_elsewhere
+    from packages.domain.rule_lines import _by_number, default_line_strengths, line_relations, uncounted_elsewhere
     # A detail/check request may explicitly inspect a future catalogue day. Keep
     # the check's effective day aligned with the catalogue and reach projections,
     # instead of silently evaluating the line against the server's calendar day.
@@ -3282,8 +3282,9 @@ def _check(db, actor, entry, body, people=None, reach_preview=False, *, reach_re
         once = row if not copies else {**row, 'definition': {**row['definition'], 'rule': {**rule, 'lines': [tagged[n] for n in compared]}}}
         # That a line is there twice is said of both; not how each stands besides.
         twice = {lines[n]['id'] for pair in duplicate_pairs for n in pair}
-        by_number = outranking_by_number(once)
-        shadowed = shadowed_lines(once, would, today, by_number=by_number)
+        groups = None if relations_only else _by_number(once['definition']['rule'])
+        winners = outranking_by_number(once, by_number=groups)
+        shadowed = shadowed_lines(once, would, today, by_number=winners)
         line_holds_again = {lines[compared[at]]['id']: info['holds_again_from']
                             for at, info in shadowed.items() if not info['permanent']}
         relations = {line: {**said, 'line_no': compared[said['line_no'] - 1] + 1,
@@ -3315,17 +3316,18 @@ def _check(db, actor, entry, body, people=None, reach_preview=False, *, reach_re
                 held = {}
         # Read without the copies: one may be a must where its original is advice, and would lend that to a narrower line.
         near = {'data': people_inputs, 'first': first, 'a': a, 'b': b, 'would': would}
-        taken = winning_today(once, would, by_number)
+        taken = winning_today(once, would, winners)
         winning = _winning(once, would, today=taken)
-        both = _both_in_time(db, actor, once, today, near, same=[] if rule == definition['rule'] else None)
+        both = _both_in_time(db, actor, once, today, near, same=[] if rule == definition['rule'] else None,
+                             groups=groups, winners_by_number=winners)
         line_overlaps = _line_overlaps(once, would, outranked=winning, both=[(k, n, count) for k, n, count, _ in both], shadowed=shadowed)
         line_replaces = _line_replaces(once, would, today=taken)
         replaced = {}
-        for at, k in by_number:
+        for at, k in winners:
             replaced.setdefault(compared[at], set()).add(k)
         outranked = {compared[at]: {compared[w]: people for w, people in wins.items()} for at, wins in winning.items()}
         both = [(compared[k], compared[n], count, first_day) for k, n, count, first_day in both]
-        inherited_now = inherited(once, would)
+        inherited_now = inherited(once, would, by_number=groups)
         if copies:  # a copy takes from the lines that stay, as its original does
             stays = {lines[n]['id']: lines[compared_as(n)]['id'] for n in copies}
             for ident, took in inherited(row, would).items():
@@ -3346,7 +3348,7 @@ def _check(db, actor, entry, body, people=None, reach_preview=False, *, reach_re
                                  + (f"; holds again from {day_words(holds_again)}" if holds_again else "")})
         warnings = _collect_warnings(
             db, actor, entry, definition['rule'], row, once, data, near, would, a, b, today,
-            compared, copies, by_number, both, inherited_now,
+            compared, copies, winners, both, inherited_now,
             replaced=[current.id] if current else [], stored=stored,
             ends_on=policy_ends_on if stored else current.ends_on if current else None,
             previous_ids=previous_ids, strengths=strengths)

@@ -3,6 +3,8 @@ import random
 from collections import Counter
 from copy import deepcopy
 from datetime import date
+from types import SimpleNamespace
+from unittest.mock import patch
 
 import pytest
 from sqlalchemy import select
@@ -10,6 +12,7 @@ from sqlalchemy import select
 from apps.api import models as m
 from apps.api.db import transaction
 from apps.api.services import rule_catalogue
+from packages.contracts.rule_catalogue import catalogue_entry
 from packages.domain import rule_lines as R
 from packages.domain import rule_map
 from packages.domain.conditions import scope_applies, scope_matches_throughout
@@ -19,6 +22,68 @@ from packages.domain.validation import index_person_rows
 from . import once_a_minute
 from .test_rule_check_segmentation import U, catalogue, department, who, window
 from .test_rule_lines_scale import L, made, random_line
+
+
+def test_check_reuses_precedence_only_for_the_same_tagged_deduplicated_lines(monkeypatch):
+    from apps.api.services import people, policies
+
+    data, (a, b, c), ranks, *_ = department(people_n=3, zone='UTC')
+    data.update(programme_memberships=[], rotations=[], people={p: {'id': p, 'active': True} for p in (a, b, c)})
+    data['memberships'] = [{'id': U('membership'), 'person_id': b, 'department_id': 'dept',
+                            'category_id': ranks[1], 'starts_on': '2026-07-01'}]
+    tag = U('group')
+    pair = who('person_ids', a, b)
+    scopes = [pair, pair, who('person_ids', a), who('person_ids', b, c), who('person_ids', tag), who('category_ids', ranks[1])]
+    lines = [{'id': L(n), 'who': scope, 'numbers': {'max': {'value': 5, 'level': 'mandatory'}},
+              'starts_on': '2026-07-01', 'ends_on': '2026-07-08'} for n, scope in enumerate(scopes)]
+    lines[3]['starts_on'] = '2026-07-03'
+    original = deepcopy(lines)
+
+    def period(db, actor, first, last):
+        member = b if actor.organisation_id == 'one' else c
+        tags = {tag: {'name': 'group', 'members': {'people': [member]}}}
+        return {**data, 'tags': tags}, local_midnight(first, 'UTC'), local_midnight(last, 'UTC')
+
+    monkeypatch.setattr(rule_catalogue, 'catalogue_version', lambda *args: None)
+    monkeypatch.setattr(policies, 'people_period', period)
+    monkeypatch.setattr(people, 'period_records', lambda *args: {'memberships': data['memberships']})
+    both_apply = R.both_apply
+    checked = []
+
+    def compare(row, **kwargs):
+        with (patch.object(R, '_by_number', wraps=R._by_number) as groups,
+              patch.object(R, 'outranking_by_number', wraps=R.outranking_by_number) as precedence):
+            pairs = both_apply(row, **kwargs)
+            assert groups.call_count == precedence.call_count == 0
+        assert pairs == both_apply(row)
+        checked.append(pairs)
+        return pairs
+
+    monkeypatch.setattr(R, 'both_apply', compare)
+    for organisation, expected in [('one', [(0, 3, '2026-07-03'), (4, 5, None)]), ('two', [(0, 3, '2026-07-03')])]:
+        actor = SimpleNamespace(department_id='dept', organisation_id=organisation)
+        result = rule_catalogue._check(None, actor, catalogue_entry('duties_per_week', 1), {'lines': lines},
+                                       check_day=date(2026, 7, 1))
+        assert result['issues'] == []
+        assert [d['lines'] for d in result['duplicates']] == [[0, 1]]
+        assert [(o['line'], o['winners']) for o in result['overlaps']] == [(0, [2]), (4, [0, 2, 3]), (5, [0, 2, 3])]
+        assert [(w['other'], w['line'], w.get('from')) for w in result['warnings'] if w['kind'] == 'both'] == expected
+        assert lines == original
+    assert checked == [[(0, 2), (3, 4)]] * 2
+
+
+def test_only_quota_maxima_need_precedence_to_check_for_uncounted_work():
+    limit = {'id': L(0), 'numbers': {'max': {'value': 5}}}
+    own = {'id': L(1), 'who': who('person_ids', U('one')), 'numbers': {'max': {'value': 7}}}
+    policy = made('duties_per_week', [limit, own], {'max_duties': {}, 'block_quota': {'window_alignment': 'calendar_week'}})
+    with patch.object(R, 'outranking_by_number', wraps=R.outranking_by_number) as precedence:
+        assert R.uncounted_elsewhere(policy) == []
+        precedence.assert_not_called()
+    # The minimum makes the maximum a quota, even without explicit line settings.
+    own['numbers']['min'] = {'value': 1}
+    assert R.uncounted_elsewhere(policy) == [(1, 0)]
+    own['numbers']['max']['value'] = 4
+    assert R.uncounted_elsewhere(policy) == []
 
 
 # One reader's people side ---------------------------------------------------------------------------------------------

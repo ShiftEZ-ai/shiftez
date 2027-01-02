@@ -6,9 +6,10 @@ from ortools.sat.python import cp_model
 import pytest
 
 from packages.contracts.schemas import GenerationOptions
-from packages.domain import cp_sat, score, solver_resume
+from packages.domain import cp_sat, cp_sat_score, fairness, score, solver_resume
 from packages.domain.cp_sat_score import begin_score_program, finish_score_program, stability_component
 from packages.domain.solver_control import SolverControl
+from tests.test_preparation_commitments import snapshot as department_snapshot
 from tests.test_schedule_score import data, shift, coverage
 
 
@@ -84,17 +85,18 @@ def test_real_preparation_and_serialized_recording_preserve_publication_parity(h
     elif footer == 'context':
         snapshot['score_context'] = {'fairness_history': {'synthetic-unrelated-history': {}}}
     options = GenerationOptions.model_validate(snapshot['generation_options'])
-    clones = []
-    clone = cp_model.CpModel.clone
-    def record_clone(model):
-        result = clone(model)
-        clones.append((model, str(model.proto)))
-        return result
-    monkeypatch.setattr(cp_model.CpModel, 'clone', record_clone)
+    searches = []
+    make_footer = cp_sat._footer_score_model
+
+    def record_search(model):
+        searches.append((model, str(model.proto)))
+        return make_footer(model)
+
+    monkeypatch.setattr(cp_sat, '_footer_score_model', record_search)
     prepared = cp_sat._prepare(snapshot, 2, 1, SolverControl(), options, False, False)
     assert 'model' in prepared, prepared
-    assert bool(clones) == (footer != 'same')
-    assert all(str(model.proto) == original for model, original in clones)
+    assert len(searches) == int(footer != 'same')
+    assert all(str(model.proto) == original for model, original in searches)
     key = solver_resume.resume_key(snapshot, options, False, False)
     envelope = solver_resume.compress_state(solver_resume.prepared_state(key, prepared))
     restored = solver_resume.restore(solver_resume.decompress_state(json.loads(json.dumps(envelope))), key)
@@ -108,6 +110,72 @@ def test_real_preparation_and_serialized_recording_preserve_publication_parity(h
     expected = score.progress_score(restored['before_score'])
     actual = score.compiled_progress_score(restored['score_program'], solution, restored['scoring'])
     assert actual == expected
+
+
+def test_footer_owns_all_variable_domains_and_reuses_constants():
+    search = cp_model.CpModel()
+    choice = search.new_bool_var('choice')
+    fixed = search.new_constant(7)
+    search.new_int_var_from_domain(cp_model.Domain.from_values([-3, 2, 8]), 'auxiliary')
+    search.add(choice == 1)
+    footer = cp_sat._footer_score_model(search)
+    assert [str(v) for v in footer.proto.variables] == [str(v) for v in search.proto.variables]
+    assert footer.new_constant(7).index == fixed.index
+    footer.proto.variables[choice.index].domain[0] = 1
+    assert list(choice.proto.domain) == [0, 1]
+
+
+@pytest.mark.parametrize('footer', ['settings', 'history', 'rounding_boundary'])
+def test_footer_skips_search_constraints_and_matches_full_clone(monkeypatch, footer):
+    snapshot = department_snapshot(sessions=3, people=6)
+    for key in ('memberships', 'eligibilities'):
+        snapshot[key] = [row for row in snapshot[key] if row['person_id'] in snapshot['people']]
+    snapshot['policies'] = [p for p in snapshot['policies'] if p['kind'] == 'balance_goal']
+    locked, *editable = snapshot['shifts']
+    locked['locked'] = True
+    for seat in locked['participants']:
+        seat['overtime'] = False
+    for session in editable:
+        session['participants'] = []
+    if footer == 'history':
+        goal = fairness.goal_identity(snapshot['policies'][0])
+        pid = locked['participants'][0]['person_id']
+        snapshot['score_context'] = {'fairness_history': {goal: {'people': {pid: {'value': 4, 'available': 7}}}}}
+    else:
+        weight = 80 if footer == 'rounding_boundary' else 30
+        snapshot['generation_defaults'] = {'scoring': {'weights': {'coverage': weight, 'fairness': 10}}}
+
+    def prepare():
+        return cp_sat._prepare(deepcopy(snapshot), 2, 1, SolverControl(), GenerationOptions(), False, False)
+
+    recordings = []
+
+    def record(model, prefix):
+        recordings.append((model, len(model.proto.constraints)))
+        return begin_score_program(model, prefix)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(cp_sat_score, 'begin_score_program', record)
+        patch.setattr(cp_model.CpModel, 'clone', lambda model: pytest.fail('Copied the search model'))
+        actual = prepare()
+    (search, _), (scratch, copied) = recordings
+    assert search is actual['model'] and scratch is not search
+    assert len(search.proto.constraints) > 0 and copied == 0
+    assert scratch._check_budget == search._check_budget
+    assert not scratch.validate() and not search.validate()
+    monkeypatch.setattr(cp_sat, '_footer_score_model', cp_model.CpModel.clone)
+    reference = prepare()
+    assert actual['score_program']['ops']
+    assert actual['score_program'] == reference['score_program']
+    assert solver_resume.compress_state(solver_resume.prepared_state('test', actual)) == (
+        solver_resume.compress_state(solver_resume.prepared_state('test', reference)))
+    solution = [variable.domain[0] for variable in search.proto.variables]
+    live = score.compiled_progress_score(actual['score_program'], solution, actual['scoring'])
+    assert live == score.compiled_progress_score(reference['score_program'], solution, reference['scoring'])
+    if footer == 'rounding_boundary':
+        assert live is None
+    else:
+        assert live == score.progress_score(reference['before_score'])
 
 
 def test_locked_only_score_program_keeps_coverage_component(h):

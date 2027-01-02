@@ -1,6 +1,6 @@
 import './signin_cover.js';  // first: every part of the app uses this file, so its listeners are heard before any other
 import {TERMS,UNLINKED_STAFF} from './terms.js';
-import {adoptPicker,closeOrphanPicker,enhanceSelects,openPicker,LONG_LIST} from './picker.js';
+import {adoptPicker,closeOrphanPicker,enhanceSelects,openPicker,selectKeywords,LONG_LIST} from './picker.js';
 import {sameControl,type ControlKey} from './focus_key.js';
 import type {NotPerson,Catalogues} from './types.js';
 import type {TableViewDefaults} from './generated.js';
@@ -230,32 +230,39 @@ function codeWords(displayName: string): {given: string[]; last: string; fam: st
   const last = w.pop()||'';
   return {given: w, last, fam: codeRules.ignoreAl ? familyStem(last) : last};
 }
+// Letters of any script (an Arabic-only name gets Arabic initials); a saved code is still A–Z and 0–9.
+const codeCharacters = (word: string) => word.toUpperCase().replace(/[^\p{L}\p{N}]/gu,'');
+function codeFromWords({given,last,fam}: ReturnType<typeof codeWords>): string {
+  if (!fam) return '';
+  return codeCharacters(given.length>=2 ? given[0][0]+given[1][0]+fam[0] : (given[0]||last)[0]+(fam[0]||'')+(fam[1]||''));
+}
 /** Automatic 3-letter person code: first + middle + family initial, or first + two family letters; no title or particle. */
 export function autoCode(displayName: string): string {
-  const {given,last,fam} = codeWords(displayName);
-  if (!fam) return '';
-  // Letters of any script (an Arabic-only name gets Arabic initials); a saved code is still A–Z and 0–9.
-  return (given.length>=2 ? given[0][0]+given[1][0]+fam[0] : (given[0]||last)[0]+(fam[0]||'')+(fam[1]||'')).toUpperCase().replace(/[^\p{L}\p{N}]/gu,'');
+  return codeFromWords(codeWords(displayName));
 }
-/** The saved-code contract's length, so an automatic code is one a person could also save. */
 /** Clash candidates in order: the base, a later family letter, a digit, then the first letter and a number as long as
  *  the contract allows (about 100,000 per initial). Lazy: a crowd of look-alike names costs only what it uses. */
-function* codeCandidates(base: string, fam: string) {
+function* codeCandidates(base: string, fam: string, nextSuffix: Map<string,number>) {
+  yield base;
   const two = base.slice(0,2);
-  yield base; for (const c of fam.slice(2)) yield two+c; for (const d of '23456789') yield two+d;
-  for (let n = 10; 1+String(n).length <= PERSON_CODE_MAX; n++) yield base[0]+n;
+  for (const c of codeCharacters(fam).slice(2)) yield two+c;
+  for (const d of '23456789') yield two+d;
+  // Each number tried is already taken or assigned now, and codes stay taken for this list.
+  const initial = base[0];
+  for (let n = nextSuffix.get(initial) ?? 10; 1+String(n).length <= PERSON_CODE_MAX; n++) {
+    nextSuffix.set(initial, n+1);
+    yield initial+n;
+  }
 }
 /** Codes for a whole department: saved codes win, then automatic codes, with clashes resolved by using a later
  * family letter (Pavel Cooper RAL, Clara Lewis RAS) and, failing that, a number. */
 export function uniqueCodes(people: {id: string; display_name?: string; short_code?: string}[]): Map<string,string> {
-  const out = new Map<string,string>(), taken = new Set<string>();
+  const out = new Map<string,string>(), taken = new Set<string>(), nextSuffix = new Map<string,number>();
   for (const p of people) if (p.short_code) { out.set(p.id, p.short_code); taken.add(p.short_code); }
   for (const p of [...people].filter(p=>!p.short_code).sort((a,b)=>String(a.display_name).localeCompare(String(b.display_name)))) {
-    const base = autoCode(p.display_name||''); if (!base) continue;
-    // The same family word autoCode used, so a clash tries every later letter of it.
-    const fam = codeWords(p.display_name||'').fam.toUpperCase().replace(/[^\p{L}\p{N}]/gu,'');
+    const words = codeWords(p.display_name||''), base = codeFromWords(words); if (!base) continue;
     let code = base;
-    if (codeRules.unique) for (const c of codeCandidates(base, fam)) if (!taken.has(c)) { code = c; break; }
+    if (codeRules.unique) for (const c of codeCandidates(base, words.fam, nextSuffix)) if (!taken.has(c)) { code = c; break; }
     out.set(p.id, code); taken.add(code);
   }
   return out;
@@ -3116,14 +3123,14 @@ if (typeof window !== 'undefined') window.addEventListener('undo-unclaimed', e =
 const liveRegions = new Map<string, HTMLElement>();
 const topModal = (): HTMLElement => { const modals = [...document.querySelectorAll<HTMLElement>('dialog:modal')].filter(d => !d.classList?.contains('login-resume')); return modals[modals.length - 1] || document.body; };
 /** Say something to screen readers only; `polite` waits for what is being said (a form's problem after its focus move). */
-export function announce(message: string, polite = false) {
+export function announce(message: string, polite = false, current?: () => boolean) {
   const id = polite ? 'sr-live-polite' : 'sr-live';
   // An open modal dialog makes the rest of the page inert, so each region lives in the top one, as toasts do (trayHost),
   // and goes back as it closes (releaseToasts). One node per region: one a removal took is put back, never a second.
   const live = liveRegions.get(id) || document.getElementById(id) || el('div',{id,class:'sr-only','aria-live':polite?'polite':'assertive'});
   liveRegions.set(id, live);
   const into = topModal(); if (live.parentElement !== into) into.append(live);
-  live.textContent = ''; window.setTimeout(() => { live.textContent = message; }, 30);
+  live.textContent = ''; window.setTimeout(() => { if (!current || current()) live.textContent = message; }, 30);
   // SW3-D-10: cleared once said ("Press again to confirm: Discard" no longer lingers after the page moved on).
   window.setTimeout(() => { if (live.textContent === message) live.textContent = ''; }, LIVE_CLEAR_MS);
 }
@@ -3342,7 +3349,9 @@ function watchErrors() {
     e.preventDefault(); showProblem(c); problems++;
     // Every problem of this turn (a whole form, or several checks in a row) is shown; the first on the page gets focus.
     if (!firstProblem) { firstProblem = c; setTimeout(() => { const f = firstProblem, n = problems; firstProblem = null; problems = 0;
-      if (f?.isConnected) { focusProblem(f); announce(n > 1 ? `${n} fields to fix. ${problemSaid(f)}` : problemSaid(f), true); } }); }
+      // A correction can already have cleared the error. Don't take focus back or announce a stale problem.
+      if (!f?.isConnected || f.getAttribute('aria-invalid') !== 'true') return;
+      focusProblem(f); announce(n > 1 ? `${n} fields to fix. ${problemSaid(f)}` : problemSaid(f), true); }); }
     else if (firstProblem.compareDocumentPosition(c) & Node.DOCUMENT_POSITION_PRECEDING) firstProblem = c;
   }, true);
   const recheck = (e: Event) => {
@@ -3574,15 +3583,18 @@ export function select(label: string, choices: Choice[], value = '', required = 
   if(required&&!value&&autoSelectSingle&&open.length===1)value=open[0].value;
   if(required&&!value&&!choices.some(c=>c.value===''))input.append(el('option',{value:'',disabled:true,hidden:true,selected:true},'Choose…'));
   const groups=new Map<string,HTMLElement>();
+  let keywords:WeakMap<HTMLOptionElement,string>|undefined;
   for(const c of choices){
     // A group with a configured place (a person's rank) is carried on the option, never a section: one flat list.
     const placed=c.group&&c.groupOrder!==undefined;
     const option=el('option',{value:c.value,selected:c.value===value,disabled:!!c.disabled,...(c.hint?{'data-hint':c.hint}:{}),...(c.divider?{'data-divider':''}:{}),
       ...(placed?{'data-group':c.group!,'data-group-order':String(c.groupOrder)}:{})},c.label);
+    if(c.keywords)(keywords??=new WeakMap()).set(option,c.keywords);
     if(!c.group||placed){input.append(option);continue;}
     if(!groups.has(c.group)){const g=el('optgroup',{label:c.group});groups.set(c.group,g);input.append(g);}
     groups.get(c.group)!.append(option);
   }
+  if(keywords)selectKeywords(input,option=>keywords.get(option));
   if(value)input.value=value;
   return {wrap:el('div',{class:'field'},el('label',{for:id},label),input),input};
 }

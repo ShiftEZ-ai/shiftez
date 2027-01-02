@@ -12,7 +12,7 @@ from apps.api.errors import require
 from apps.api.snapshots import holds_escaped_nul
 from packages.contracts import schemas as s
 from packages.domain import conditions
-from packages.domain.recurrence import expand, stored_series_definition, MAX_PREVIEW_DAYS
+from packages.domain.recurrence import expand_dated, stored_series_definition, MAX_PREVIEW_DAYS
 from packages.domain.time import aware, local_midnight, now
 from packages.domain.whereabouts import DAY, project, short_label
 from . import schedule
@@ -146,15 +146,21 @@ def usual(db, actor, ids, start, end, zone, blocked, members, work, roster):
     today = now().astimezone(ZoneInfo(zone)).date()
     rows = db.scalars(select(m.RecurringSeries).where(m.RecurringSeries.department_id == actor.department_id,
         m.RecurringSeries.starts_on < end, or_(m.RecurringSeries.ends_on.is_(None), m.RecurringSeries.ends_on > start)))
+    calendar = None
     for series in rows:
         definition = stored_series_definition(series.definition)
+        if calendar is None and (definition.excluded_date_set_ids or definition.suspend_default_date_set_ids):
+            from .date_sets import data
+            calendar = {'date_sets': data(db, [actor.department_id])}
         people = set(definition.default_person_ids) & ids
         if not people:
             continue
         first, last = max(start, series.starts_on), min(end, series.ends_on or end)
         while first < last:
             stop = min(last, first + timedelta(days=MAX_PREVIEW_DAYS))
-            for occurrence in expand(definition, first, stop):
+            for occurrence in expand_dated(definition, first, stop, data=calendar):
+                if occurrence.get('defaults_suspended'):
+                    continue
                 day = aware(occurrence['start']).astimezone(ZoneInfo(zone)).date()
                 if (day.year, day.month) <= (today.year, today.month) or (day.year, day.month) in blocked:
                     continue

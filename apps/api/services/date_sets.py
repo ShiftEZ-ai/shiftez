@@ -129,12 +129,17 @@ def check_write(db, actor, value, row):
         m.OperatingCalendar.department_id == actor.department_id, m.OperatingCalendar.active.is_(True)))
         if any(broken([rule['date_set_id']], rule.get('entry_names') or [])
                for rule in calendar.definition.get('date_set_rules', []))]
+    from packages.domain.recurrence import series_date_sets
+    series = [item.name for item in db.scalars(select(m.RecurringSeries).where(
+        m.RecurringSeries.department_id == actor.department_id, m.RecurringSeries.active.is_(True)))
+        if row.id in series_date_sets(item.definition)] if stopping else []
     duties = ()
     if stopping or not value.entries:
         duties = db.scalars(select(m.AssignmentType.name).where(
             m.AssignmentType.department_id == actor.department_id, m.AssignmentType.active.is_(True),
             m.AssignmentType.definition['mandatory_compensation']['date_set_id'].as_string() == row.id))
     used = [*(f'Duty type: {name}' for name in sorted(duties)),
+            *(f'Recurring session: {name}' for name in sorted(series)),
             *(f'Rule: {name}' for name in sorted(rules)), *(f'Fact: {name}' for name in sorted(facts)),
             *(f'Calendar: {name}' for name in sorted(calendars))]
     require(not used, 'DATE_SET_IN_USE', 'Update these references before removing the date set or entry names: '

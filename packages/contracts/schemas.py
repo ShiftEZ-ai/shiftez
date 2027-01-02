@@ -5010,11 +5010,13 @@ class CatalogueRule(Schema):
                 raise ValueError(f"Line {n}: {entry['name']} has no settings for {', '.join(sorted(set(line.settings) - kinds))}")
             if STAFFING_COMBINATION_KIND in line.settings and 'apply' not in line.numbers:
                 raise ValueError(f'Line {n}: turn on staffing combinations to set their groups and counts')
+            # Choosing a slot can depend on every other number on the line.
+            for key in line.numbers:
+                if key not in entry['numbers']:
+                    raise ValueError(f"Line {n}: {entry['name']} has no {key.replace('_', ' ')} number")
             measured_slots = []
             for key, number in line.numbers.items():
-                slots = entry['numbers'].get(key)
-                if slots is None:
-                    raise ValueError(f"Line {n}: {entry['name']} has no {key.replace('_', ' ')} number")
+                slots = entry['numbers'][key]
                 if key == 'apply' and number.value is not None:
                     raise ValueError(f'Line {n}: this rule has no number')
                 chosen = slot_for_number(entry, key, {'settings': self.settings},
@@ -6264,6 +6266,47 @@ class AvailabilityInput(InstantInterval):
     effective_from: datetime | None = None
     effective_until: datetime | None = None
     unresolved: bool = False
+
+
+class LeaveSimulationInput(InstantInterval):
+    person_ids: list[ID] = Field(min_length=1, max_length=500)
+    kind: Literal['recorded_leave', 'actual_absence']
+    leave_type_id: ID
+
+
+class LeaveImpactFinding(Schema):
+    area: Literal['cover', 'supervision', 'unavailable']
+    code: str
+    severity: Literal['error', 'warning']
+    start: datetime | None
+    end: datetime | None
+    required: int | None
+    available: int | None
+
+
+class LeaveQuotaValue(Schema):
+    actual: float
+    amount: float
+    status: str
+
+
+class LeaveQuotaChange(Schema):
+    person_id: ID
+    starts_on: date
+    ends_on: date
+    metric: QuotaMetric
+    comparison: Literal['minimum', 'maximum', 'target']
+    before: LeaveQuotaValue | None
+    after: LeaveQuotaValue | None
+
+
+class LeaveSimulation(Schema):
+    counts_as_unavailable: bool
+    rules_note: str | None = Field(default=None, max_length=200, exclude_if=lambda value: value is None)
+    before: list[LeaveImpactFinding]
+    after: list[LeaveImpactFinding]
+    quotas_complete: bool
+    quota_changes: list[LeaveQuotaChange]
 
 
 class LeaveImportLine(InstantInterval):
@@ -9476,6 +9519,16 @@ class SeriesTimeOverride(Schema):
 
 
 class DutySeriesDefinition(SeriesDefinition):
+    excluded_date_set_ids: list[ID] = Field(default_factory=list, max_length=100, exclude_if=lambda value: not value)
+    suspend_default_date_set_ids: list[ID] = Field(default_factory=list, max_length=100, exclude_if=lambda value: not value)
+
+    @field_validator('excluded_date_set_ids', 'suspend_default_date_set_ids')
+    @classmethod
+    def distinct_sets(cls, value):
+        if len(value) != len(set(value)):
+            raise ValueError('Choose each date set only once per effect')
+        return value
+
     time_overrides: dict[Annotated[str, StringConstraints(pattern=r'^[0-9]{4}-[0-9]{2}-[0-9]{2}$')],
                          SeriesTimeOverride] = Field(default_factory=dict, max_length=366, exclude_if=lambda value: not value)
 
@@ -9707,6 +9760,7 @@ class SeriesTimeIssue(Schema):
 
 class SeriesPreviewOccurrence(InstantInterval):
     occurrence_on: date
+    defaults_suspended: bool = Field(default=False, exclude_if=lambda value: not value)
 
 
 class SeriesOverlapPreview(Schema):
@@ -10139,16 +10193,32 @@ class PlatformFirstAdmin(Schema):
     email: Email
 
 
+OrganisationTimezone = Annotated[str, StringConstraints(min_length=1, max_length=80), AfterValidator(valid_timezone)]
+
+
+class NewOrganisationTimezone(Schema):
+    value: OrganisationTimezone
+    locked: bool
+
+
 class PlatformOrganisationCreate(Schema):
     """A new organisation with its first department and administrator. The caller chooses the id, so a repeated
     request finds the organisation it already made."""
     id: ID
     name: Annotated[Name, StringConstraints(strip_whitespace=True)]
-    timezone: Annotated[str, StringConstraints(min_length=1, max_length=80), AfterValidator(valid_timezone)]
+    timezone: OrganisationTimezone | None = Field(default_factory=lambda: None, exclude_if=lambda value: value is None)
     week_start: int = Field(ge=0, le=6, strict=True)
     department_name: Annotated[Name, StringConstraints(strip_whitespace=True)]
     first_admin: PlatformFirstAdmin
     reason: Reason
+
+    @field_validator("timezone", mode="before", json_schema_input_type=OrganisationTimezone)
+    @classmethod
+    def supplied_timezone(cls, value):
+        # Only an omitted field inherits. Legacy clients must still send an IANA name when supplying it.
+        if value is None:
+            raise ValueError("Omit the time zone to use the installation default")
+        return value
 
 
 class PlatformOrganisationAdmin(Schema):
@@ -10176,6 +10246,7 @@ class PlatformOrganisation(Schema):
 
 class PlatformOrganisationList(Schema):
     organisations: list[PlatformOrganisation]
+    creation_timezone: NewOrganisationTimezone
     total: int
     next_cursor: str | None = None
 
@@ -10205,6 +10276,45 @@ class PlatformOrganisationDetail(Schema):
     events: list[PlatformOrganisationEvent]
     # Who may be the first administrator of a department added here (department.create). None: none can be added here.
     department_admins: list[PlatformDepartmentAdmin] | None
+
+
+class PlatformSubscription(Schema):
+    """The saved agreement, independent of subsequent catalogue edits."""
+    id: ID
+    revision: int = Field(strict=True, ge=1)
+    plan_id: ID
+    interval: PlanInterval
+    started_on: date
+    trial_ends_on: date | None
+    activated_on: date | None
+    ends_on: date | None
+
+
+class PlatformQuota(Schema):
+    """Remaining quota excludes pause and other access restrictions. Null means unbounded."""
+    used: int = Field(strict=True, ge=0)
+    limit: PlanCount | None
+    remaining: int | None = Field(strict=True, ge=0)
+
+
+class PlatformQuotaUsage(Schema):
+    people: PlatformQuota
+    departments: PlatformQuota
+    solver_jobs: PlatformQuota
+    ai_jobs: PlatformQuota
+    api_jobs: PlatformQuota
+
+
+class PlatformEntitlements(Schema):
+    """People and departments count today. Job periods use local dates with an exclusive end."""
+    organisation_id: ID
+    paused: bool
+    today: date
+    status: SubscriptionStatus
+    subscription: PlatformSubscription | None
+    job_period_starts_on: date
+    job_period_ends_on: date
+    usage: PlatformQuotaUsage
 
 
 class PlatformOrganisationChanged(Schema):

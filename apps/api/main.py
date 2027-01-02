@@ -50,7 +50,7 @@ from .data_crypto import decrypt_secret, encrypt_secret
 from .auth import (authenticate, password_login, password_login_enabled, login_event, login_digest, purpose_key, digest, require_permission, require_role, current_roles, effective_roles, revoke_session, revoke_session_installations, require_catalogue_read,
                    session_event, session_cookie_max_age, identifier_method, rotate_session, department_person, ended_session,
                    session_actor, refuse_support_change)
-from .commands import execute, authorize_receipt, logged_command_kind, command_roles, receipt_result
+from .commands import execute, authorize_receipt, logged_command_kind, command_roles, receipt_result, command_deadline
 from .db import (DatabaseReadTimeout, DatabaseWriteTimeout, DatabaseWriterBusy, RequestDatabase, allow_long_idle,
                  liveness_write, make_engine, operational_faults, request_database, retry_write, transaction)
 from .version import __version__, build
@@ -1739,8 +1739,11 @@ def create_app(settings: Settings | None = None, engine=None):
         enforce(engine, "commands", [session_identity(engine, request.cookies.get(cookie_name))],
                 settings.rate_commands_per_minute, 60, "Too many changes in a short time; wait a minute and try again")
         command = s.Command(kind="feedback.create", payload=value.model_dump(mode="json"))
+        # A page whose session ended (support access left in another tab) must not save its report, which can show that
+        # page, in the organisation of the session that replaced it.
         result = execute(engine, settings, request.cookies.get(cookie_name), request.headers.get("x-csrf-token"),
-                       request.headers.get("idempotency-key"), command, request.state.correlation_id)
+                       request.headers.get("idempotency-key"), command, request.state.correlation_id,
+                       expected_session_id=request.headers.get(session_header))
         request.state.session_authenticated = True
         return {"id": result["id"], "matched_report_id": result["matched_report_id"]}
 
@@ -3115,6 +3118,13 @@ def create_app(settings: Settings | None = None, engine=None):
                 return response_model_value(s.RotaCauseSummary, {key: result[key] for key in s.RotaCauseSummary.model_fields})
             return response_model_value(s.RotaSummary, result)
 
+    @app.post('/api/workspaces/{workspace_id}/leave-preview', response_model=s.LeaveSimulation)
+    def preview_leave(workspace_id: s.ID, value: s.LeaveSimulationInput, request: Request):
+        from .services.leave_preview import prepare, compare
+        with transaction(engine) as db:
+            inputs = prepare(db, actor_for(request, db), workspace_id, value)
+        return compare(*inputs)
+
     @app.post('/api/workspaces/{workspace_id}/readiness', response_model=s.PeriodReadiness)
     def workspace_readiness(workspace_id: s.ID, value: s.PlanningContextInput, request: Request):
         from .services.planning_context import readiness
@@ -3305,18 +3315,28 @@ def create_app(settings: Settings | None = None, engine=None):
             start, end = local_midnight(starts_on, zone), local_midnight(ends_on, zone)
             # The last duty can finish after the period's local start-day cutoff.
             shift = m.Shift
-            finish = db.scalar(select(func.max(shift.end)).where(shift.workspace_id == workspace.id,
-                shift.start >= start, shift.start < end, shift.series_id.is_not(None),
-                shift.cancelled.is_(False), shift.locked.is_(False)))
+            finish, automatic = db.execute(select(
+                func.max(case((and_(shift.series_id.is_not(None), shift.cancelled.is_(False),
+                                    shift.locked.is_(False)), shift.end))),
+                func.max(case((and_(shift.cancelled.is_(True), shift.auto_closed.is_(True)), 1), else_=0)),
+            ).where(shift.workspace_id == workspace.id, shift.start >= start, shift.start < end)).one()
             sessions = []
-            if finish is not None:
+            reopen, review = {}, []
+            if automatic:
+                from .services.planning import automatic_closure_snapshot
+                from .snapshots import workspace_shifts
+                data, reopen, review = automatic_closure_snapshot(
+                    db, workspace, workspace_shifts(db, workspace.id), start, end)
+            elif finish is not None:
                 # Automatic decisions need the same duty history as reconciliation
                 # (rest and workload limits can reach outside the displayed window).
                 window = None if _department_has_absence_closure_policy(db, workspace.department_id) else (start, aware(finish))
                 data = domain_snapshot(db, workspace, coverage_window=window,
                                        include_objectives=False, include_fairness=False, include_manifest=False)
+            if finish is not None:
                 sessions = recurrence.closure_proposal(data, start, end)
             return disclose_leave(db, actor, {"workspace_id": workspace.id, "starts_on": starts_on.isoformat(),
+                                              "reopen_shift_ids": list(reopen), "closure_review_shift_ids": review,
                                               "ends_on": ends_on.isoformat(), "sessions": sessions}, category_only=True)
 
     @app.post("/api/workspaces/{workspace_id}/reconcile-closures")
@@ -5055,7 +5075,10 @@ def create_app(settings: Settings | None = None, engine=None):
                     db, actor, job_status, workspace_id=workspace_id, status=status, offset=offset, limit=limit)
                 return {"jobs": jobs, "limit": limit, "offset": offset, "has_more": has_more,
                         "generation_capability": generation_manifest() if settings.generation_engine == "cp_sat" else MANIFEST}
-            found = db.execute(select(m.Job, superseded_flag(db, m.Job), expired_validation(db, now),
+            # Only succeeded generations need the correlated searches for newer runs.
+            succeeded_run = and_(m.Job.kind == 'generation', m.Job.status == 'succeeded')
+            is_superseded = case((succeeded_run, superseded_flag(db, m.Job)), else_=False)
+            found = db.execute(select(m.Job, is_superseded, expired_validation(db, now),
                                       result_state_column(db), reconciliation_column(), *([] if conditional else history_versions(db)))
                 .options(load_only(*history_fields)).where(*history_filters)
                 .order_by(m.Job.created_at.desc(), m.Job.seq.desc()).offset(offset).limit(limit + 1)).all()
@@ -5069,8 +5092,7 @@ def create_app(settings: Settings | None = None, engine=None):
             rows = [item[0] for item in found]
             expired = {row.id for row, _, timed_out, *_ in found if timed_out}
             projections = projected_job_metadata(db, [(row, state, receipt) for row, _, _, state, receipt, *_ in found[:limit]])
-            superseded = {row.id for row, flag, *_ in found
-                          if flag and row.kind == 'generation' and row.status == 'succeeded'}
+            superseded = {row.id for row, flag, *_ in found if flag}
             deferred = {row.id: True if row.read_metadata is None and row.status in {'queued', 'running'} else None
                         for row in rows}
             workspaces = {w.id: w for w in db.scalars(select(m.Workspace).where(
@@ -5957,9 +5979,12 @@ def create_app(settings: Settings | None = None, engine=None):
     def platform_organisation_list(request: Request, search: str | None = Query(None, max_length=s.PLATFORM_ORGANISATION_LIMITS['max_search']),
                                    cursor: str | None = Query(None, max_length=1000),
                                    limit: int = Query(s.PLATFORM_ORGANISATION_LIMITS['page'], ge=1, le=s.PLATFORM_ORGANISATION_LIMITS['page'])):
-        from .services import platform_organisations
+        from .services import hierarchical_settings, platform_organisations
         with transaction(engine) as db:
-            return platform_organisations.listing(db, actor_for(request, db), settings, search=search, cursor=cursor, limit=limit)
+            page = platform_organisations.listing(db, actor_for(request, db), settings, search=search, cursor=cursor, limit=limit)
+        # The permission check and listing use the operator's tenant. Creation defaults never do.
+        with transaction(engine) as db:
+            return {**page, "creation_timezone": hierarchical_settings.new_organisation_timezone(db)}
 
     @app.get("/api/platform/organisations/{organisation_id}", response_model=s.PlatformOrganisationDetail)
     def platform_organisation(organisation_id: s.ID, request: Request):
@@ -5994,6 +6019,11 @@ def create_app(settings: Settings | None = None, engine=None):
         from .services import platform_organisations
         return platform_organisations.set_paused(engine, platform_writer(request), organisation_id, False, data.reason,
                                                  settings, request.state.correlation_id)
+
+    @app.get("/api/platform/organisations/{organisation_id}/entitlements", response_model=s.PlatformEntitlements)
+    def platform_entitlements(organisation_id: s.ID, request: Request):
+        from .services import platform_organisations
+        return platform_organisations.entitlements(engine, lambda db: actor_for(request, db), organisation_id)
 
     @app.get("/api/platform/organisations/{organisation_id}/billing", response_model=s.BillingAccount)
     def platform_billing_account(organisation_id: s.ID, request: Request):
@@ -6477,10 +6507,9 @@ def create_app(settings: Settings | None = None, engine=None):
 
         def handle():
             log.info("command_handler_started", extra={**fields, "threadpool_wait_ms": round((time.monotonic() - queued) * 1000, 2)})
-            from .services.planning_preparation import may_stage, write_deadline
             # A command that prepares its checks has one deadline from its session lookup and rate limit, before
             # authentication, to its save.
-            deadline = write_deadline(engine) if may_stage(command) else None
+            deadline = command_deadline(engine, command)
             limit_command_request(request.cookies.get(cookie_name), account=command.kind.startswith("account."),
                                   deadline=deadline)
             result = execute(engine, settings, request.cookies.get(cookie_name), request.headers.get("x-csrf-token"),

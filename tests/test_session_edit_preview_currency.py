@@ -5,7 +5,6 @@ import json
 from dataclasses import replace
 import threading
 import time
-from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
@@ -451,8 +450,9 @@ class TrialStatements:
     statement started and ended, how long it took, and its error. Only write transactions are recorded, so the
     holder is not."""
 
-    def __init__(self, engine):
+    def __init__(self, engine, on_refusal=None):
         self.engine, self.rows, self.held, self.changed = engine, [], True, threading.Condition()
+        self.on_refusal = on_refusal
         self.listeners = (('before_cursor_execute', self.started), ('after_cursor_execute', self.ended),
                           ('handle_error', self.failed))
 
@@ -481,6 +481,8 @@ class TrialStatements:
         if row := getattr(context.execution_context, '_trial_statement', None):
             self.record(lambda: row.update(held_at_end=self.held, took=time.monotonic() - row['at'],
                                            error=context.original_exception))
+            if self.on_refusal and refused_by_the_held_rota(row):
+                self.on_refusal()
 
     def record(self, change):
         with self.changed:
@@ -521,22 +523,14 @@ def queued_for_the_held_writer(row):
     return row['held_at_start'] and row['sql'] == ['BEGIN', 'IMMEDIATE']
 
 
-def controlled_clock(monkeypatch):
-    """The write budget's clock: real time plus the jumps `advance(seconds)` makes."""
-    from apps.api import db as database
-    real, offset = database.time, [0.0]
-    monkeypatch.setattr(database, 'time', SimpleNamespace(monotonic=lambda: real.monotonic() + offset[0],
-                                                          sleep=real.sleep))
-    return lambda seconds: offset.__setitem__(0, offset[0] + seconds)
-
-
-def preview_behind_a_writer(h, w, edit, holder, contending, *, then=None, **limits):
+def preview_behind_a_writer(h, w, edit, holder, contending, *, then=None, on_refusal=None, **limits):
     """Preview `edit` while another connection holds the rota, under the given write `limits`.
 
     `holder` 'lock' only locks the rota; 'write' also commits a change to its row on release. The rota stays held
     until the trial is seen contending for it (`contending` accepts one of its statements), then
-    `then(pending, statement, statements)` runs while it is still held. Returns the reply, that statement, whether the reply came while held, and all the
-    trial's statements."""
+    `then(pending, statement, statements)` runs while it is still held. `on_refusal` runs on the request thread
+    before it handles the lock error. Returns the reply, that statement, whether the reply came while held, and
+    all the trial's statements."""
     client = h.client('coordinator')
     engine = h.app.state.engine
     settings = engine.get_execution_options()['rota_write_settings']
@@ -544,7 +538,7 @@ def preview_behind_a_writer(h, w, edit, holder, contending, *, then=None, **limi
     try:
         with TestClient(h.app, base_url=h.settings.public_origin, cookies=client.cookies,
                         headers={**client.headers, 'accept-encoding': 'identity'}) as preview_client, \
-                ThreadPoolExecutor(1) as pool, TrialStatements(engine) as statements:
+                ThreadPoolExecutor(1) as pool, TrialStatements(engine, on_refusal) as statements:
             with engine.begin() as other:
                 if engine.dialect.name == 'sqlite':
                     other.exec_driver_sql('BEGIN IMMEDIATE')
@@ -615,24 +609,27 @@ def test_preview_behind_a_same_rota_writer_keeps_the_configured_lock_limit(h, mo
 def test_preview_queued_for_the_writer_ends_with_its_write_budget(h, monkeypatch, holder):
     """One write budget bounds the trial's wait for a held rota: when it runs out, the preview answers busy while
     the rota is still held, and writes nothing."""
+    from tests.test_bounded_checkout import _controlled_clock
     freeze_clock(monkeypatch)
     w, session, trainee, _, second = supervised_draft(h)
     edit = link_edit(w, session, trainee, second)
     before = stored(h, w)
-    advance = controlled_clock(monkeypatch)
+    clock = _controlled_clock(monkeypatch)
     postgres = h.app.state.engine.dialect.name == 'postgresql'
-    # PostgreSQL's budget sits far above its lock limit, so the request's own reads (slow under load in rounds 9 and
-    # 10) cannot spend it before the trial meets the held row. SQLite's writer wait runs on SQLite's own busy timer,
-    # not this clock, so its budget stays short. Either way the controlled clock then passes it without waiting.
     budget_ms = 10_000 if postgres else 300
+    if not postgres:
+        # Reserve the whole budget for BEGIN IMMEDIATE even if admission stalls. SQLite's busy timer runs in real time.
+        clock.hold()
 
-    def exhaust_the_budget(pending, refusal, statements):
-        # The trial was turned away with budget left. Its clock now passes the budget, so no fresh pass may start,
-        # and the reply is awaited while the rota is still held.
-        advance(budget_ms / 1000 + 1)
+    def exhaust_the_budget():
+        # Advance on the request thread at the real refusal, before the database code checks for time left.
+        clock.offset += budget_ms / 1000
+
+    def await_reply(pending, refusal, statements):
         pending.result(timeout=60)
+
     response, contention, answered_while_held, statements = preview_behind_a_writer(
-        h, w, edit, holder, refused_by_the_held_rota, then=exhaust_the_budget,
+        h, w, edit, holder, refused_by_the_held_rota, then=await_reply, on_refusal=exhaust_the_budget,
         command_lock_timeout_ms=100, command_write_budget_ms=budget_ms)
     seen = (response.status_code, statements.summary())
     assert contention is not None and answered_while_held, seen
@@ -642,6 +639,7 @@ def test_preview_queued_for_the_writer_ends_with_its_write_budget(h, monkeypatch
     else:
         # SQLite's wait for the writer was bounded by the budget, not the lock limit.
         assert contention['phase'] == 'lock' and contention['lock_ms'] <= 300, seen
+        assert contention['lock_ms'] >= budget_ms - 1, seen  # Remaining time is truncated to whole milliseconds.
     assert response.status_code == 503 and response.json()['error']['code'] == s.DATABASE_READ_TIMEOUT, response.text
     assert stored(h, w) == before
 

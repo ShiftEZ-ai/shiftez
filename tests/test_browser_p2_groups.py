@@ -13,7 +13,7 @@ from playwright.sync_api import expect
 from packages.contracts.schemas import ROLE_NAMES
 from .browser_seed import seeded
 from .test_browser import auto_setup, browser, live_server, sign_in, navigate, condition, pick, expect_loaded, open_scheduling  # noqa: F401
-from .test_browser import fix_pill
+from .test_browser import fix_pill, holding, reads_settled, wait_held
 from .test_browser_operator_role_coverage import all_roles  # noqa: F401
 from .test_browser_cp_sat import cp_server  # noqa: F401 (one fixture: server and in-test worker both on CP-SAT)
 from .governance_support import identity
@@ -261,6 +261,39 @@ def test_a_rota_coordinator_makes_a_shared_draft_the_rota(browser, live_server, 
         picker = switcher(page)
         expect(picker.get_by_role('group', name=re.compile(r'^Rota\s*1$')).get_by_role('option', name=re.compile('^December rota'))).to_be_visible()
         assert h.detail(w)['workspace']['purpose'] == 'integrated'
+    finally:
+        context.close()
+
+
+@pytest.mark.parametrize('configured', ['coordinator', 'admin'])
+def test_open_rota_tools_follows_late_coordinator_settings(browser, live_server, h, configured):
+    from .test_planning_groups_drafts import settings
+    settings(h, coordinator_identity_ids=[h.seed['identities'][configured]])
+    w = h.shift(h.workspace('December rota'))['workspace']
+    context, page = sign_in(browser, live_server, 'coordinator', DESKTOP)
+    try:
+        with holding(page) as held:
+            planning = '**/api/planning-settings'
+            held.hold(planning)
+            navigate(page, f"planner/{w['id']}")
+            wait_held(page, held[planning])
+            reads_settled(page, held[planning])
+            page.get_by_role('button', name='Rota tools').click()
+            menu = page.get_by_role('menu', name='Rota tools')
+            sibling = menu.get_by_role('menuitem', name='Print or export…')
+            sibling.focus()
+            designate = menu.get_by_role('menuitem', name='Make this the rota…')
+            expect(designate).to_have_count(0)
+            with page.expect_response(planning) as reply:
+                held.release(planning)
+            assert reply.value.ok
+            reads_settled(page)
+            expect(sibling).to_be_focused()
+            if configured == 'coordinator':
+                designate.click()
+                expect(page.get_by_role('dialog', name='Make December rota the rota')).to_be_visible()
+            else:
+                expect(designate).to_have_count(0)
     finally:
         context.close()
 

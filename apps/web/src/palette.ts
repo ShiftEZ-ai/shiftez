@@ -3,6 +3,9 @@ import {announce,plural} from './dom.js';
 import {couldntLoad} from './dom.js';  // a failed read's words (DL-045)
 
 export interface PaletteItem {group:string;label:string;hint?:string;icon:IconName;keywords?:string;run:()=>unknown}
+interface SearchText extends Pick<PaletteItem,'label'|'keywords'|'group'> {
+  lower:string;labelKey:string;lowerText?:string;textKey?:string;
+}
 export const compactSearch=(text:string)=>text.normalize('NFKD').replace(/\p{M}/gu,'').toLowerCase().replace(/[^\p{L}\p{N}]/gu,'');
 
 /** The caller supplies permitted sources. Remote searches replace results only while this query and menu are current. */
@@ -16,7 +19,11 @@ export function openPalette(items:PaletteItem[],load?:(query:string)=>Promise<Pa
     // No key legend (N-19): the Esc chip says how to leave, on a desktop only (app.css).
     el('div',{class:'palette-search'},icon('search'),input,el('kbd',{},'Esc')),list,status);
   let active=0,shown:PaletteItem[]=[],drawn='',serial=0,saying=0,timer:ReturnType<typeof setTimeout>|undefined,loading=false;
-  const close=()=>{serial++;clearTimeout(timer);takeAway(dialog);returnFocus(previous);};
+  // A pending load can outlive its dialog. Release the rows on dismissal and on external close (e.g. another menu).
+  const searchText:(SearchText|undefined)[]=[];
+  const discard=()=>{serial++;clearTimeout(timer);window.clearTimeout(saying);searchText.length=0;items=[];shown=[];};
+  dialog.addEventListener('close',discard);
+  const close=()=>{discard();takeAway(dialog);returnFocus(previous);};
   const run=(item:PaletteItem)=>{
     close();
     // The existing dialog owner decides whether Cancel may close it. A dirty refusal must not run the action.
@@ -30,22 +37,35 @@ export function openPalette(items:PaletteItem[],load?:(query:string)=>Promise<Pa
   const sayCount=(n:number)=>{window.clearTimeout(saying);if(loading||!input.value.trim())return;
     saying=window.setTimeout(()=>{if(dialog.isConnected)announce(n?plural(n,'result'):'No matches',true);},400);};
   const render=()=>{
-    const q=input.value.trim().toLowerCase(),key=compactSearch(q);
+    const q=input.value.trim().toLowerCase(),key=q&&compactSearch(q);
+    if(searchText.length>items.length)searchText.length=items.length;
     // Several words match each on its own, at a word's start, in any order: "synthetic 4" finds "Synthetic clinician 4".
-    const split=(s:string)=>s.split(/[^\p{L}\p{N}]+/u).filter(Boolean),words=split(q);
-    const every=(s:string)=>{const has=split(s);return words.length>1&&words.every(w=>has.some(x=>x.startsWith(w)));};
-    const score=(item:PaletteItem)=>{
-      const label=item.label.toLowerCase(),labelKey=compactSearch(label),text=[label,item.keywords||'',item.group].join(' ');
+    const split=(s:string)=>s.split(/[^\p{L}\p{N}]+/u),words=split(q).filter(Boolean);
+    const every=(parts:string[])=>words.every(w=>parts.some(x=>x.startsWith(w)));
+    const score=(item:PaletteItem,i:number)=>{
+      // Replies rebuild items and callers can edit them in place. Reuse only text, never an action or a score.
+      const {label:original,keywords,group}=item;
+      let entry=searchText[i];
+      if(entry&&(entry.label!==original||entry.keywords!==keywords||entry.group!==group))entry=searchText[i]=undefined;
       if(!q)return 0;
+      if(!entry){
+        const lower=original.toLowerCase();
+        entry=searchText[i]={label:original,keywords,group,lower,labelKey:compactSearch(lower)};
+      }
+      const {lower:label,labelKey}=entry;
       if(label===q||key&&labelKey===key)return 0;
-      // A word's start counts as the start: "al" finds "Dr. Keiko Reed" as well as "Allocation order".
-      if(label.startsWith(q)||key&&labelKey.startsWith(key)||label.split(/[^\p{L}\p{N}]+/u).some(w=>w&&w.startsWith(q)))return 1;
-      if(every(label))return 1;
-      if(label.includes(q)||key&&labelKey.includes(key))return 2;
-      return text.toLowerCase().includes(q)||key&&compactSearch(text).includes(key)||every(text)?3:4;
+      if(label.startsWith(q)||key&&labelKey.startsWith(key))return 1;
+      // A word's start counts as the start. Only split possible matches or multiword queries.
+      const contains=label.includes(q);
+      if(words.length>1?every(split(label)):contains&&split(label).some(w=>w.startsWith(q)))return 1;
+      if(contains||key&&labelKey.includes(key))return 2;
+      // Only the substring checks ignore case. Word prefixes use the original keywords and group.
+      const text=`${label} ${keywords||''} ${group}`;
+      if((entry.lowerText??=text.toLowerCase()).includes(q)||key&&(entry.textKey??=compactSearch(text)).includes(key))return 3;
+      return words.length>1&&every(split(text))?3:4;
     };
     // Groups stay together (one heading each), the group with the best match first, then in the order given.
-    const scored=items.map((item,i)=>({item,i,score:score(item)})).filter(x=>x.score<4),best=new Map<string,[number,number]>();
+    const scored=items.map((item,i)=>({item,i,score:score(item,i)})).filter(x=>x.score<4),best=new Map<string,[number,number]>();
     for(const x of scored){const b=best.get(x.item.group);if(!b||x.score<b[0])best.set(x.item.group,[x.score,b?b[1]:x.i]);}
     const rank=(x:typeof scored[number])=>best.get(x.item.group)!;
     // A search shows at most 8 of a group, so one long group (a rule's lines, many rotas) cannot hide the others.

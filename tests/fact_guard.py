@@ -10,6 +10,7 @@ so use it with small departments, and not around a test that edits its own facts
 """
 from contextlib import contextmanager
 import copy
+import gc
 
 import pytest
 
@@ -17,6 +18,23 @@ from packages.domain import conditions, finding_causes, score, validation
 
 CACHE_READERS = conditions, validation, score
 SNAPSHOT_USERS = conditions, validation, finding_causes
+
+
+@contextmanager
+def snapshots_released():
+    """Check every snapshot created in the block, even if another caller owns one on this worker."""
+    # Keep the original objects alive so a new snapshot cannot reuse an exempt ID.
+    snapshot = conditions.EvaluationSnapshot
+    existing = {id(obj): obj for obj in gc.get_objects() if type(obj) is snapshot}
+    enabled = gc.isenabled()
+    gc.disable()
+    try:
+        yield
+        leaked = sum(1 for obj in gc.get_objects() if type(obj) is snapshot and id(obj) not in existing)
+        assert not leaked, f'{leaked} new evaluation snapshot(s) retained'
+    finally:
+        if enabled:
+            gc.enable()
 
 
 class Facts:

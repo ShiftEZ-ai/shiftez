@@ -471,6 +471,9 @@ def write_catalogue(db, actor, command, update=False, *, preview_only=False, res
         require(kind == "programmes" and update, "OWNER_CLEAR_UPDATE_ONLY", "Only an existing programme's owner can be cleared")
         require_role(actor, "admin", "coordinator")
     row = scoped(db, CATALOGUES[kind], command.target_id, actor) if update else None
+    if row is not None and kind in PROGRAMME_CATALOGUES:
+        # Validation errors can reveal stored values inherited by an older editor.
+        programme_write_access(db, actor, kind, row)
     if kind == 'recurring_series' and row and isinstance(payload.value.get('definition'), dict):
         definition = payload.value['definition']
         payload.value = {**payload.value, 'definition': {**series_edit_defaults(row.definition), **definition}}
@@ -479,6 +482,9 @@ def write_catalogue(db, actor, command, update=False, *, preview_only=False, res
             payload.value['definition'], {key: row.definition.get(key, off) for key, off in TYPE_DEFAULTS.items()},
             (row.definition.get('supervision') or {}).get('programme_required', False))}
     raw_value = dict(payload.value)
+    if kind == "programme_memberships" and row is not None:
+        # Editors predating training years must neither erase them nor move them to another trainee.
+        raw_value.setdefault("training_years", row.training_years)
     if kind == 'date_sets' and row:
         from .date_sets import with_entry_ids
         raw_value = with_entry_ids(row, raw_value)
@@ -508,13 +514,13 @@ def write_catalogue(db, actor, command, update=False, *, preview_only=False, res
     if kind == 'event_types':
         from . import events
         events.check_type(db, actor, value)
-    if kind in PROGRAMME_CATALOGUES:
-        if row:
-            programme_write_access(db, actor, kind, row)
-        if kind != "programmes" or row:
-            programme_write_access(db, actor, kind, row if kind == "programmes" else value)
+    if kind in PROGRAMME_CATALOGUES and kind != "programmes":
+        programme_write_access(db, actor, kind, value)
         if kind == "programme_memberships":
             enrolment_access(db, actor, value, row)
+            if row and row.training_years and value.training_years:
+                require((row.person_id, row.programme_id) == (value.person_id, value.programme_id),
+                        "TRAINING_YEAR_SCOPE", "Clear training years before changing the person or programme")
     if kind == "rotation_type_service_grants":
         # Every reference is resolved through the current department context.
         # This prevents a valid UUID from another tenant becoming an authority.
@@ -585,7 +591,7 @@ def write_catalogue(db, actor, command, update=False, *, preview_only=False, res
             previous['definition'] = with_type_defaults(previous['definition'], TYPE_DEFAULTS, False)
         if kind == 'date_sets':
             # Undo must distinguish clearing metadata from an older client omitting it.
-            previous['entries'] = [{'start_year': None, 'fixed_duration': False, **entry}
+            previous['entries'] = [{'start_year': None, 'fixed_duration': False, 'overrides': [], **entry}
                                    for entry in previous['entries']]
     if kind == 'assignment_types':
         old = row.definition.get('lead') if row else None
@@ -684,7 +690,7 @@ def write_catalogue(db, actor, command, update=False, *, preview_only=False, res
             values = {field: val for field, val in values.items() if field not in LEGACY_FIELDS}
     mentor_id = values.pop('mentor_id') if kind == 'rotations' else None
     notify = values.pop("notify", False)  # an action on saving, not a stored field
-    for key in ("definition", "audience", "default_audience", "entries", "dial", "visibility", "format"):
+    for key in ("definition", "audience", "default_audience", "entries", "dial", "visibility", "format", "training_years"):
         if key in values:
             values[key] = json_value(values[key])
     if row:

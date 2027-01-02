@@ -1,6 +1,7 @@
 import { useQuery } from '@tanstack/react-query';
 import { request } from '../../core/api/client';
 import { scopedKey } from '../../core/query/client';
+import { customerBilling, systemPlans } from '../../routes/manifest';
 import { COLLECTION_DESCRIPTORS } from '../../contracts/descriptors';
 
 export type ConfigField = {
@@ -228,13 +229,13 @@ const metadata: Record<ConfigKind, Meta> = {
     address: 'page-display',
   },
   billing: {
-    label: 'Plan & billing',
+    label: customerBilling.label,
     group: 'Organisation',
     settings: true,
     address: 'plan-and-billing',
   },
   billing_plans: {
-    label: 'Plans',
+    label: systemPlans.label,
     group: 'Organisation',
     settings: true,
     address: 'plans',
@@ -355,8 +356,6 @@ const settingPermissions: Partial<Record<ConfigKind, string>> = {
   department: 'catalogue.department',
   branding: 'branding.configure',
   display: 'catalogue.department',
-  billing: 'billing.manage',
-  billing_plans: 'billing.plans',
   sign_in: 'access.installation_admin',
   sign_in_sessions: 'access.installation_admin',
   integrations: 'integrations.github',
@@ -368,7 +367,8 @@ const settingPermissions: Partial<Record<ConfigKind, string>> = {
 
 const descriptorFor = (kind: ConfigKind): ConfigDescriptor => {
   const item = metadata[kind];
-  const settingPermission = settingPermissions[kind];
+  const billing = kind === 'billing' ? customerBilling : kind === 'billing_plans' ? systemPlans : undefined;
+  const settingPermission = billing?.capability ?? settingPermissions[kind];
   const fields = generatedFields(kind);
   return {
     kind,
@@ -380,7 +380,7 @@ const descriptorFor = (kind: ConfigKind): ConfigDescriptor => {
     purpose: item.purpose,
     fields: fields.length ? fields : defaultFields,
     capabilities: {
-      read: 'catalogue.read',
+      read: billing?.capability ?? 'catalogue.read',
       write: settingPermission ?? 'catalogue.update',
     },
   };

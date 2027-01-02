@@ -76,6 +76,18 @@ def test_authenticated_preference_requires_csrf_and_sets_cookie(
     )
 
 
+def test_billing_preference_keeps_session_and_role_checks(h):
+    client = h.client("billing")
+    path, body = "/api/ui-preference", {"ui": "v1"}
+    assert client.post(path, json=body, headers={"x-csrf-token": ""}).status_code == 403
+    assert client.post(path, json=body, headers={"x-session-id": "stale"}).status_code == 401
+    assert "rota_ui" not in client.cookies
+    response = client.post(path, json=body)
+    assert response.status_code == 200 and response.cookies["rota_ui"] == "v1"
+    for route in ("/api/billing/settings", "/api/home", "/api/notifications"):
+        assert client.get(route).status_code == 403, route
+
+
 def test_production_v2_preference_cannot_bypass_organisation_rollout(
     h, monkeypatch, tmp_path
 ):

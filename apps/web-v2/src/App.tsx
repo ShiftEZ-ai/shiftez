@@ -26,7 +26,7 @@ function isPublicRoute(path: string) {
 function Runtime() {
   const [session, setSession] = useState<Session>()
   const [status, setStatus] = useState<'loading' | 'authenticated' | 'unauthenticated'>('loading')
-  const phone = usePhoneViewport(session?.billingOnly)
+  const phone = usePhoneViewport()
   const route = routePath()
   useEffect(() => {
     configureApi({ onScopeReset: stopLive })
@@ -35,7 +35,7 @@ function Runtime() {
       if (!mounted) return
       setSession(value)
       setStatus('authenticated')
-      startLive({ orgId: value.orgId, deptId: value.deptId })
+      if (!value.billingOnly) startLive({ orgId: value.orgId, deptId: value.deptId })
     }).catch(() => {
       if (mounted) {
         setSession(undefined)
@@ -46,7 +46,7 @@ function Runtime() {
   }, [])
   const viewSession = session ? { ...session, phone } : undefined
   return <SessionProvider value={viewSession} status={status}>
-    {status === 'loading' ? <p role="status" className="p-4">Loading…</p> : status === 'unauthenticated' || isPublicRoute(route) ? <PublicFlow route={route} /> : <AppShell session={viewSession}><DetailsHost><RouterProvider session={viewSession} /></DetailsHost><ToastTray /></AppShell>}
+    {status === 'loading' ? <p role="status" className="p-4">Loading…</p> : status === 'unauthenticated' || (!session?.billingOnly && isPublicRoute(route)) ? <PublicFlow route={route} /> : <AppShell session={viewSession}><DetailsHost><RouterProvider session={viewSession} /></DetailsHost><ToastTray /></AppShell>}
   </SessionProvider>
 }
 

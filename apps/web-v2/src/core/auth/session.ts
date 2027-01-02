@@ -1,9 +1,11 @@
 import { createContext, createElement, useContext, useEffect, useState, type ReactNode } from 'react'
-import { request, clearSession, getLatestSessionId, switchSession } from '../api/client'
+import { CAPABILITY } from '../../contracts/types'
+import { request, clearSession, requestWithSession } from '../api/client'
 
 export type Capability = string
 export type Session = {
   id: string
+  generation?: number
   personId?: string
   orgId: string
   deptId?: string
@@ -40,7 +42,7 @@ export function normalizeSession(payload: unknown): Session {
     orgId,
     deptId,
     capabilities: Array.isArray(capabilities) ? capabilities.filter((item): item is string => typeof item === 'string') : [],
-    billingOnly: Boolean(value.billing_only ?? value.billingOnly),
+    billingOnly: Array.isArray(value.roles) && value.roles.length === 1 && value.roles[0] === CAPABILITY['ui.billing'][0],
     supportMode: Boolean(value.support_mode ?? value.supportMode ?? support?.active ?? support?.expires_at),
     displayName: stringValue(value.display_name) ?? stringValue(value.displayName),
     email: stringValue(value.email) ?? stringValue(value.account && typeof value.account === 'object' ? (value.account as SessionPayload).email : undefined),
@@ -49,9 +51,9 @@ export function normalizeSession(payload: unknown): Session {
 }
 
 export async function bootstrapSession() {
-  const session = normalizeSession(await request<SessionPayload>('/api/me'))
-  switchSession(getLatestSessionId() ?? session.id, session.orgId)
-  return session
+  const { body, bind } = await requestWithSession<SessionPayload>('/api/me')
+  const session = normalizeSession(body)
+  return { ...session, generation: bind(session.orgId) }
 }
 
 export function SessionProvider({ value, status, children }: { value?: Session; status?: SessionContextValue['status']; children: ReactNode }) {
@@ -74,7 +76,7 @@ export async function signOut() {
   }
 }
 
-export function usePhoneViewport(billingOnly = false) {
+export function usePhoneViewport() {
   const [phone, setPhone] = useState(() => typeof matchMedia !== 'undefined' && matchMedia('(max-width: 720px)').matches)
   useEffect(() => {
     const media = matchMedia('(max-width: 720px)')
@@ -82,7 +84,7 @@ export function usePhoneViewport(billingOnly = false) {
     media.addEventListener('change', onChange)
     return () => media.removeEventListener('change', onChange)
   }, [])
-  return phone && !billingOnly
+  return phone
 }
 
 export async function switchUiPreference(preference: 'v1' | 'v2' | 'auto') {

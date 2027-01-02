@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { ApiError, request } from '../../core/api/client'
-import { usePhoneViewport, type Session } from '../../core/auth/session'
+import type { Session } from '../../core/auth/session'
 import { pushToast } from '../../core/ui/toast'
 import { scopedKey } from '../../core/query/client'
 import { navigate } from '../../routes/RouterProvider'
@@ -59,7 +59,6 @@ const normalizeSession = (value: SessionResponse | undefined): SessionLike | und
     capabilities: Array.isArray(permissions)
       ? permissions.filter((item): item is string => typeof item === 'string')
       : undefined,
-    billingOnly: value.billingOnly === true || value.billing_only === true,
   }
 }
 
@@ -212,7 +211,6 @@ export default function RequestsSwaps({
     () => (session ? (session as SessionLike) : normalizeSession(liveSession.data)),
     [liveSession.data, session],
   )
-  usePhoneViewport(sessionLike?.billingOnly)
   const key = requestsKey(sessionLike, tab, status, search)
   const query = useQuery({
     queryKey: key,

@@ -87,7 +87,6 @@ export type SessionLike = {
   deptId?: string
   capabilities?: readonly string[]
   personId?: string
-  billingOnly?: boolean
 }
 
 export type SwapOption = {

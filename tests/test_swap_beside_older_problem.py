@@ -95,7 +95,7 @@ def test_with_the_setting_on_staff_read_one_neutral_sentence(store):
     switch_older_problems(store, True)
     swap.leave(swap.third)
     refused = swap.offer()['error']
-    sentence = 'Swaps wait until the rota has been corrected.'
+    sentence = swaps.COLLEAGUE_NOT_FREE_MESSAGE
     assert refused['message'] == sentence and [f['message'] for f in refused['details']['findings']] == [sentence]
     seen = str(swap.options())
     assert sentence in seen and not any(word in seen for word in ('not free', 'unavailable', 'PRIVATE'))
@@ -120,7 +120,7 @@ def test_a_new_problem_of_a_duty_that_the_older_one_does_not_name_is_still_found
     """The offered duty lacks a person because somebody else on it is away. The duty given back would lack its skill: that is new."""
     swap = Beside(store, together=True, skilled=(f'{day}T13:00:00+02:00', f'{day}T17:00:00+02:00'))
     swap.leave(swap.third)
-    sentence = 'This swap would leave a duty without the required skills.'
+    sentence = swaps.COLLEAGUE_NOT_FREE_MESSAGE
     colleague = next(row for row in swap.options(kind='exchange')['recipients'] if row['id'] == swap.colleague)
     assert colleague['eligible'] is False and [f['message'] for f in colleague['findings']] == [sentence]
     assert [f['message'] for f in swap.offer('exchange', status=422)['error']['details']['findings']] == [sentence]
@@ -129,3 +129,25 @@ def test_a_new_problem_of_a_duty_that_the_older_one_does_not_name_is_still_found
     assert {('UNAVAILABLE', True), ('COVERAGE_GAP', True), ('CAPABILITY_GAP', False)} <= marks and ('CAPABILITY_GAP', True) not in marks
     # Given away, the duty with the skill stays with the colleague, and nothing new is left.
     assert next(row for row in swap.options(kind='give')['recipients'] if row['id'] == swap.colleague)['eligible'] is True
+
+
+def test_open_offer_single_colleague_hides_swap_waits_for_staff_and_keeps_it_for_planners(store):
+    swap = Beside(store)
+    switch_older_problems(store, True)
+    swap.leave(swap.third)
+    payload = {'publication_id': swap.publication, 'assignment_id': swap.offered, 'recipient_person_id': None,
+               'expires_at': (m.now() + timedelta(days=1)).isoformat(), 'reason': 'Synthetic open offer', 'kind': 'give'}
+    staff_refused = store.command('staff', 'swap.offer', payload, status=422)['error']
+    assert staff_refused['code'] == 'SWAP_NO_RECIPIENTS'
+    assert staff_refused['message'] == 'Nobody can take this duty — ask your coordinator.'
+    assert swaps.SWAP_WAITS_MESSAGE not in staff_refused['message']
+    for role in ('coordinator', 'approver'):
+        identity(store, 'also_' + role, ['staff', role], swap.mine)
+        exact = store.command('also_' + role, 'swap.offer', payload, status=422)['error']
+        assert exact['code'] == 'SWAP_NO_RECIPIENTS'
+        assert exact['message'] == 'Nobody can take this duty — ask your coordinator. ' + swaps.SWAP_WAITS_MESSAGE
+    # Making the single colleague unavailable produces the exact same staff answer (no availability oracle).
+    swap.leave(swap.colleague)
+    away_refused = store.command('staff', 'swap.offer', payload, status=422)['error']
+    assert away_refused['code'] == 'SWAP_NO_RECIPIENTS'
+    assert away_refused['message'] == staff_refused['message']

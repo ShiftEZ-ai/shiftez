@@ -42,7 +42,7 @@ from .date_sets import data as date_set_data
 from .people import attach_rotation_mentors, period_records, period_sources
 from .schedule import (any_archived, as_worked, counted_publications, current_publications, in_force_snapshot, know_archived,
                        worked_days, zone_of)
-from apps.api.services.common import neutral_rota_name, rota_names
+from apps.api.services.common import neutral_rota_name, neutral_rota_names, rota_names
 
 ALL_ROLES = ("coordinator", "approver", "admin")
 READERS = s.PERMISSIONS["fairness.read_team"]  # read-only: programme leads are department-wide, as on the planner
@@ -142,11 +142,15 @@ def _dashboard_inputs(db, actor, workspace_id, *, with_publications=False, with_
         # Automatic checks replace the score without advancing either revision.
         # Published rotas cannot be rechecked and share the unnamed planner body.
         if planner_goals and workspace.status in UNPUBLISHED_ROTA_STATES:
-            from apps.api.snapshots import context_draft_hint, remember_baseline_hint
+            from apps.api.snapshots import checked_context_hint, context_draft_hint, remember_baseline_hint
             baseline = remember_baseline_hint(db, workspace, revisions.baseline_id, revisions.payload_hash)
-            # The earlier draft this rota is planned from decides, with its own duties, whether the check is current.
-            target = (*target, revisions.validation_stamp or check_stamp(db, workspace), *baseline,
-                      *context_draft_hint(db, workspace).values())
+            hint = context_draft_hint(db, workspace)
+            context = hint.get('context_draft', {})
+            if context.get('history') or context.get('unresolved_before'):
+                # Balance shows the saved score. An edit outside its quota windows leaves that score current.
+                dirty = db.scalar(select(W.validation['input_manifest']['dirty_hint']).where(W.id == workspace.id))
+                hint = checked_context_hint(hint, dirty)
+            target = (*target, revisions.validation_stamp or check_stamp(db, workspace), *baseline, *hint.values())
     else:
         workspace = None
         revisions = db.execute(query).one()
@@ -1205,7 +1209,7 @@ def _goals_uncached(db, actor, workspace, who, first, last):
     # from the facts already loaded. The number only: never why a day is missing.
     here = {pid: len(f.member_days(data, pid, *f.rota_dates(data)))
             for pid in {r['person_id'] for report in result for r in report['people']}} if planner else {}
-    return {'workspace': {'id': workspace.id, 'name': neutral_rota_name(workspace.name), 'status': workspace.status,
+    return {'workspace': {'id': workspace.id, 'name': neutral_rota_name(db, workspace), 'status': workspace.status,
                           'starts_on': workspace.starts_on.isoformat(), 'ends_on': workspace.ends_on.isoformat()},
             'goals': result if planner else personal_goals(result, actor.person_id),
             'rota_days_available': here,
@@ -1330,13 +1334,14 @@ def score_trend(db, department_id, first, last):
     P, W = m.Publication, m.Workspace
     rows = db.execute(current_publications(db, [department_id], as_query=True)
                       .with_only_columns(P.id, P.workspace_id, W.name, P.sequence, P.starts_on, P.ends_on, P.validation)
-                      .where(P.starts_on >= first, P.starts_on < last))
+                      .where(P.starts_on >= first, P.starts_on < last)).all()
+    labels = neutral_rota_names(db, {wid: name for _, wid, name, *_ in rows})
     result = []
     for pid, wid, name, seq, a, b, validation in rows:
         score = (normalized_check(validation) or {}).get('score') or {}
         value = score.get('score')
         result.append({
-            'publication_id': pid, 'workspace_id': wid, 'name': neutral_rota_name(name), 'sequence': seq,
+            'publication_id': pid, 'workspace_id': wid, 'name': labels[wid], 'sequence': seq,
             'starts_on': a.isoformat(), 'ends_on': b.isoformat(), 'score': value,
             'publishable': score['publishable'] if value is not None else None,
             'components': {key: item['value'] for key, item in score['components'].items()} if value is not None else {},

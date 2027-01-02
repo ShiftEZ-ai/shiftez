@@ -16,10 +16,10 @@ from apps.api import models as m
 from apps.api.db import transaction
 from apps.worker.main import process_one
 from .test_be18_command_latency import worker_up
-from .test_browser import browser, live_server, navigate, reads_settled, route_fetch, sign_in, wait_held  # noqa: F401
+from .test_browser import browser, holding, live_server, navigate, reads_settled, reconnect, route_fetch, sign_in, wait_held  # noqa: F401
 from .test_browser_check_status_next_editor import FIRST, choose, month, open_editor
 from .test_browser_p2_groups import DESKTOP, fork, open_merge, put, real_rota, run_jobs
-from .test_browser_save_maybe_stored import no_receipt_can_be_read
+from .test_browser_save_maybe_stored import closure_awaiting_check, lose_closure, no_receipt_can_be_read
 
 pytestmark = pytest.mark.browser
 
@@ -41,10 +41,11 @@ def _wait_step_redrawn(submit):
 
 
 def _assert_step_held_and_blocked(page, step_btn, commands, *, blocked_kind='workspace.submit', expect_tip=None, expect_way_out=False):
+    if expect_way_out:
+        # The lost save and a view change can each start a refresh of the same bar.
+        reads_settled(page, seconds=15)
     expect(step_btn).to_have_attribute('aria-disabled', 'true', timeout=15000)
     expect(step_btn).to_have_attribute('data-save-hold', re.compile(r'.*'), timeout=15000)
-    # Offline/reconnect and route changes redraw the decision bar asynchronously.  Do not press
-    # a still-detached replacement from the old bar while checking its keyboard and pointer guard.
     expect(step_btn).to_be_visible(timeout=15000)
     if expect_tip is not None:
         expect(step_btn).to_have_attribute('data-tip', expect_tip, timeout=15000)
@@ -52,13 +53,31 @@ def _assert_step_held_and_blocked(page, step_btn, commands, *, blocked_kind='wor
         way_out = page.locator(':is(.planner-bar,.fix-bar) .why-unavailable button.check-rota-btn')
         expect(way_out).to_be_visible(timeout=15000)
         expect(way_out).to_have_text('Check the rota')
-    before = len([c for c in commands if c == blocked_kind])
-    step_btn.click(force=True)
-    step_btn.focus()
-    page.keyboard.press('Enter')
-    page.keyboard.press('Space')
+    before = commands.count(blocked_kind)
+    # A refresh can replace the bar again between a forced click's scroll and hit test. Hover waits
+    # for a live, stable pointer target even when aria-disabled. Press once at that point.
+    clicks = step_btn.evaluate_handle("""button => {
+        const hits = [];
+        const record = e => {
+            const step = e.target.closest('[data-rota-step][aria-disabled=true][data-save-hold]');
+            if (e.isTrusted && step?.isConnected && step.dataset.stepRota === button.dataset.stepRota) hits.push(e);
+        };
+        addEventListener('click', record, true);
+        return () => {
+            removeEventListener('click', record, true);
+            return hits.map(e => [e.detail, e.defaultPrevented]);
+        };
+    }""")
+    step_btn.hover()
+    page.mouse.down()
+    page.mouse.up()
+    step_btn.press('Enter')
+    step_btn.press('Space')
+    # One pointer click and two keyboard activations, each cancelled by the held step's guard.
+    assert clicks.evaluate('finish => finish()') == [[1, True], [0, True], [0, True]]
+    clicks.dispose()
     expect(page.locator('dialog[open]')).to_have_count(0)
-    assert len([c for c in commands if c == blocked_kind]) == before
+    assert commands.count(blocked_kind) == before
 
 
 def _save_ended(page, save):
@@ -86,6 +105,20 @@ def _trigger_all_four_redraws(page, submit, commands, *, expect_tip=None, expect
     expect(page.get_by_label('Search people', exact=True)).to_be_visible(timeout=15000)
     _wait_step_redrawn(submit)
     _assert_step_held_and_blocked(page, submit, commands, expect_tip=expect_tip, expect_way_out=expect_way_out)
+
+    if expect_way_out:
+        # #6333: a refresh can replace Submit a second time while People stays open.
+        with holding(page) as held:
+            held.hold('**/api/pulse')
+            reconnect(page)
+            wait_held(page, held['**/api/pulse'], seconds=15)
+            _mark_step_for_redraw(submit)
+            held.release('**/api/pulse')
+            _wait_step_redrawn(submit)
+        expect(page.get_by_label('Search people', exact=True)).to_be_visible()
+        expect(submit).to_have_attribute('data-step-holds', re.compile(r'\bchecking\b'))
+        expect(submit).to_have_attribute('data-step-holds', re.compile(r'\bunconfirmed\b'))
+        _assert_step_held_and_blocked(page, submit, commands, expect_tip=expect_tip, expect_way_out=True)
 
     page.locator('#schedule-view').click(position={'x': 4, 'y': 4})
     _mark_step_for_redraw(submit)
@@ -304,6 +337,8 @@ def test_unconfirmed_save_shows_way_out_survives_home_and_keeps_checking_hold_af
         while process_one(h.app.state.engine):
             pass
         expect(submit).not_to_have_attribute('aria-disabled', 'true', timeout=20000)
+        assert commands.count('shift.update') == 2  # the original save and its lost-answer replay only
+        assert 'workspace.submit' not in commands
     finally:
         page.unroute_all(behavior='ignoreErrors')
         context.close()
@@ -604,8 +639,6 @@ def test_read_answered_before_a_lost_save_keeps_submit_held(browser, live_server
     context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': 1440, 'height': 1000},
                             route=f"schedule/month/{FIRST}?edit={w['id']}")
     rota_read = re.compile(rf".*/api/workspaces/{re.escape(w['id'])}\?.*")
-    lose_closure = """id => window.importBundle('api.js').then(m =>
-        m.request(`/api/workspaces/${id}/reconcile-closures?expected_revision=1`, {method: 'POST'}).catch(e => e.code))"""
     send = """([kind, payload]) => window.importBundle('api.js').then(m => m.command(kind, payload, undefined, 1).catch(e => e.code))"""
     answers = {'availability.record': (422, 'SAVE_UNCONFIRMED'), 'shift.action': (422, 'INVALID')}
 
@@ -621,9 +654,8 @@ def test_read_answered_before_a_lost_save_keeps_submit_held(browser, live_server
         submit = page.locator('.rota-decisions [data-rota-step]')
         way_out = page.locator('.planner-bar .why-unavailable button.check-rota-btn')
         expect(submit).not_to_have_attribute('aria-disabled', 'true')
-        page.route('**/reconcile-closures?*', lambda route: route.abort('failed'))
         page.route('**/api/commands', answer)
-        assert page.evaluate(lose_closure, w['id']) == 'SAVE_UNCONFIRMED'
+        keys = closure_awaiting_check(page, w)
         expect(way_out).to_be_visible()
 
         held, delivering = [], []
@@ -637,26 +669,44 @@ def test_read_answered_before_a_lost_save_keeps_submit_held(browser, live_server
             held.append((route, answered))
 
         page.route(rota_read, hold_answer)
+        page.evaluate("""() => {
+            window.__rotaChecks = 0;
+            addEventListener('rota-unconfirmed-read', () => window.__rotaChecks++);
+        }""")
         way_out.focus()
         page.keyboard.press('Enter')
         wait_held(page, held)
         if lost.startswith('a closure'):
-            assert page.evaluate(lose_closure, w['id']) == 'SAVE_UNCONFIRMED'
+            assert lose_closure(page, w) == 'SAVE_UNCONFIRMED'
         else:
             assert page.evaluate(send, ['availability.record', {'person_id': 'synthetic'}]) == 'SAVE_UNCONFIRMED'
         way_out.evaluate("b => { b.dataset.__beforeRedraw = '1'; }")
         delivering.append(True)
         for route, answered in held:
             route.fulfill(response=answered)
+        page.wait_for_function('() => window.__rotaChecks === 1')
         expect(page.locator('[data-__before-redraw]')).to_have_count(0, timeout=15000)
         expect(way_out).to_be_visible()
         expect(submit).to_have_attribute('aria-disabled', 'true')
 
-        way_out.focus()
-        page.keyboard.press('Enter')
-        expect(submit).not_to_have_attribute('aria-disabled', 'true', timeout=15000)
-        assert page.evaluate(send, ['shift.action', {'workspace_id': w['id']}]) == 'INVALID'
-        expect(page.locator('#save-state')).to_contain_text('Not saved')
+        # The closure receipt can open Submit before the check's whole-rota read returns.
+        # Deliver that read after the next refusal and verify both sides of its completion.
+        whole = f"**/api/workspaces/{w['id']}?view=schedule"
+        footer = page.locator('#save-state')
+        with holding(page) as pending:
+            if lost.startswith('a closure'):
+                pending.hold(whole)
+            way_out.focus()
+            page.keyboard.press('Enter')
+            expect(submit).not_to_have_attribute('aria-disabled', 'true', timeout=15000)
+            assert len(keys) == 1
+            assert page.evaluate(send, ['shift.action', {'workspace_id': w['id']}]) == 'INVALID'
+            expect(footer).to_contain_text('Not saved')
+            if lost.startswith('a closure'):
+                wait_held(page, pending[whole])
+                pending.release(whole)
+                page.wait_for_function('() => window.__rotaChecks === 2')
+                expect(footer).to_contain_text('Not saved')
     finally:
         page.unroute_all(behavior='ignoreErrors')
         context.close()

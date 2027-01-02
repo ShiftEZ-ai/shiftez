@@ -180,9 +180,14 @@ button,input,select,textarea{font:inherit;color:inherit;transition:background-co
 button{cursor:pointer}
 /* Disabled is tokens, never opacity (WCAG 1.4.3): the colours sit in the Disabled state block at the end of this file. */
 button:disabled,button.is-disabled,button[aria-disabled=true],:is(select,input)[aria-disabled=true]{cursor:not-allowed}
-/* DL-007 (dom.ts unavailable): an action that can't be used now says why in words after it. */
+/* DL-007 (dom.ts sayWhy): what stops an action is a quiet note beside it, never loose words. */
 .why-unavailable{font-size:var(--text-xs);color:var(--muted);font-weight:400}
-.topbar .why-unavailable:not(.sr-only){min-width:13ch;line-height:1.2;text-wrap:balance}  /* wraps to two lines beside its button before it is squeezed out of the bar */
+.why-unavailable:not(.sr-only,.held){padding:var(--space-0-5) var(--space-2);border-radius:var(--r-sm);background:var(--subtle)}
+.topbar .why-unavailable:not(.sr-only,.held){min-width:13ch;line-height:1.2;text-wrap:balance}  /* wraps to two lines beside its button before it is squeezed out of the bar */
+/* A held step that only has to wait wears a clock; its words are its tip, its description and what a press says. */
+.why-unavailable.held{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+[data-held-why]{position:relative}
+[data-held-why]::after{content:'';position:absolute;top:0;right:0;width:13px;height:13px;border:1px solid var(--surface);border-radius:var(--r-full);background:linear-gradient(var(--surface),var(--surface)) 5px 2px/1.5px 4.5px no-repeat,linear-gradient(var(--surface),var(--surface)) 5px 5px/4px 1.5px no-repeat,var(--warn)}
 :focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 /* Forced colours focus outline lives in the Forced colours block under @layer utilities. */
 /* The page's main area takes focus after a route change (so screen readers start there); it is a landmark, not a control: no ring. */
@@ -191,7 +196,7 @@ button:disabled,button.is-disabled,button[aria-disabled=true],:is(select,input)[
 /* Controls that fill a strip which clips or scrolls (tabs/panels, section lists, the sidebar, table headers, calendar days and row heads, the
    footer, the Account menu's scrolling rows): the ring is drawn inside, so the strip never cuts it (tests/test_browser_overflow.py
    measures every ring). Each selector stays at most two classes or attributes: :is() takes its most specific one. */
-:is(.rule-tabs [role=tab],.rule-detail-panels>[role=tabpanel],.config-nav .button,.nav button,th .dt-sort,th .dt-check-menu,.wk-day,.wk-corner,.wk-rowhead,.pg-head>.pg-name,.pg-chip,.wk-scroller,.week-scroller,.app-footer .health-pill,.app-footer .footer-key,.app-footer .link-button,.view-legend .pill-more,.auto-progress .auto-stage,.auto-outcome,.truncate .link-button,.ov-change-text .link-button,[aria-label=Account]>.menu-item):focus-visible{outline-offset:-2px}
+:is(.rule-tabs [role=tab],.rule-detail-panels>[role=tabpanel],.config-nav .button,.nav button,th .dt-sort,th .dt-check-menu,.wk-day,.sd-yday,.wk-corner,.wk-rowhead,.pg-head>.pg-name,.pg-chip,.wk-scroller,.week-scroller,.app-footer .health-pill,.app-footer .footer-key,.app-footer .link-button,.view-legend .pill-more,.auto-progress .auto-stage,.auto-outcome,.truncate .link-button,.ov-change-text .link-button,[aria-label=Account]>.menu-item):focus-visible{outline-offset:-2px}
 /* The one control look (.field's) for every field, also those built outside field() (search boxes, inline editors,
    steppers): zero specificity, so a component's own class still sets its size; nothing is left in the browser's look. */
 :where(input:not([type=checkbox],[type=radio],[type=range],[type=file],[type=color],[type=hidden],[type=submit],[type=button],[type=reset]),select,textarea){padding:calc(var(--space-1-5) - var(--space-px)) var(--space-2-5);border:1px solid var(--control-line);border-radius:var(--r);background:var(--surface);color:var(--ink)}
@@ -270,7 +275,7 @@ time,.ag-time{white-space:nowrap}
 /* ---------- Shell ---------- */
 .shell{display:grid;grid-template-columns:var(--rail-w) minmax(0,1fr);min-height:100vh}
 .shell[data-nav=pinned]{grid-template-columns:var(--nav-w) minmax(0,1fr)}
-.sidebar{position:fixed;inset:0 auto 0 0;width:var(--rail-w);z-index:900;background:var(--subtle);color:var(--ink);border-right:1px solid var(--line);display:flex;flex-direction:column;gap:var(--space-3-5);padding:var(--space-3-5) var(--space-3);overflow:hidden;transition:width .18s var(--ease),box-shadow .18s var(--ease)}
+.sidebar{position:fixed;inset-block:0;inset-inline-start:0;width:var(--rail-w);z-index:900;background:var(--subtle);color:var(--ink);border-inline-end:1px solid var(--line);display:flex;flex-direction:column;gap:var(--space-3-5);padding:var(--space-3-5) var(--space-3);overflow:hidden;transition:width .18s var(--ease),box-shadow .18s var(--ease)}
 .shell[data-nav=pinned] .sidebar,.sidebar.peek{width:var(--nav-w)}
 .shell[data-nav=rail] .sidebar.peek{box-shadow:var(--sh-lg)}
 .brand{display:flex;align-items:center;gap:var(--space-2-5);padding:0 var(--space-0-5);min-height:34px;min-width:224px}
@@ -468,8 +473,6 @@ button.is-open,.pick-button.is-open,.dt-tool.is-open{background:var(--accent-sof
 .hero{background:var(--accent-soft);border:1px solid var(--accent-ring);border-radius:var(--r-lg);padding:var(--space-6) calc(var(--space-6) + var(--space-0-5));display:flex;justify-content:space-between;gap:var(--space-8);margin-bottom:var(--space-5)}
 .hero h2{font-size:var(--text-3xl);max-width:520px;line-height:1.3;letter-spacing:-.4px}
 .hero p{max-width:540px;font-size:var(--text-base);color:var(--ink-2);margin:var(--space-2-5) 0 var(--space-4)}
-.hero-note{font-size:var(--text-sm);max-width:200px;align-self:center;border-left:1px solid var(--line);padding-left:var(--space-6);color:var(--accent-text);line-height:1.6}
-.hero-note strong{font-size:calc(var(--text-md) * 2);display:block;font-weight:600}
 .overview-actions{margin-bottom:var(--space-5)}
 .stats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:var(--space-3);margin-bottom:var(--space-5)}
 .stat{background:var(--surface);border:1px solid var(--line);border-radius:var(--r-lg);padding:var(--space-4) var(--space-4-5)}
@@ -808,6 +811,12 @@ select{--caret-left:linear-gradient(to top right,transparent calc(50% - 1px),var
 .form-grid>:is(.notice,fieldset.multi-field,.form-grid,.actions,.duty-preview){grid-column:1/-1}
 .form-grid>.notice{margin:0}
 .form-grid>.button{grid-column:1/-1;justify-self:start}
+.training-period{display:grid;grid-template-columns:9rem minmax(0,1fr) auto;gap:var(--space-3);align-items:end}
+.training-period>.date-range{grid-column:auto}
+@media(max-width:720px){
+  .training-period{grid-template-columns:minmax(0,1fr) auto}
+  .training-period>.date-range{grid-column:1/-1;grid-row:2}
+}
 .form-section{grid-column:1/-1;padding:var(--space-4);border:1px solid var(--line);border-radius:var(--r-lg);background:var(--subtle)}
 .form-section h3{margin-bottom:var(--space-1)}
 .form-section-head{display:flex;align-items:center;gap:var(--space-1);margin-bottom:var(--space-1)}  /* the About button sits beside the h3, outside its name */
@@ -1189,27 +1198,24 @@ button.health-pill:hover{filter:brightness(.97)}
 .setup-aside{position:sticky;top:calc(var(--top-h) + 20px)}
 @media(max-width:1050px){.setup-layout{grid-template-columns:1fr}.setup-aside{position:static}}
 
-.coverage-table th[scope=row]{white-space:normal;padding-block:var(--space-1-5);line-height:1.35;color:var(--ink);font-size:var(--text-sm);background:var(--surface);position:static}
+.coverage-table th[scope=row]{white-space:normal;padding-block:var(--space-1-5);line-height:1.35;color:var(--ink);font-size:var(--text-sm);background:var(--surface);position:static;text-align:left;max-width:min(440px,34vw);top:auto}
 .coverage-table thead th:not(:first-child){text-align:center}
 .coverage-table td{padding:calc(var(--space-1-5) - var(--space-px));text-align:center}
 .coverage-table :is(th,td).weekend{background:var(--wkend)}
-/* Rows of one duty read as a group: the hairline only above its first row; the later rows indent under its dot. */
+/* Group the rows for one duty. Only gaps get a fill. */
 .coverage-table tbody tr:has(+tr.cov-again){border-bottom-color:transparent}
-/* A gap is the only filled cell and leads with its words ("1 open"); a covered one is a tick and its count on the page. */
 .cov-cell{display:flex;flex-wrap:wrap;align-items:center;align-content:center;justify-content:center;gap:0 var(--space-1);width:100%;min-width:64px;min-height:36px;padding:var(--space-0-5) var(--space-1);border:1px solid transparent;border-radius:var(--r-sm);background:transparent;font-size:var(--text-xs);line-height:1.25;font-variant-numeric:tabular-nums;color:var(--muted)}
 .cov-cell>strong{flex:1 0 100%;font-weight:700}
-.cov-cell>.icon{width:12px;height:12px;color:var(--ok-text)}
+.cov-cell>.icon,.cov-key.full>.icon{width:12px;height:12px;color:var(--ok-text)}
 .cov-cell.short{background:var(--warn-soft);color:var(--warn-text);border-color:var(--warn)}
 .cov-cell.advisory{color:var(--warn-text);border-color:var(--warn-line)}
 .cov-cell.over{color:var(--info-text);border-color:var(--info-line)}
 button.cov-cell:hover{border-color:var(--control-line)}
 button.cov-cell:is(.short,.advisory):hover{border-color:var(--warn-text)}
 .cov-key{width:14px;height:10px;border-radius:calc((var(--radius-2xs) + var(--radius-xs)) / 2);border:1px solid var(--control-line)}
-.cov-key:is(.full,.unchecked){display:inline-flex;align-items:center;width:auto;height:auto;border-color:transparent;font-size:var(--text-2xs);color:var(--muted)}.cov-key.full>.icon{width:12px;height:12px;color:var(--ok-text)}.cov-key.advisory{border-color:var(--warn)}.cov-key.short{background:var(--warn-soft);border-color:var(--warn)}.cov-key.over{background:var(--info-soft);border-color:var(--info)}.cov-key.none{background:var(--subtle)}
-/* A must fix in a cell (a broken rule or a double booking): red outline and the shared issue mark (D78), named in the cell's label */
-.cov-cell.issue{border-color:var(--err);box-shadow:inset 0 0 0 1px var(--err)}  /* its mark follows the count, so it never covers the words */
-/* Row lines run the full width (one border on the row, not on cells that stop short of the first day column) */
-.coverage-table{border-collapse:collapse}.coverage-table tbody tr{border-bottom:1px solid var(--line)}.coverage-table tbody tr>:is(th,td){border-bottom:0}
+.cov-key:is(.full,.unchecked){display:inline-flex;align-items:center;width:auto;height:auto;border-color:transparent;font-size:var(--text-2xs);color:var(--muted)}.cov-key.advisory{border-color:var(--warn)}.cov-key.short{background:var(--warn-soft);border-color:var(--warn)}.cov-key.over{background:var(--info-soft);border-color:var(--info)}.cov-key.none{background:var(--subtle)}
+.cov-cell.issue{border-color:var(--err);box-shadow:inset 0 0 0 1px var(--err)}
+.coverage-table tbody tr{border-bottom:1px solid var(--line)}.coverage-table tbody tr>:is(th,td){border-bottom:0}
 .cov-popover{width:340px;max-width:calc(100vw - 24px)}
 .cov-list{display:flex;flex-direction:column;gap:var(--space-1-5);padding:var(--space-2-5);max-height:60vh;overflow:auto}
 
@@ -1280,14 +1286,6 @@ button.cov-cell:is(.short,.advisory):hover{border-color:var(--warn-text)}
 
 /* ---------- Team calendar ---------- */
 .calendar-scroll{max-height:72vh;overflow:auto;margin-block:var(--space-3);border:1px solid var(--line);border-radius:var(--r-lg);background:var(--surface)}
-.team-calendar{border-collapse:separate;border-spacing:0;min-width:100%}
-.team-calendar th{position:sticky;background:var(--subtle);z-index:2}
-.team-calendar thead th{top:0;min-width:9rem}
-.team-calendar thead th:first-child{left:0;z-index:3}
-.team-calendar th,.team-calendar td{font-variant-numeric:tabular-nums}
-.team-calendar tbody th{left:0;min-width:11rem;max-width:180px;text-align:left;white-space:normal;font-size:var(--text-sm);color:var(--ink);background:var(--surface);border-right:1px solid var(--line)}
-.team-calendar td{vertical-align:top;min-width:9rem;border-bottom:1px solid var(--line-soft);border-left:1px solid var(--line-soft);padding:var(--space-1-5)}
-.team-calendar caption{text-align:left;padding:var(--space-3) var(--space-3-5);font-weight:600;font-size:calc((var(--text-sm) + var(--text-base)) / 2)}
 .calendar-event{display:block;width:100%;margin-block:calc(var(--space-1) - var(--space-px));padding:var(--space-1-5) var(--space-2);min-height:36px;border:0;border-radius:var(--r-sm);background:var(--teal-bg);color:var(--teal-ink);font-size:var(--text-xs);line-height:1.4;text-align:left;white-space:normal;cursor:pointer}
 .calendar-event:hover{filter:brightness(.97)}
 .calendar-event.rotation{background:var(--amber-bg);color:var(--amber-ink)}
@@ -1335,7 +1333,6 @@ button.cov-cell:is(.short,.advisory):hover{border-color:var(--warn-text)}
 @media(max-width:1050px){
   .stats{grid-template-columns:repeat(2,1fr)}
   .two-column{grid-template-columns:1fr}
-  .hero-note{display:none}
   .topbar{padding:0 var(--space-4)}
   .page{--pt:20px;--pb:32px;--px:20px;padding:var(--space-5) var(--space-5) var(--space-8)}
   .scheduling-result{border-left:0;border-top:1px solid var(--line);padding:var(--space-3-5) 0 0}
@@ -1343,6 +1340,7 @@ button.cov-cell:is(.short,.advisory):hover{border-color:var(--warn-text)}
 @media(max-width:720px){
   .shell,.shell[data-nav=pinned]{display:block}
   .sidebar{transform:translateX(-100%);width:min(300px,86vw);box-shadow:var(--sh-lg);transition:transform .2s var(--ease)}
+  [dir=rtl] .sidebar{transform:translateX(100%)}
   .sidebar.navigation-open{transform:none}
   .shell[data-nav] .sidebar .nav-group-label{visibility:inherit;height:22px;padding:0 var(--space-2-5) var(--space-1-5);margin:0;background:none}
   .nav .nav-dot{display:none}
@@ -1376,7 +1374,6 @@ button.cov-cell:is(.short,.advisory):hover{border-color:var(--warn-text)}
   .filters .field,.toolbar .field{min-width:0}
   .row-link{align-items:flex-start}
   .row-link .row-meta{flex-wrap:wrap;justify-content:flex-end}
-  .team-calendar tbody th{min-width:128px;max-width:128px}
 }
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
 
@@ -1733,9 +1730,10 @@ button.iss-go:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
 .view-legend .ra-mark{display:inline-block;flex:none;width:14px;height:10px;border-radius:var(--radius-2xs)}
 @media(min-width:721px){.page-planner .view-legend{position:sticky;bottom:0;z-index:3;background:var(--bg)}}
 .wk-empty{grid-column:1/-1;padding:var(--space-6)}
-/* What an empty grid says is as wide as the part in view and stays there: its button never lies past the edge of a wider grid. */
+/* Sticky group headings and empty states need room to move across the grid. */
 @media screen{
-  :is(.wk-scroller,.week-scroller):has(.wk-empty){container-type:inline-size}
+  .wk-scroller:has(.wk-empty),#schedule-view .week-scroller{container-type:inline-size}
+  #schedule-view .pg-group-head{max-inline-size:100cqi}
   :is(.wk-scroller,.week-scroller) .wk-empty>*{position:sticky;inset-inline-start:var(--space-6);width:calc(100cqi - 2*var(--space-6))}
 }
 /* side panel */
@@ -1858,7 +1856,7 @@ tr.dt-linked>td{background:var(--accent-soft)}
   .shift-list{display:block}
   .badge{border:1px solid var(--print-line-2)}
   .dialog,.dialog[open]{display:none}
-  .day-head,.person-group>.section-head,.team-calendar th{position:static}
+  .day-head,.person-group>.section-head{position:static}
   .outside-period{display:none}
   .hovercard,.health-pills,.planner-options,.save-state,.wk-panel,.wk-check,.wk-check-hit,.wk-open{display:none!important}
   .wk-scroller{overflow:visible;border:0}.wk-grid{min-width:0}.wk-head>*,.wk-rowhead,.wk-group-head,.wk-open-head{position:static}
@@ -1873,7 +1871,7 @@ tr.dt-linked>td{background:var(--accent-soft)}
 
 .pg-leave-key{width:18px;height:14px;border-radius:var(--radius-xs);border:1px solid var(--line-2);background:repeating-linear-gradient(135deg,var(--sub) 0 3px,transparent 3px 6px)}
 .pg-group>*{background:var(--subtle)}.people-grid:not(.tl-grid) .pg-group>.pg-group-head{padding-block:var(--space-0-5)}
-.pg-group-head{grid-column:1/-1;padding:var(--space-1) var(--space-1-5);position:sticky;left:0}
+.pg-group-head{grid-column:1/-1}
 /* A group that is not a rank band is neutral (no hue the key would have to explain); a duty-* class still wins. */
 :where(.pg-group-head){--duty-bg:var(--sub);--duty-ink:var(--ink)}
 .pg-group-head .wk-toggle{max-width:420px}.pg-group-head .wk-count{margin-left:0;font-family:inherit;font-variant-numeric:tabular-nums;white-space:nowrap}  /* beside the group's name, not across the row from it */
@@ -2619,9 +2617,6 @@ tr.empty-row td{color:var(--muted);text-align:center;padding:var(--space-4-5) va
 .calendar-event.duty[class*=duty-]::before{content:'';flex:none;width:7px;height:7px;border-radius:var(--r-full);background:var(--duty)}
 .calendar-event.duty.unpublished[class*=duty-]{background:transparent;border:1px dashed var(--duty)}
 .cal-state{font-size:var(--text-3xs);font-weight:700;text-transform:uppercase;letter-spacing:.3px;color:var(--warn-text)}
-.team-calendar td{padding:calc(var(--space-1) - var(--space-px))}
-.team-calendar thead th{min-width:7.5rem}
-.team-calendar td{min-width:7.5rem}
 /* colour system: groups carry their colour as a soft tint plus a swatch beside the name (never an edge bar) */
 .wk-group-head{background:linear-gradient(90deg,var(--duty-bg),var(--subtle) 70%)}
 .wk-group-head .wk-toggle strong{color:var(--duty-ink)}
@@ -2833,12 +2828,18 @@ th .bulk-check,td>.bulk-check,.dt-check-hit>.bulk-check{margin:0}
   .topbar .planner-bar>.actions{margin-inline-start:auto}
 }
 @media(max-width:600px){.ov-stats{grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--space-2)}.ov-stat:last-child:nth-child(odd){grid-column:1/-1}.ov-stat{padding:var(--space-2-5) var(--space-3)}.ov-stat strong{font-size:var(--text-2xl)}.ov-stat small{font-size:calc((var(--text-2xs) + var(--text-xs)) / 2);white-space:normal}}
-.coverage-table th[scope=row]{text-align:left;max-width:min(440px,34vw)}  /* a long duty or place name truncates (full in the tooltip); the days stay in view */
 .cov-name{display:flex;align-items:baseline;gap:var(--space-1-5);min-width:0;font-weight:600}.cov-name>.lane-dot{flex:none}
 .cov-sub{font-size:var(--text-2xs);color:var(--muted);font-weight:400;margin-left:var(--space-3-5);font-variant-numeric:tabular-nums}
 .cov-total{text-align:center;font-variant-numeric:tabular-nums;font-weight:600;color:var(--ink-2)}
 .cov-total .short{color:var(--warn-text)}.cov-total .over{color:var(--info-text)}.cov-total .ok{color:var(--ink-2)}.cov-total small{display:block;font-size:var(--text-2xs)}
 .cov-sum th,.cov-sum td{border-top:2px solid var(--line);background:var(--subtle)}
+@media screen and (max-width:720px){
+  .cov>.table-scroll{--cov-duty:min(40vw,15rem);scroll-padding-inline-start:var(--cov-duty)}
+  .coverage-table th:first-child:not(.dt-sized){position:sticky;inset-inline-start:0;min-width:var(--cov-duty);max-width:var(--cov-duty);padding-inline:var(--space-2)}
+  .coverage-table thead th:first-child{z-index:2}
+  .coverage-table .clamp-2{display:block;-webkit-line-clamp:unset;line-clamp:unset}
+  .coverage-table td{vertical-align:middle}
+}
 .pg-cell .pg-chip{height:auto;min-height:22px;padding:var(--space-0-5);display:flex;flex-direction:column;align-items:center;justify-content:center;line-height:1.15;width:100%}
 .pg-chip b{font-size:var(--text-2xs)}.pg-chip-time{font-family:var(--mono);font-size:var(--text-3xs);font-weight:500}
 /* The view's other properties on a duty (place, service, hours, tags): one line each, cut with … (the chip's name says them all). */
@@ -5069,7 +5070,7 @@ button.hw-item{cursor:pointer}button.hw-item:hover{border-color:var(--accent-hov
 .sd-ym-head{display:flex;align-items:baseline;justify-content:space-between;gap:var(--space-2);margin-bottom:var(--space-1-5)}
 .sd-ym-head h2{margin:0;font-size:var(--text-sm);font-weight:650}
 .sd-yd{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:var(--space-px);font-size:calc((var(--text-3xs) + var(--text-2xs)) / 2);color:var(--muted);text-align:center}
-.sd-yd .sd-yday{min-height:28px;padding:var(--space-0-5) 0;border:0;border-radius:var(--r-sm);background:transparent;color:var(--ink-2);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:var(--space-0-5);cursor:pointer;font:inherit;font-size:calc((var(--text-3xs) + var(--text-2xs)) / 2);line-height:1}
+.sd-yd .sd-yday{min-height:var(--year-day,28px);padding:var(--space-0-5) 0;border:0;border-radius:var(--r-sm);background:transparent;color:var(--ink-2);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:var(--space-0-5);cursor:pointer;font:inherit;line-height:1}
 .sd-yd .sd-yday .sd-dot{width:7px;height:7px}
 .sd-yd .sd-yday:hover{background:var(--hover)}
 .sd-yd .sd-yday[aria-pressed=true]{box-shadow:inset 0 0 0 2px var(--accent);background:var(--accent-soft)}
@@ -5133,10 +5134,15 @@ label.sd-layer:hover{background:var(--accent-soft);outline:2px solid var(--accen
 .sd-mini-axis>span{position:absolute}
 @media(max-width:1180px){.sd-cal>.sd-panel{width:320px}}
 @media(max-width:1050px){.sd-cal>.sd-panel{width:auto}.sd-cal{grid-template-columns:minmax(0,1fr)}.sd-year{grid-template-columns:repeat(3,minmax(0,1fr))}}
-/* Phones: Year's day summary follows the months in the page, not a sheet fixed over December's last weeks. */
-@media(max-width:720px){.page-planner .sd-cal.is-year>.side-panel{position:static;z-index:auto;max-height:none;border-width:1px;border-radius:var(--r-lg);box-shadow:none}}
+/* Keep the day summary below December. */
 @media(max-width:720px){
+  .page-planner .sd-cal.is-year>.side-panel{position:static;z-index:auto;max-height:none;border-width:1px;border-radius:var(--r-lg);box-shadow:none}
+  /* Yield the gutters for seven targets plus a pixel each for fractional edges. */
+  .page.page-planner:has(.sd-year){--year-day:calc(var(--target) + var(--space-px));--year-half:calc(3.5*var(--year-day) + var(--space-px));padding-inline:clamp(0%,50vw - var(--year-half) - var(--space-px),var(--space-4))}
+  .page-planner:has(.sd-year) :is(.planner-toolbar,.sd-ym-head){padding-inline:max(0%,var(--year-half) + var(--space-4) - 50vw)}
   .sd-year{grid-template-columns:minmax(0,1fr)}
+  .sd-yd{column-gap:0}
+  .sd-ym{padding-inline:clamp(var(--space-px),50% - var(--year-half),var(--space-3))}
   .sd-month .rc-cell{padding:var(--space-1) calc(var(--space-1) - var(--space-px));min-height:58px;align-items:stretch}
   .sd-month .rc-date{justify-content:center}
   .sd-month .rc-date .sd-dot{margin-left:0}
@@ -5511,7 +5517,7 @@ button.rc-overlap:focus-visible{outline:2px solid var(--accent);outline-offset:2
   .shell:has(>.dock-panel){grid-template-columns:var(--rail-w) minmax(360px,1fr) min(var(--panel-w,560px),calc(100% - var(--rail-w) - 360px))}
   .shell[data-nav=pinned]:has(>.dock-panel){grid-template-columns:var(--nav-w) minmax(360px,1fr) min(var(--panel-w,560px),calc(100% - var(--nav-w) - 360px))}
 }
-.shell>.dock-panel{grid-column:3;grid-row:1;position:sticky;top:0;height:100vh;height:100dvh;width:100%;max-width:100%;display:flex;flex-direction:column;min-width:0;background:var(--surface);border-left:1px solid var(--line);z-index:750}
+.shell>.dock-panel{grid-column:3;grid-row:1;position:sticky;top:0;height:100vh;height:100dvh;width:100%;max-width:100%;display:flex;flex-direction:column;min-width:0;background:var(--surface);border-inline-start:1px solid var(--line);z-index:750}
 .dock-inner{display:flex;flex-direction:column;flex:1;min-height:0}
 .dock-panel .side-head{min-height:var(--top-h)}
 .dock-panel .side-head h2:focus{outline:none}
@@ -5541,11 +5547,11 @@ button.det-chip.plain:hover{border-color:transparent;text-decoration:underline}
 @media(min-width:901px) and (max-width:1180px){.shell>.dock-panel>.panel-grip{display:block}.shell>.dock-panel .panel-resize-btn{display:inline-grid}}
 @media print{.dock-panel,.panel-resize-btn{display:none!important}}
 @media(max-width:900px){
-  .shell>.dock-panel{position:fixed;inset:0;width:auto;height:auto;border-left:0;z-index:850}
+  .shell>.dock-panel{position:fixed;inset:0;width:auto;height:auto;border-inline-start:0;z-index:850}
   .shell.has-dock-panel>.workspace-shell{visibility:hidden}
 }
-/* Tablets keep the navigation rail (or the pinned navigation) on screen: the panel starts beside it, not under it. */
-@media(min-width:721px) and (max-width:900px){.shell>.dock-panel{left:var(--rail-w)}.shell[data-nav=pinned]>.dock-panel{left:var(--nav-w)}}
+/* Tablets: start beside the sidebar rail/nav. */
+@media(min-width:721px) and (max-width:900px){.shell>.dock-panel{inset-inline-start:var(--rail-w)}.shell[data-nav=pinned]>.dock-panel{inset-inline-start:var(--nav-w)}}
 /* What a side panel has open or points to is highlighted in its list (panelHighlight). Table rows use cell tinting
    rather than a tr outline, which sticky and positioned editable cells slice into stray horizontal rules; cards and
    list items keep an inset ring. */
@@ -7605,10 +7611,10 @@ p.score-line .muted{font-size:calc((var(--text-xs) + var(--text-sm)) / 2)}
 /* B7 signin: the way to the usual address fills the card. */
 .login-go{width:100%;justify-content:center}
 /* FE-B H end */
-/* FE-B P begin: changes to a published rota (B1 Replace on a published session, B2 the change list) */
+/* FE-B P begin: published rota changes */
 .pc-step{display:flex;flex-direction:column;gap:var(--space-3-5);min-width:0}
 .pc-step>.wk-search{flex:none;width:100%}
-.pc-step .segmented{width:100%}
+.pc-step .segmented{width:100%;flex-wrap:wrap}
 .pc-step>.field{display:flex;flex-direction:column;gap:var(--space-1-5)}
 .pc-step .wk-flash .icon-button{margin-left:auto;color:inherit}
 .pc-route{border:0;margin:0;padding:0;min-width:0}
@@ -8148,10 +8154,7 @@ input.switch::before{content:'';position:absolute;inset:min(0px,calc(50% - var(-
   :root .segmented{flex-wrap:wrap;max-width:100%}
   :root .segmented button{flex:1 1 auto;height:auto;max-width:100%;white-space:normal;text-align:center;line-height:1.25;padding:var(--space-1-5) var(--space-2-5)}
   :root :is(.dt-tool:not(.dt-saved),.pv-tab){justify-content:center}
-  /* The Schedule: a day of the Year, a group's heading, a run of empty days and a Coverage cell are 44 px tall. A duty on a
-     person's day is a 44 px square, so the days are wide enough for one and the grid scrolls sideways a little sooner;
-     two duties on a day stack, never sharing a target. */
-  :root :is(.sd-yday,.wk-toggle,.tl-gtoggle,.ag-gap,button.cov-cell){min-height:var(--target)}
+  :root :is(.wk-toggle,.tl-gtoggle,.ag-gap,button.cov-cell){min-height:var(--target)}
   :root .ag-gap{align-items:center}
   /* Where is everyone: a stretch keeps its look and takes the row's height (48 px) as its target; a stretch of a few days
      is narrower than 44 px, so its card also lists the ones folded into it. */
@@ -8241,7 +8244,7 @@ input.switch::before{content:'';position:absolute;inset:min(0px,calc(50% - var(-
   .ops-dot,.status-dot.off::before,.ct-status.off::before,.rc-dot.none,.rc-dot.unchecked{forced-color-adjust:none;background:Canvas;border:1.5px solid GrayText;box-shadow:none}
   .ops-tile.ok .ops-dot{forced-color-adjust:none;background:CanvasText;border:1px solid CanvasText;box-shadow:none}
   .ops-tile.warn .ops-dot,.rc-dot.warn,.dirty-dot{forced-color-adjust:none;background:Canvas;border:2px solid Highlight;box-shadow:none}
-  .ops-tile.err .ops-dot,.rc-dot.err,.connection.offline::before,.nav-dot,.shell[data-nav=rail] .sidebar:not(.peek) .nav button.has-badge::after,.auto-button.has-proposal::after,.note-item:not(.read)::before,.version-pill-dot{forced-color-adjust:none;background:Highlight;border:1px solid CanvasText;box-shadow:none}
+  .ops-tile.err .ops-dot,.rc-dot.err,.connection.offline::before,.nav-dot,.shell[data-nav=rail] .sidebar:not(.peek) .nav button.has-badge::after,.auto-button.has-proposal::after,[data-held-why]::after,.note-item:not(.read)::before,.version-pill-dot{forced-color-adjust:none;background:Highlight;border:1px solid CanvasText;box-shadow:none}
   .version-pill{border:1px solid ButtonText;color:ButtonText}
   .badge,.role-chip,.tag-chip,.code-chip,.rp{border:1px solid CanvasText}
   .rp.except,.tag-chip.rc-not{border:1px dashed CanvasText}

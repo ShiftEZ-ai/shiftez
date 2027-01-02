@@ -20,7 +20,9 @@ const moduleFiles = process.argv.includes('--module-files');
 const assets = path.join(dist, 'assets');
 // The page's script, and the app it opens.
 const entries = ['start.js', 'app.js'];
-const common = {bundle: true, minify: true, logLevel: 'warning', absWorkingDir: compiled, outdir: assets};
+// Keep the Lucide notice inline in the saved page and through both passes of app chunk bundling.
+const bundleOptions = {bundle: true, minify: true, legalComments: 'inline', logLevel: 'warning'};
+const common = {...bundleOptions, absWorkingDir: compiled, outdir: assets};
 const SHARED_CHUNK = /^chunk-[0-9A-Z]{8}\.js$/;
 const MAX_REST_CHUNKS_PER_ENTRY = 2;
 const MAX_TINY_COALESCE_WASTE = 16 * 1024;
@@ -37,7 +39,7 @@ function shortHash(buf) {
 /** Every module's exports: [["dom", ["el", …]], …]. A name two modules share is told apart by its module. */
 async function exportsByModule() {
   const names = (await fs.readdir(compiled)).filter(n => n.endsWith('.js') && !['app.js', 'start.js', 'startup.js'].includes(n));
-  const {metafile} = await build({...common, bundle: false, write: false, metafile: true, format: 'esm', entryPoints: names});
+  const {metafile} = await build({...common, bundle: false, minify: false, write: false, metafile: true, format: 'esm', entryPoints: names});
   return Object.values(metafile.outputs).filter(o => o.exports.length).map(o => [path.basename(o.entryPoint, '.js'), o.exports]);
 }
 /** "a as b, c" as pairs of the name inside and the name outside. */
@@ -218,11 +220,13 @@ function planCoalescing(metafile, ignoreEntries) {
   if (tier0.length > 1) rawGroups.push(tier0);
   if (tier1.length > 1) rawGroups.push(tier1);
   for (const g of restGroups) if (g && g.members.length > 1) rawGroups.push(g.members);
-  // Order groups so dependencies are built before dependents (DAG topological order).
+  // Group into topological DAG waves so independent coalesce bundles run in parallel while preserving exact output.
   const memberToGroup = new Map();
   rawGroups.forEach((members, idx) => members.forEach(m => memberToGroup.set(m, idx)));
   const groupKeys = rawGroups.map((_, i) => String(i));
-  const groupDeps = k => {
+  const revMap = new Map(groupKeys.map(k => [k, []]));
+  const indeg = new Map();
+  for (const k of groupKeys) {
     const out = new Set();
     for (const m of rawGroups[Number(k)]) {
       for (const d of byName.get(m).stat) {
@@ -230,12 +234,27 @@ function planCoalescing(metafile, ignoreEntries) {
         if (dg !== undefined && String(dg) !== k) out.add(String(dg));
       }
     }
-    return [...out];
-  };
-  const orderedGroups = topoSort(groupKeys, groupDeps).map(k =>
-    topoSort(rawGroups[Number(k)], n => byName.get(n).stat, startOrder)
-  );
-  return {byName, orderedGroups};
+    indeg.set(k, out.size);
+    for (const dep of out) revMap.get(dep).push(k);
+  }
+  const orderedWaves = [];
+  let wave = groupKeys.filter(k => indeg.get(k) === 0).sort();
+  while (wave.length) {
+    orderedWaves.push(wave.map(k => topoSort(rawGroups[Number(k)], n => byName.get(n).stat, startOrder)));
+    const next = [];
+    for (const k of wave) {
+      for (const dependent of revMap.get(k)) {
+        const d = indeg.get(dependent) - 1;
+        indeg.set(dependent, d);
+        if (d === 0) next.push(dependent);
+      }
+    }
+    wave = next.sort();
+  }
+  if (orderedWaves.reduce((n, w) => n + w.length, 0) !== groupKeys.length) {
+    throw new Error('bundle_web: cycle detected in coalesce group graph');
+  }
+  return {byName, orderedWaves};
 }
 
 /** Coalesce Pass-1 shared chunks into tiered bundles in memory, returning final {jsFiles, mapFiles}. */
@@ -246,64 +265,66 @@ async function coalesceBundle(outputFiles, metafile, ignoreEntries, withMaps) {
     if (name.endsWith('.map')) mapFiles.set(name, file.contents);
     else jsFiles.set(name, file.contents);
   }
-  const {byName, orderedGroups} = planCoalescing(metafile, ignoreEntries);
-  if (!orderedGroups.length) return {jsFiles, mapFiles};
+  const {byName, orderedWaves} = planCoalescing(metafile, ignoreEntries);
+  if (!orderedWaves.length) return {jsFiles, mapFiles};
 
   const rewrites = new Map(); // oldName -> {to, prefix}
-  for (const members of orderedGroups) {
-    const memberSet = new Set(members);
-    const localContents = new Map();
-    for (const m of members) {
-      let text = Buffer.from(jsFiles.get(m)).toString('utf8');
-      text = rewriteChunkImports(text, rewrites);
-      if (withMaps && mapFiles.has(m + '.map')) {
-        const b64 = Buffer.from(mapFiles.get(m + '.map')).toString('base64');
-        text += `\n//# sourceMappingURL=data:application/json;base64,${b64}`;
+  for (const wave of orderedWaves) {
+    const builtWave = await Promise.all(wave.map(async members => {
+      const memberSet = new Set(members);
+      const localContents = new Map();
+      for (const m of members) {
+        let text = Buffer.from(jsFiles.get(m)).toString('utf8');
+        text = rewriteChunkImports(text, rewrites);
+        if (withMaps && mapFiles.has(m + '.map')) {
+          const b64 = Buffer.from(mapFiles.get(m + '.map')).toString('base64');
+          text += `\n//# sourceMappingURL=data:application/json;base64,${b64}`;
+        }
+        localContents.set(m, text);
       }
-      localContents.set(m, text);
+      const entryLines = members.map((m, idx) => {
+        const exps = byName.get(m).exports;
+        if (!exps.length) return `import "./${m}";`;
+        return `export {${exps.map(e => `${e} as _${idx}_${e}`).join(',')}} from "./${m}";`;
+      }).join('\n');
+      const virtualEntry = '__coalesce_entry__.js';
+      const res = await build({
+        ...bundleOptions,
+        format: 'esm',
+        write: false,
+        sourcemap: withMaps ? 'external' : false,
+        sourcesContent: false,
+        entryPoints: [virtualEntry],
+        outfile: 'merged.js',
+        plugins: [{
+          name: 'coalesce-group',
+          setup(b) {
+            b.onResolve({filter: /.*/}, args => {
+              if (args.path === virtualEntry) return {path: virtualEntry, namespace: 'coalesce'};
+              const base = path.basename(args.path);
+              if (args.path.startsWith('./') && memberSet.has(base)) return {path: base, namespace: 'coalesce'};
+              return {path: args.path, external: true};
+            });
+            b.onLoad({filter: /.*/, namespace: 'coalesce'}, args => ({
+              contents: args.path === virtualEntry ? entryLines : localContents.get(args.path),
+              loader: 'js',
+            }));
+          },
+        }],
+      });
+      const jsOut = res.outputFiles.find(f => f.path.endsWith('.js'));
+      const mapOut = res.outputFiles.find(f => f.path.endsWith('.js.map'));
+      return {members, jsOut, mapOut, newName: `chunk-${shortHash(jsOut.contents)}.js`};
+    }));
+    for (const {members, jsOut, mapOut, newName} of builtWave) {
+      for (const m of members) {
+        jsFiles.delete(m);
+        mapFiles.delete(m + '.map');
+      }
+      jsFiles.set(newName, jsOut.contents);
+      if (withMaps && mapOut) mapFiles.set(newName + '.map', mapOut.contents);
+      members.forEach((m, idx) => rewrites.set(m, {to: newName, prefix: `_${idx}_`}));
     }
-    const entryLines = members.map((m, idx) => {
-      const exps = byName.get(m).exports;
-      if (!exps.length) return `import "./${m}";`;
-      return `export {${exps.map(e => `${e} as _${idx}_${e}`).join(',')}} from "./${m}";`;
-    }).join('\n');
-    const virtualEntry = '__coalesce_entry__.js';
-    const res = await build({
-      bundle: true,
-      minify: true,
-      format: 'esm',
-      write: false,
-      logLevel: 'warning',
-      sourcemap: withMaps ? 'external' : false,
-      sourcesContent: false,
-      entryPoints: [virtualEntry],
-      outfile: 'merged.js',
-      plugins: [{
-        name: 'coalesce-group',
-        setup(b) {
-          b.onResolve({filter: /.*/}, args => {
-            if (args.path === virtualEntry) return {path: virtualEntry, namespace: 'coalesce'};
-            const base = path.basename(args.path);
-            if (args.path.startsWith('./') && memberSet.has(base)) return {path: base, namespace: 'coalesce'};
-            return {path: args.path, external: true};
-          });
-          b.onLoad({filter: /.*/, namespace: 'coalesce'}, args => ({
-            contents: args.path === virtualEntry ? entryLines : localContents.get(args.path),
-            loader: 'js',
-          }));
-        },
-      }],
-    });
-    const jsOut = res.outputFiles.find(f => f.path.endsWith('.js'));
-    const mapOut = res.outputFiles.find(f => f.path.endsWith('.js.map'));
-    const newName = `chunk-${shortHash(jsOut.contents)}.js`;
-    for (const m of members) {
-      jsFiles.delete(m);
-      mapFiles.delete(m + '.map');
-    }
-    jsFiles.set(newName, jsOut.contents);
-    if (withMaps && mapOut) mapFiles.set(newName + '.map', mapOut.contents);
-    members.forEach((m, idx) => rewrites.set(m, {to: newName, prefix: `_${idx}_`}));
   }
   // Rewrite imports in all remaining non-merged files (entries, dynamic chunks, all-modules.js).
   const mergedNames = new Set([...rewrites.values()].map(r => r.to));
@@ -315,6 +336,18 @@ async function coalesceBundle(outputFiles, metafile, ignoreEntries, withMaps) {
   }
   return {jsFiles, mapFiles};
 }
+
+// Overlap independent assets (startup.js and CSS minification) with the main module graph bundle.
+const startupTask = fs.stat(path.join(compiled, 'startup.js')).then(
+  () => build({...common, format: 'iife', entryPoints: ['startup.js']}),
+  () => null,
+);
+const cssTask = (async () => {
+  const styles = (await fs.readdir(assets)).filter(n => n.endsWith('.css')).map(n => path.join(assets, n));
+  if (!styles.length) return;
+  await Promise.all(styles.map(async file => fs.writeFile(file, rewrite(await fs.readFile(file, 'utf8')))));
+  await build({...common, bundle: false, allowOverwrite: true, entryPoints: styles});
+})();
 
 const bundle = {...common, format: 'esm', splitting: true, chunkNames: '[name]-[hash]'};
 if (moduleFiles) {
@@ -329,36 +362,45 @@ if (moduleFiles) {
   // The source maps stay out of the bundle: a CPU budget test reads which module a function came from.
   const maps = path.join(dist, 'maps');
   await fs.mkdir(maps);
-  for (const [name, contents] of jsFiles) await fs.writeFile(path.join(assets, name), contents);
-  for (const [name, contents] of mapFiles) await fs.writeFile(path.join(maps, name), contents);
   // Each module's file imports only the bundle files its own names live in. The entry above says which: it imports each
   // name from its file. A module the app never loads is in the entry itself.
   const exporter = Buffer.from(jsFiles.get(all + '.js')).toString('utf8'), home = new Map(), inside = new Map();
   for (const [, names, file] of exporter.matchAll(/\bimport\{([^}]*)\}from"([^"]+)"/g))
     for (const [a, b] of pairs(names)) home.set(b, [file, a]);
   for (const [a, b] of pairs(exporter.slice(exporter.lastIndexOf('export{') + 7, exporter.lastIndexOf('}')))) inside.set(b, a);
-  await Promise.all(modules.map(([m, names]) => fs.writeFile(path.join(assets, m + '.js'), names.map(name => {
-    const [file, there] = home.get(inside.get(`${m}$${name}`)) ?? [`./${all}.js`, `${m}$${name}`];
-    return `export{${there} as ${name}}from"${file}";\n`;
-  }).join(''))));
+  await Promise.all([
+    ...[...jsFiles].map(([name, contents]) => fs.writeFile(path.join(assets, name), contents)),
+    ...[...mapFiles].map(([name, contents]) => fs.writeFile(path.join(maps, name), contents)),
+    ...modules.filter(([m]) => m !== 'schedule_page').map(([m, names]) => fs.writeFile(path.join(assets, m + '.js'), names.map(name => {
+      const [file, there] = home.get(inside.get(`${m}$${name}`)) ?? [`./${all}.js`, `${m}$${name}`];
+      return `export{${there} as ${name}}from"${file}";\n`;
+    }).join(''))),
+  ]);
 } else {
   const {outputFiles, metafile} = await build({...bundle, write: false, metafile: true, entryPoints: entries});
   const {jsFiles} = await coalesceBundle(outputFiles, metafile, new Set(), false);
-  for (const [name, contents] of jsFiles) await fs.writeFile(path.join(assets, name), contents);
+  await Promise.all([...jsFiles].map(([name, contents]) => fs.writeFile(path.join(assets, name), contents)));
 }
 
-// Whole in one file each, apart from the app's: the classic script before the module graph (issue 3273), and the program
-// a saved schedule page carries (page_file.ts).
-for (const [name, format] of [['startup.js', 'iife'], ['schedule_page.js', 'esm']])
-  if (await fs.stat(path.join(compiled, name)).catch(() => null)) await build({...common, format, entryPoints: [name]});
-const styles = (await fs.readdir(assets)).filter(n => n.endsWith('.css')).map(n => path.join(assets, n));
-await Promise.all(styles.map(async file => fs.writeFile(file, rewrite(await fs.readFile(file, 'utf8')))));
-await build({...common, bundle: false, allowOverwrite: true, entryPoints: styles});
+// Whole in one file apart from the app's: the program a saved schedule page carries (page_file.ts).
+const schedulePageTask = fs.stat(path.join(compiled, 'schedule_page.js')).then(
+  () => build({...common, format: 'esm', entryPoints: ['schedule_page.js']}),
+  () => null,
+);
+await Promise.all([startupTask, cssTask, schedulePageTask]);
 
+// Production builds (no --module-files) compress at max Brotli quality (11); local/CI test builds use quality 8
+// (~10x faster while staying strictly smaller than gzip across all assets). Schedule largest files first (LPT).
 const brotli = promisify(zlib.brotliCompress), {constants: z} = zlib;
-await Promise.all((await fs.readdir(assets, {recursive: true})).filter(n => /\.(js|css)$/.test(n) && n !== 'sw.js').map(async n => {
-  const file = path.join(assets, n), data = await fs.readFile(file);
-  const packed = await brotli(data, {params: {[z.BROTLI_PARAM_QUALITY]: z.BROTLI_MAX_QUALITY,
+const brotliQuality = moduleFiles ? 8 : z.BROTLI_MAX_QUALITY;
+const compressible = (await fs.readdir(assets, {recursive: true})).filter(n => /\.(js|css)$/.test(n) && n !== 'sw.js');
+const buffers = await Promise.all(compressible.map(async n => {
+  const file = path.join(assets, n);
+  return {file, data: await fs.readFile(file)};
+}));
+buffers.sort((a, b) => b.data.length - a.data.length);
+await Promise.all(buffers.map(async ({file, data}) => {
+  const packed = await brotli(data, {params: {[z.BROTLI_PARAM_QUALITY]: brotliQuality,
     [z.BROTLI_PARAM_LGWIN]: z.BROTLI_MAX_WINDOW_BITS, [z.BROTLI_PARAM_SIZE_HINT]: data.length}});
   if (packed.length < data.length) await fs.writeFile(file + '.br', packed);
 }));

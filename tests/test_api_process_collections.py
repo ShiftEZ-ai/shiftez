@@ -65,3 +65,8 @@ def test_an_app_in_another_process_leaves_its_collections_alone(h):
     finally:
         app.state.engine.dispose()
     assert gc.get_threshold() == threshold and gc.get_freeze_count() <= frozen
+
+
+def test_a_test_worker_collects_like_an_api_process():
+    assert gc.get_threshold()[2] == MIDDLE_COLLECTIONS_BETWEEN_FULL
+    assert gc.get_freeze_count() > 0

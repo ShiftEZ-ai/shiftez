@@ -12,7 +12,7 @@ from apps.api.auth import digest, require_role
 from apps.api.errors import Problem, require, unique_violation
 from apps.api.serialization import (VALIDATION_PRIORITY_KEY, record, job_record, job_progress_record, json_value,
                                     generation_defaults_record, progress_stage)
-from apps.api.serialization import (damaged_generation_context, job_result_with_reconciliation,
+from apps.api.serialization import (damaged_generation_context, job_result_with_reconciliation, linked_quota,
                                     retain_job_reconciliation, valid_proposal_edits, valid_run_selection)
 from apps.api.snapshots import (currency_hint, currency_match, domain_snapshot,
                                 preparation_stamp, prepared_event_currency_matches,
@@ -304,17 +304,17 @@ def create_job(db, actor, command, settings):
         from . import planning as planning_service
         from .planning_groups import unrestricted
         from .workspace_access import require_edit
-        auto_closed_ids = []
-        if (workspace.status == 'draft' and workspace.archived_at is None
-                and planning_service._department_has_absence_closure_policy(db, actor.department_id)):
+        reconciled = {}
+        if (planning_service._department_has_absence_closure_policy(db, actor.department_id)
+                or db.scalar(select(m.Shift.id).where(m.Shift.workspace_id == workspace.id,
+                                                       m.Shift.auto_closed.is_(True)).limit(1))):
             access = require_edit(db, actor, workspace)
             if unrestricted(db, actor, access):
                 reconciled = planning_service.apply_automatic_closures(
                     db, actor, workspace, shift_ids=value.session_ids or None, emit_audit=True)
-                auto_closed_ids = reconciled.get('closed_shift_ids') or []
-        if auto_closed_ids:
+        if reconciled.get('applied_count'):
             if value.session_ids:
-                closed = set(auto_closed_ids)
+                closed = set(reconciled['closed_shift_ids'])
                 remaining = [sid for sid in value.session_ids if sid not in closed]
                 # An empty request means the entire draft. Refuse atomically instead of widening the selection.
                 require(remaining, 'INVALID_SCOPE',
@@ -327,8 +327,9 @@ def create_job(db, actor, command, settings):
                     group_metadata['generation_scope_source'] = identity['source_digest']
         queued = queue_generation_request(db, actor, workspace, value, settings, defaults, options, baseline, identity,
                                           group_metadata, engine=engine)
-        if auto_closed_ids:
-            queued = {**queued, 'auto_closed_shift_ids': auto_closed_ids}
+        for key in ('closed_shift_ids', 'reopened_shift_ids', 'closure_review_shift_ids'):
+            if reconciled.get(key):
+                queued['auto_' + key] = reconciled[key]
         return queued
     # Validation is a durable request for the worker to read the current rota.
     # Do not materialise the complete domain snapshot in the command writer: on
@@ -1082,8 +1083,8 @@ def frozen_toolchain_stale(snapshot, *, result=None, captured_limit_only=False):
 
     The one toolchain check Continue, the worker, Apply and history share. It uses the run's captured quota limit,
     or the current limit for a legacy run that captured none (history's projection passes captured_limit_only).
-    Only a snapshot with no ``input_manifest`` key at all and no retained proof of one is left to the compiler and
-    algorithm checks: a request still deferred before its first preparation, or a legacy row. Every manifest writer
+    A snapshot without an input manifest or retained proof of one can still be a deferred request or a
+    legacy run. Frozen linked quotas require evidence of complete draft history. Every manifest writer
     has recorded ``components.toolchain`` since the first format, so a present manifest that is null, partial or of
     another shape is stale, and so is a missing manifest whose launch provenance recorded a toolchain or build
     digest. A corrupt row fails closed instead of raising inside a claim that also serves other jobs."""
@@ -1097,7 +1098,9 @@ def frozen_toolchain_stale(snapshot, *, result=None, captured_limit_only=False):
     if inconsistent_launch(snapshot, result, saved, projected=captured_limit_only):
         return True
     if not saved:
-        return False
+        # A deferred request acquires current sources on lease. A frozen legacy
+        # linked quota has no proof that it included the complete history.
+        return bool((snapshot.get('_linked_quota') or linked_quota(snapshot)) and not snapshot.get('_deferred_generation'))
     limit = snapshot.get('quota_policy_limit')
     if limit is None and not captured_limit_only:
         limit = quota_policy_limit()

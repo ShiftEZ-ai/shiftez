@@ -51,6 +51,18 @@ def test_timeline_staff_hides_template_labels_in_nested_conflicts_but_coordinato
     assert data == before
 
 
+def assert_explains_only_the_moved_person(h, snapshot, explain_open_place):
+    """The preview asks for fill explanations of findings about the moved person or their duties, and no others."""
+    own, other = h.seed['people'][:2]
+    duty = next(shift['id'] for shift in snapshot['shifts']
+                if any(row['person_id'] == own for row in shift['participants']))
+    assert explain_open_place({'person_id': own})
+    assert explain_open_place({'person_id': None, 'shift_id': duty})
+    assert explain_open_place({'person_id': None, 'shift_id': m.uid(), 'detail': {'affected_shift_ids': [duty]}})
+    assert not explain_open_place({'person_id': other, 'shift_id': duty})
+    assert not explain_open_place({'person_id': None, 'shift_id': m.uid()})
+
+
 def rotation_move_preview(h, monkeypatch):
     data = overlapping_data(h)
     own = h.seed['people'][0]
@@ -77,8 +89,9 @@ def test_staff_rotation_preview_reports_only_new_overlaps_then_hides_template_la
     preview, _ = rotation_move_preview(h, monkeypatch)
     evaluate, evaluated = timeline_commands.evaluate, []
 
-    def record_findings(snapshot):
-        result = evaluate(snapshot)
+    def record_findings(snapshot, *, explain_open_place):
+        assert_explains_only_the_moved_person(h, snapshot, explain_open_place)
+        result = evaluate(snapshot, explain_open_place=explain_open_place)
         evaluated.append(result['findings'])
         return result
 
@@ -127,8 +140,9 @@ def test_staff_rotation_preview_conflicts_use_full_closure_inputs_then_hide_temp
     preview, source = rotation_move_preview(h, monkeypatch)
     evaluate = timeline_commands.evaluate
 
-    def new_overlap(snapshot):
-        result = evaluate(snapshot)
+    def new_overlap(snapshot, *, explain_open_place):
+        assert_explains_only_the_moved_person(h, snapshot, explain_open_place)
+        result = evaluate(snapshot, explain_open_place=explain_open_place)
         # Exercise disclosure for a new overlap by making it absent only from the baseline findings.
         if any(row['id'] == source.id and row['starts_on'] == source.starts_on.isoformat()
                for row in snapshot['rotations']):

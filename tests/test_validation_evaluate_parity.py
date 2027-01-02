@@ -1,16 +1,17 @@
 """evaluate() keeps session answers for one call only: same results as asking every question again, nothing left over."""
 import copy
-from datetime import timedelta
+from datetime import date, timedelta
 import gc
 import pickle
 
 import pytest
 
 from packages.contracts.schemas import PolicyDefinition
-from packages.domain import conditions, finding_causes, validation
+from packages.domain import conditions, finding_causes, request_leave_provenance, validation
 from packages.domain.conditions import EvaluationSnapshot, scope_matches_throughout
 from packages.domain.time import aware
 from packages.domain.validation_scope import bounded_assignment_scope
+from tests.fact_guard import snapshots_released
 from tests.golden_checks import place
 from tests.synthetic_departments import seed_synthetic
 from tests.test_validation_score_wave2_equivalence import _id, _rich_department
@@ -216,6 +217,16 @@ def test_copies_of_the_working_copy_start_without_its_answers():
         snapshot.view(locations={})
 
 
+def test_snapshot_guard_distinguishes_caller_owned_and_leaked_working_copies():
+    data, _ = varied_department()
+    caller = EvaluationSnapshot(data)
+    with snapshots_released():
+        assert validation.evaluate(caller)['findings']
+    with pytest.raises(AssertionError, match='1 new evaluation snapshot'), snapshots_released():
+        retained = EvaluationSnapshot(caller)
+    assert retained is not caller
+
+
 def test_facts_stay_fixed_and_everything_is_freed_when_the_check_returns(monkeypatch):
     data, _ = varied_department()
     data['_current_safety_scope_inputs'] = {'locations': data['locations']}
@@ -226,24 +237,22 @@ def test_facts_stay_fixed_and_everything_is_freed_when_the_check_returns(monkeyp
         if type(facts) is EvaluationSnapshot:
             owned.append(facts.fact_token == conditions._fact_token(facts))
         return original(cache, facts)
-    with monkeypatch.context() as patch:
-        for module in (conditions, validation):
-            patch.setattr(module, 'bound_fact_cache', checked)
-        validation.evaluate(data)
-    assert owned and all(owned)
 
     def left_over():
-        return [row for row in gc.get_objects() if type(row) is EvaluationSnapshot
-                or type(row) is dict and '_supervision_commitments' in row and row.get('people') is data['people']]
-    validation.evaluate(data)  # Imports and process-wide constants first.
-    gc.collect()
-    gc.disable()
-    try:
+        return [row for row in gc.get_objects()
+                if type(row) is dict and '_supervision_commitments' in row and row.get('people') is data['people']]
+
+    with snapshots_released():
+        with monkeypatch.context() as patch:
+            for module in (conditions, validation):
+                patch.setattr(module, 'bound_fact_cache', checked)
+            validation.evaluate(data)
+        assert owned and all(owned)
+        validation.evaluate(data)  # Imports and process-wide constants first.
+        gc.collect()
         assert not left_over()
         result = validation.evaluate(data)
         assert result['findings'] and not left_over()
-    finally:
-        gc.enable()
 
 
 def test_cause_explanations_share_the_answers_only_of_their_own_check():
@@ -251,3 +260,80 @@ def test_cause_explanations_share_the_answers_only_of_their_own_check():
     snapshot = EvaluationSnapshot({**data, '_person_rows': validation.index_person_rows(data)})
     assert finding_causes.FindingCauses(snapshot).data.scope_answers is snapshot.scope_answers
     assert type(finding_causes.FindingCauses(dict(snapshot)).data) is dict
+
+
+def test_leave_times_prepared_once_and_status_checked_only_for_overlaps(monkeypatch):
+    start = aware('2026-10-01T08:00Z')
+    rows = [{'id': str(i), 'person_id': 'p', 'start': (start + timedelta(days=i)).isoformat(),
+             'end': (start + timedelta(days=i, hours=1)).isoformat()} for i in range(12)]
+    data = {'availability': rows, 'rotations': [], '_coverage_availability_cache': {}}
+    snapshot = EvaluationSnapshot({**data, '_person_rows': validation.index_person_rows(data)})
+    statuses, times = [], []
+    status = request_leave_provenance.effective_status
+
+    def checked(row, at):
+        statuses.append((row['id'], at))
+        return status(row, at)
+
+    def normalized(value):
+        times.append(value)
+        return aware(value)
+
+    monkeypatch.setattr(request_leave_provenance, 'effective_status', checked)
+    monkeypatch.setattr(validation, 'aware', normalized)
+    for i in range(72):
+        a = start + timedelta(hours=4 * i)
+        assert validation.available_for_coverage(snapshot, 'p', a, a + timedelta(hours=4)) is (i % 6 != 0)
+    assert (len(times), len(statuses)) == (24, 12)
+    assert statuses == [(row['id'], aware(row['start'])) for row in rows]
+
+
+def test_leave_clips_order_retirements_and_overrides_across_repeated_hour():
+    # London's 01:30 happens twice. Ask about the later instant first, at retirement.
+    first = aware('2026-10-25T01:30:00+01:00')
+    second = aware('2026-10-25T01:30:00+00:00')
+    end = second + timedelta(hours=1)
+    leave = {'person_id': 'p', 'kind': 'approved_leave', 'start': '2026-10-25T01:00+01:00', 'end': end}
+    rows = [
+        dict(leave, id='later', start=second),
+        dict(leave, id='unknown', unresolved=True, effective_until=second.isoformat()),
+        dict(leave, id='retired', effective_until=date(2026, 10, 25)),
+        dict(leave, id='withdrawn', retracted=True),
+        dict(leave, id='earlier', end=first),
+        dict(leave, id='hard', start=second, kind='external_commitment'),
+        dict(leave, id='other', person_id='q'),
+    ]
+    data = {'organisation': {'timezone': 'Europe/London'}, 'availability': rows,
+            'rotations': [{'id': 'away', 'person_id': 'p', 'department_available': False,
+                           'starts_on': '2026-10-25', 'ends_on': '2026-10-26'}]}
+    before = copy.deepcopy(data)
+    snapshot = EvaluationSnapshot({**data, '_person_rows': validation.index_person_rows(data),
+                                   '_coverage_availability_cache': {}})
+    for a, b, expected in [(second, end, [(0, second, end), (5, second, end)]),
+                           (first, second, [(1, first, second)]),
+                           (first, end, [(0, second, end), (1, first, end), (5, second, end)])]:
+        matches = list(validation.unavailability_overlaps(snapshot, 'p', a, b))
+        assert matches == list(validation.unavailability_overlaps(data, 'p', a, b))
+        assert matches == [(rows[i], lo, hi) for i, lo, hi in expected]
+        assert all(row is rows[i] for (row, _, _), (i, _, _) in zip(matches, expected, strict=True))
+        assert not validation.available_for_coverage(snapshot, 'p', a, b)
+        assert validation.available_for_coverage(snapshot, 'p', a, b, override_reason='Approved') is (b == second)
+        facts = snapshot['_coverage_availability_cache']['p', a, b]
+        assert [dict(fact)['record_id'] for fact in facts] == ['away', *(rows[i]['id'] for i, _, _ in expected)]
+    assert data == before
+
+
+def test_leave_edits_recheck_full_findings_and_coverage_against_uncached_evaluation(monkeypatch):
+    data = _rich_department(n_people=6, n_days=2, shifts_per_day=2, include_rot_leave=False)
+    shift = data['shifts'][0]
+    pid = shift['participants'][0]['person_id']
+    leave = {'id': _id('parity:leave'), 'person_id': pid, 'kind': 'approved_leave',
+             'start': shift['end'], 'end': data['shifts'][1]['end']}
+    data['availability'] = [leave]
+    for start, blocked in [(shift['end'], False), (shift['start'], True), (shift['end'], False)]:
+        leave.update(start=start, unresolved=blocked)
+        checked = assert_same_as_reference(data, monkeypatch, session_parts=True)
+        blockers = [row for row in checked['findings'] if row['code'] == 'UNAVAILABLE'
+                    and row['person_id'] == pid and row['shift_id'] == shift['id']]
+        assert bool(blockers) is blocked
+        assert checked['coverage']

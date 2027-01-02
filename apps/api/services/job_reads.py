@@ -35,12 +35,20 @@ def job_stamp(db, *, department_id=None, workspace_id=None, now=None, history=No
     filters, offset, limit = history
     stamp = totals.subquery()
     versions = history_versions(db)
-    page = select(*versions, case((m.Job.kind == 'generation', m.Job.workspace_id)).label('run_workspace_id'),
+    sqlite = db.get_bind().dialect.name == 'sqlite'
+    page = select(*([] if sqlite else versions),
+                  case((m.Job.kind == 'generation', m.Job.workspace_id)).label('run_workspace_id'),
                   m.Job.id, m.Job.revision, m.Job.attempts,
                   m.Job.created_at, m.Job.seq).where(*filters).order_by(
                       m.Job.created_at.desc(), m.Job.seq.desc()).offset(offset).limit(limit).subquery()
-    rows = db.execute(select(stamp, page.c.run_workspace_id, page.c.id, page.c.revision, page.c.attempts, *(page.c[v.name] for v in versions))
-                      .select_from(stamp.outerjoin(page, true()))
+    query = select(stamp, page.c.run_workspace_id, page.c.id, page.c.revision, page.c.attempts).select_from(
+        stamp.outerjoin(page, true()))
+    if sqlite:
+        # SQLite can hash every candidate before sorting. Look up only the page's generation rows after LIMIT.
+        query = query.outerjoin(m.Job, and_(m.Job.id == page.c.id, scope, page.c.run_workspace_id.is_not(None)))
+    else:
+        versions = [page.c[v.name] for v in versions]
+    rows = db.execute(query.add_columns(*versions)
                       .order_by(page.c.created_at.desc(), page.c.seq.desc())).all()
     return tuple(rows[0][:5]), [tuple(row[6:]) for row in rows if row[6] is not None], {row[5] for row in rows if row[5]}
 
@@ -324,6 +332,35 @@ def reconciliation_column():
     return _RECONCILIATION_COLUMN
 
 
+def recover_quota_links(db, rows):
+    """Older projections lack the linked-quota flag. Recover it once per page
+    only for runs that could still be current without a manifest.
+    """
+    from packages.domain.generation import scheduler_version_stale
+
+    pending = {(ident, revision, attempts): snapshot for ident, revision, attempts, kind, snapshot in rows
+               if kind == 'generation' and snapshot.get('generation_engine') in ('cp_sat', 'legacy')
+               and not snapshot.get('_deferred_generation') and 'input_manifest' not in snapshot
+               and type(snapshot.get('_linked_quota')) is not bool and not scheduler_version_stale(snapshot, {})}
+    if not pending:
+        return
+    job, source = m.Job, m.Job.input_snapshot
+
+    def kind_at(*path):
+        if db.get_bind().dialect.name == 'sqlite':
+            return func.json_type(source, '$.' + '.'.join(path))
+        return func.json_typeof(source[path])
+
+    quota = kind_at('quota_context').is_not(None)
+    linked = or_(kind_at('context_draft') != 'null', kind_at('workspace', 'context_draft_id') != 'null')
+    versions = tuple_(job.id, job.revision, job.attempts)
+    known = dict(db.execute(select(job.id, and_(quota, linked.is_(True))).where(
+        versions.in_(list(pending)), job.kind == 'generation')).all())
+    for (ident, _, _), snapshot in pending.items():
+        # A different lease cannot vouch for the older run.
+        snapshot['_linked_quota'] = known.get(ident, True)
+
+
 def projected_job_metadata(db, classified):
     legacy = private_results(db, [(job, state) for job, state, _ in classified])
     receipts = retained_reconciliations(db, classified)
@@ -351,6 +388,8 @@ def projected_job_metadata(db, classified):
                 result['reconciliation'] = reconciliation_metadata(receipt)
             projection['result'] = result
         projections[job.id] = projection
+    recover_quota_links(db, ((job.id, job.revision, job.attempts, job.kind, projections[job.id]['input_snapshot'])
+                             for job, _, _ in classified))
     return projections
 
 
@@ -413,6 +452,9 @@ def _build_status_metadata_query(dialect_name, has_version):
 
     def at(*path):
         """One value of the read metadata. A JSON null reads as absent here: `metadata_type` tells them apart."""
+        if sqlite and path == ('input_snapshot', '_linked_quota'):
+            # JSON_EXTRACT coerces booleans to integers, losing the proof's type.
+            return m.Job.read_metadata.op('->', return_type=JSON)('$.' + '.'.join(path))
         if len(path) < 2 or path[0] not in parts:
             return m.Job.read_metadata[path]
         value = parts[path[0]][path[1]]
@@ -501,6 +543,7 @@ def status_metadata(db, job_id, *, version=None):
         snapshot['generation_engine'] = None
     if manifest_type is not None:
         snapshot['input_manifest'] = {'components': {'toolchain': saved}, 'token': token} if saved else {}
+    recover_quota_links(db, [(job_id, revision, attempts, kind, snapshot)])
 
     def launch_projection(parts):
         launch_type, generation_type, tool_type, tools, build_type, build = parts
@@ -714,10 +757,13 @@ def proposals(db, actor, workspaces):
     base = select(m.Job, superseded_flag(db, m.Job), result_state_column(db), reconciliation_column()).options(fields)
     if len(drafts) == 1:
         wid = next(iter(drafts))
-        rows = db.execute(base.where(
+        # SQLite can evaluate the correlated supersession checks for every row it sorts.
+        # Pick the ID first, then inspect just that run in the same statement.
+        latest = select(m.Job.id).where(
             m.Job.department_id == actor.department_id, m.Job.workspace_id == wid,
             m.Job.kind == 'generation', m.Job.status == 'succeeded'
-        ).order_by(m.Job.created_at.desc(), m.Job.seq.desc()).limit(1)).all()
+        ).order_by(m.Job.created_at.desc(), m.Job.seq.desc()).limit(1).correlate(None).scalar_subquery()
+        rows = db.execute(base.where(m.Job.id == latest)).all()
     else:
         ranked = select(m.Job.id, func.row_number().over(partition_by=m.Job.workspace_id,
             order_by=(m.Job.created_at.desc(), m.Job.seq.desc())).label('position')).where(

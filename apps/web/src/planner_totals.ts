@@ -1,10 +1,11 @@
-import {PLANNER_TOTAL_MEASURES,type PlannerTotal,type TimeOfDay} from './generated.js';
+import {CONDITION_FIELD_DEFINITIONS,PLANNER_TOTAL_MEASURES,type PlannerTotal,type TimeOfDay} from './generated.js';
 import {dayRange,labelOf,toLocal,type Choice} from './dom.js';
 import {lastIncludedDate} from './date_picker.js';
 import {addDays,isWeekend} from './planner_logic.js';
 import {timeOfDayAt} from './times_of_day.js';
 import {participantSessionUnits} from './schedule_data.js';
 import {alsoOver} from './findings.js';
+import {targetNote} from './load_bar.js';
 import type {QuotaRow,ScopeTree} from './quotas.js';
 import type {Row} from './types.js';
 
@@ -114,6 +115,18 @@ export function indexQuotas(rows:readonly QuotaRow[],days:readonly string[],rota
   }
   return lookup;
 }
+/** What a scope asks of a person (and which of a rule's lines holds for them), never of a duty. */
+const OF_PERSON=new Set<string>([...CONDITION_FIELD_DEFINITIONS.filter(f=>!f.session).map(f=>f.key),'tags','outranked_by','own_line_of']);
+const ofPerson=(t:ScopeTree|null|undefined):boolean=>!t||(t.conditions?t.conditions.every(ofPerson):!!t.field&&OF_PERSON.has(t.field));
+const unset=(v:unknown)=>v===null||v===undefined||v===false||Array.isArray(v)&&!v.length;
+/** A scope written out as the whole week, all day long, is no limit. */
+const wholeWeek=(k:string,v:unknown)=>k==='weekdays'?Array.isArray(v)&&new Set(v).size===7:k==='start_time'?v==='00:00':k==='end_time'&&v==='24:00';
+/** Whether a quota counts every duty of whoever it is for. One of some duties (a clinic's, a weekday's, overtime alone or all but it) is never set against all of
+ *  them; anything not known to be of the person alone counts as such a limit. */
+export const countsEvery=(r:QuotaRow)=>r.overtime==='include'&&unset(r.assignment_type_ids)&&unset(r.participation)
+  &&Object.entries(r.scope||{}).every(([k,v])=>k==='conditions'?ofPerson(v as ScopeTree|null):unset(v)||wholeWeek(k,v)||OF_PERSON.has(k)||OF_PERSON.has(k+'s'));
+/** A target as the exported page has it: the check's own pair, what lowered it, and whether it is of some duties only. */
+export const pageTarget=(person_id:string,row:QuotaRow,period:string)=>({person_id,have:row.actual,amount:row.amount,period,...targetNote(row),some:!countsEvery(row)});
 const settled=(r:QuotaRow)=>r.status==='excepted'||r.status==='unresolved';
 const same=(a:QuotaRow,b:QuotaRow)=>Math.abs(a.actual-b.actual)<1e-6;
 /** Two maximums of one rule for the same days (a limit that changes inside a week): the one that counts more work comes
@@ -126,6 +139,12 @@ const stricter=(a:QuotaRow,b:QuotaRow)=>a.policy_id===b.policy_id&&a.comparison=
 export const quotaOver=(r:QuotaRow|undefined,n?:number)=>!!r&&(n===undefined||settled(r)
   ?r.status==='above_maximum'||r.status==='above_target'
   :(r.comparison==='maximum'||r.comparison==='target')&&n-r.amount>1e-9);
+/** How a count over the days shown stands to what it is matched with. `same`: the quota is proven to be of the same work, for it is of
+ *  those days and of every duty, and the check counted what was drawn (`drawn`); only then is the count its number and judged by it.
+ *  Any other keeps the check's own pair (`row.actual` of `row.amount`) and its warning. */
+export function quotaPair(m:QuotaMatch|undefined,n:number,drawn=n):{same:boolean;over:boolean}{
+  const row=m?.row,same=!!row&&!m!.period&&countsEvery(row)&&Math.abs(row.actual-drawn)<1e-6;
+  return {same,over:!!m?.over||quotaOver(row,same?n:undefined)};}
 /** A total's cell words: "12 h", "12 / 40 h", "3", "3 / 4". */
 export const totalText=(key:string,n:number,target?:number)=>
   `${key==='hours'?Math.round(n):Math.round(n*100)/100}${target===undefined?'':' / '+target}${key==='hours'?' h':''}`;

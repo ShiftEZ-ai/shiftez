@@ -12,10 +12,43 @@ SERIES_STATE_FIELDS = ('closed', 'closure_reason', 'usual_assignee_unavailabilit
 CAPACITY_STATE_FIELD = 'capacity_absence'
 
 
+SERIES_DATE_FIELDS = ('excluded_date_set_ids', 'suspend_default_date_set_ids')
+
+
+def series_date_sets(definition):
+    return {sid for key in SERIES_DATE_FIELDS for sid in definition.get(key, ())}
+
+
+def series_date_effect(data, definition, day, *, excluded_by=None):
+    """A session belongs to its logical start day, including when it crosses midnight."""
+    from .date_sets import DateSetRangeError, matching_date_sets
+    ids = series_date_sets(definition)
+    if not ids:
+        return None
+    if not ids <= data.get('date_sets', {}).keys():
+        raise DateSetRangeError('A referenced date set is missing from the series calendar')
+    matched = matching_date_sets(dict(data), day, ids)
+    if exclusions := matched.intersection(definition.get('excluded_date_set_ids', ())):
+        if excluded_by is not None:
+            excluded_by.update(exclusions)
+        return 'omit'
+    return 'suspend' if matched else None
+
+
+def occurrence_snapshot(series, occurrence):
+    """Freeze the effective pool alongside series identity, including for published readers."""
+    if not occurrence.get('defaults_suspended'):
+        return series
+    return {**series, 'defaults_suspended': True, 'definition': {
+        **series['definition'], 'default_person_ids': [], 'usual_assignees_fixed': False,
+        'close_when_all_usual_unavailable': False}}
+
+
 def series_edit_defaults(definition):
     # Older clients omit these fields. An explicitly supplied empty override map clears it.
     return {'usual_assignees_fixed': definition.get('usual_assignees_fixed', False),
-            'time_overrides': definition.get('time_overrides', {})}
+            'time_overrides': definition.get('time_overrides', {}),
+            **{key: definition[key] for key in SERIES_DATE_FIELDS if key in definition}}
 
 
 def stored_series_definition(definition):
@@ -909,6 +942,8 @@ def with_series_state(data, *, cache=False):
 
 
 def series_participants(definition, occurrence):
+    if occurrence.get('defaults_suspended'):
+        return []
     return [ParticipantInput(person_id=pid, start=occurrence["start"], end=occurrence["end"],
                              fixed=definition.usual_assignees_fixed)
             for pid in definition.default_person_ids]
@@ -916,8 +951,9 @@ def series_participants(definition, occurrence):
 
 def fixed_series_participants(definition, occurrence, snapshot, existing_person_ids=()):
     """Keep existing placements; only force available usual people into an active occurrence."""
-    state = series_state(snapshot, {**occurrence,
-        'series_snapshot': {'definition': definition.model_dump()}})
+    # The state reader only looks up validated fields. It never needs a serialized copy of every
+    # weekday, exclusion and clock correction for each date.
+    state = series_state(snapshot, {**occurrence, 'series_snapshot': {'definition': vars(definition)}})
     # Closed occurrences retain their assignments as evidence and never enter allocation.
     absent = {} if state['closed'] else {row['person_id']: row for row in state['usual_assignee_unavailability']}
     participants, skipped = [], []
@@ -999,36 +1035,78 @@ class SeriesResourceUnknown(ValueError):
         self.pool_id = pool_id
 
 
-def usable_occurrences(snapshot, location_id, assignment_type_id, definition, occurrences, issues, invalid_dates):
-    """Filter resolved dates before materialisation and apply explicit opening overrides."""
-    from .date_sets import prepare_date_sets
-    from .resources import date_set_closes, explicit_override_intervals, resource_intervals
-    from .time import configured_duration_matches, within_duty_duration_limit
-    from .validation import ancestor_ids, maximum_duration_minutes
+def opening_calendar_ids(snapshot, location_id, service_ids):
+    """The department, services and place hierarchy jointly govern each session."""
+    from .validation import ancestor_ids
 
-    owners = [snapshot['services'][sid] for sid in definition.service_ids]
+    owners = [snapshot['services'][sid] for sid in service_ids]
     owners += [snapshot['locations'][lid] for lid in ancestor_ids(snapshot, location_id)]
     department_calendar_id = (snapshot.get('department') or {}).get('operating_calendar_id')
     if department_calendar_id:
         owners.append({'calendar_id': department_calendar_id})
-    calendar_ids = {owner['calendar_id'] for owner in owners if owner.get('calendar_id')}
+    return {owner['calendar_id'] for owner in owners if owner.get('calendar_id')}
+
+
+def opening_intervals(snapshot, occurrence, type_definition, calendars):
+    from .resources import resource_intervals
+
+    for calendar in calendars:
+        yield calendar, aware(occurrence['start']), aware(occurrence['end'])
+    for demand, a, _, b in resource_intervals(occurrence, type_definition, snapshot['organisation']['timezone']):
+        pool = snapshot['resource_pools'].get(demand['resource_pool_id'])
+        if pool is None:
+            raise SeriesResourceUnknown(demand['resource_pool_id'])
+        if a < b and (calendar := snapshot.get('operating_calendars', {}).get(pool.get('calendar_id'))):
+            yield calendar, a, b
+
+
+def usable_occurrences(snapshot, location_id, assignment_type_id, definition, occurrences, issues, invalid_dates,
+                       *, omissions=None):
+    """Filter resolved dates before materialisation and apply explicit opening overrides."""
+    from .date_sets import prepare_date_sets
+    from .resources import closed_intervals, closed_opening_days, explicit_override_intervals
+    from .time import configured_duration_matches, within_duty_duration_limit
+    from .validation import maximum_duration_minutes
+
+    calendar_ids = opening_calendar_ids(snapshot, location_id, definition.service_ids)
     opening_calendars = snapshot.get('operating_calendars', {})
     calendars = [opening_calendars[cid] for cid in calendar_ids
                  if cid in opening_calendars and (
-                     opening_calendars[cid]['definition'].get('date_set_rules')
+                     omissions is not None or opening_calendars[cid]['definition'].get('date_set_rules')
                      or opening_calendars[cid]['definition'].get('overrides'))]
     type_definition = snapshot['types'][assignment_type_id]['definition']
 
     def closed(occurrence):
-        intervals = [(calendar, occurrence['start'], occurrence['end']) for calendar in calendars]
-        for demand, a, _, b in resource_intervals(occurrence, type_definition, snapshot['organisation']['timezone']):
-            pool = snapshot['resource_pools'].get(demand['resource_pool_id'])
-            if pool is None:
-                raise SeriesResourceUnknown(demand['resource_pool_id'])
-            if a < b and pool.get('calendar_id') in opening_calendars:
-                intervals.append((opening_calendars[pool['calendar_id']], a, b))
-        return any(date_set_closes(calendar, a, b, snapshot.get('date_sets'), data=snapshot)
-                   for calendar, a, b in intervals)
+        intervals = list(opening_intervals(snapshot, occurrence, type_definition, calendars))
+        source = [occurrence['excluded_by'], None] if 'excluded_by' in occurrence else None
+        for calendar, a, b in intervals:
+            for _, rule in closed_opening_days(calendar, a, b, data=snapshot):
+                if omissions is None or not rule.get('date_set_id') or not calendar.get('id'):
+                    return True
+                candidate = [rule['date_set_id'], calendar['id']]
+                if source is not None and source != candidate:
+                    return True
+                source = candidate
+        # Only credit a date set if the session would fit every dated override without it.
+        start, end = occurrence['start'], occurrence['end']
+        for calendar in calendars:
+            windows = explicit_override_intervals(calendar, start, end)
+            if windows is not None and not any(a <= start and end <= b for a, b in windows):
+                return True
+        if source is None:
+            return False
+        # Re-evaluate every required interval without the proposed cause. This includes
+        # the source calendar's next winning rule or weekday and each resource's own hours.
+        for calendar, a, b in intervals:
+            if calendar.get('id') == source[1] and source[1] is not None:
+                rules = [r for r in calendar['definition']['date_set_rules'] if r['date_set_id'] != source[0]]
+                calendar = {**calendar, 'definition': {**calendar['definition'], 'date_set_rules': rules}}
+            if closed_intervals(calendar, a, b, data=snapshot):
+                return True
+        if (configured_duration_matches(type_definition, start, end, zone)
+                and within_duty_duration_limit(start, end, maximum, snapshot['organisation']['timezone'])):
+            omissions[occurrence['occurrence_on'].isoformat()] = source
+        return True
 
     zone = snapshot['organisation']['timezone'] if type_definition.get('default_timing') else definition.timezone
     maximum = maximum_duration_minutes(type_definition)
@@ -1037,15 +1115,6 @@ def usable_occurrences(snapshot, location_id, assignment_type_id, definition, oc
     usable = []
     for occurrence in occurrences:
         if closed(occurrence):
-            continue
-        for calendar in calendars:
-            intervals = explicit_override_intervals(calendar, occurrence['start'], occurrence['end'])
-            if intervals is None:
-                continue
-            if not any(a <= occurrence['start'] and occurrence['end'] <= b for a, b in intervals):
-                occurrence = None
-                break
-        if occurrence is None:
             continue
         a, b = occurrence['start'], occurrence['end']
         day = occurrence['occurrence_on']
@@ -1102,7 +1171,7 @@ def occurrence_endpoints(day, timing):
 
 
 def expand_dated(definition: SeriesDefinition, starts_on: date, ends_on: date | None, time_issues=None,
-                 *, invalid_choice_dates=None) -> list[dict]:
+                 *, invalid_choice_dates=None, data=None, omitted=None) -> list[dict]:
     # An ongoing template has a bounded one-year preview; drafts pass their own end.
     ends_on = ends_on or starts_on + timedelta(days=MAX_PREVIEW_DAYS)
     if not 0 < (ends_on - starts_on).days <= MAX_PREVIEW_DAYS:
@@ -1110,11 +1179,29 @@ def expand_dated(definition: SeriesDefinition, starts_on: date, ends_on: date | 
     by_day = {d.weekday: d for d in definition.days}
     excluded = set(definition.excluded_dates)
     overrides = definition.time_overrides if isinstance(definition, DutySeriesDefinition) else {}
+    selectors = {key: getattr(definition, key, ()) for key in SERIES_DATE_FIELDS}
+    calendar = None
+    if data is not None and (ids := series_date_sets(selectors)):
+        from .date_sets import prepare_date_sets
+        calendar = {'date_sets': {key: data['date_sets'][key] for key in ids if key in data.get('date_sets', {})}}
+        calendar['_date_set_cache'] = prepare_date_sets(calendar, starts_on, ends_on - timedelta(days=1))
     results = []
     for offset in range((ends_on - starts_on).days):
         day = starts_on + timedelta(days=offset)
         timing = occurrence_timing(definition, day, by_day, excluded)
         if timing is None:
+            continue
+        excluded_by = set() if omitted is not None else None
+        effect = series_date_effect(calendar, selectors, day, excluded_by=excluded_by) if calendar else None
+        if effect == 'omit':
+            # Resolve a potential omission privately. An excluded date never prompts for a clock choice.
+            if excluded_by and len(excluded_by) == 1:
+                try:
+                    stamps = _occurrence_times(day, timing, definition.timezone, overrides.get(day.isoformat()), [])
+                except ValueError:
+                    continue  # No unambiguous interval to attribute to this rule.
+                if stamps:
+                    omitted.append({**stamps, 'occurrence_on': day, 'excluded_by': excluded_by.pop()})
             continue
         prior_issues = len(time_issues) if invalid_choice_dates is not None and time_issues is not None else None
         try:
@@ -1127,7 +1214,7 @@ def expand_dated(definition: SeriesDefinition, starts_on: date, ends_on: date | 
             invalid_choice_dates.add(day.isoformat())
             continue
         if stamps is not None:
-            results.append({**stamps, 'occurrence_on': day})
+            results.append({**stamps, 'occurrence_on': day, **({'defaults_suspended': True} if effect else {})})
     return results
 
 

@@ -6,6 +6,12 @@
  *  `grid`: pasted into cells by position (Excel's clipboard): only tabs split columns (a comma stays in its cell) and a
  *  blank row keeps its place; one line break ends the last row (it is not a blank row of its own). */
 export function parseTable(text:string,grid=false):string[][]{
+  const rows=tableRows(text,grid);
+  return grid?rows:rows.filter(r=>r.some(c=>c.trim()));
+}
+
+/** Preserve blank spreadsheet rows so import diagnostics can cite their original positions. */
+export function tableRows(text:string,grid=false):string[][]{
   const sep=grid||text.includes('\t')?'\t':',',rows:string[][]=[];
   // `has`: a cell has begun (a character or a quote), so a quoted-empty last cell ("") still counts.
   let row:string[]=[],cell='',quoted=false,has=false;
@@ -16,7 +22,7 @@ export function parseTable(text:string,grid=false):string[][]{
     else if(ch==='\n'||ch==='\r'){if(ch==='\r'&&text[i+1]==='\n')i++;row.push(cell);rows.push(row);row=[];cell='';has=false;}
     else{cell+=ch;has=true;}}
   if(has||row.length){row.push(cell);rows.push(row);}
-  return grid?rows:rows.filter(r=>r.some(c=>c.trim()));
+  return rows;
 }
 
 /** Rows of cells as Excel copies them: tab between cells, a line break after every row (so a blank last row and an

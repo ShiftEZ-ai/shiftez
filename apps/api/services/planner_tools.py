@@ -1,5 +1,6 @@
 """Planner-owned views and read-only, revision-bound comparison/impact tools."""
 import copy
+import math
 from collections import defaultdict
 from sqlalchemy import func, select
 from apps.api import models as m
@@ -12,6 +13,7 @@ from packages.domain.generation import MANIFEST as GENERATION_LIMITS
 from packages.domain.rota_summary import normalized_check
 from packages.domain.time import aware
 from .common import scoped, expected
+from .duty_types import visible_changes
 from . import table_views
 
 MAX_SHIFTS = GENERATION_LIMITS['max_sessions']
@@ -44,6 +46,12 @@ def clock_projected_inputs(db, workspace):
     return db.scalar(recurring_blockers(department.organisation_id).with_only_columns(m.Event.id).limit(1)) is not None
 
 
+def assignment_stamp_available(db, workspace, *, has_blockers=None):
+    """Amendments and expiring protected time require a fresh snapshot."""
+    return not workspace.base_publication_id and not (
+        clock_projected_inputs(db, workspace) if has_blockers is None else has_blockers)
+
+
 def assignment_stamp(db, workspace, shift_id):
     from apps.api.snapshots import _baseline_hint, _in_write_transaction, remember_verified_baseline
     from .read_projections import input_stamp
@@ -62,7 +70,7 @@ def assignment_stamp(db, workspace, shift_id):
             org = db.get(m.Organisation, department.organisation_id) if department is not None else None
             if org is not None and org.availability_revision == prepared.stamp.get('availability_revision'):
                 has_blockers = prepared.has_recurring_blockers
-    if workspace.base_publication_id or (clock_projected_inputs(db, workspace) if has_blockers is None else has_blockers):
+    if not assignment_stamp_available(db, workspace, has_blockers=has_blockers):
         return None
     hint = _baseline_hint(db, workspace) if baseline_hint is None else baseline_hint
     token = input_stamp(db, workspace) if stamp_token is None else stamp_token
@@ -126,9 +134,67 @@ def list_views(db, actor):
     return {"views": [table_views.view_record(row, actor) for row in rows[:maximum]], "partial": len(rows) > maximum}
 
 
+_REQUIRED_SHIFT_FIELDS = ("assignment_type_id", "type_revision", "type_snapshot", "location_id",
+                          "cancelled", "locked", "attributes", "series_id")
+_PARTICIPANT_FIELDS = frozenset(s.ParticipantInput.model_fields)
+
+
+def _same_stored_value(left, right, depth=0):
+    """Only identical plain JSON. Participant ordering hashes distinguish True, 1, 1.0 and signed zero."""
+    kind = type(left)
+    if kind is not type(right):
+        return False
+    if kind is str or kind is bool or left is None:
+        return left == right
+    # Leave unusually large integers and deep or cyclic containers to the normal copier and JSON encoder.
+    if kind is int:
+        return left == right and left.bit_length() <= 64
+    if kind is float:
+        return math.isfinite(left) and left.hex() == right.hex()
+    if depth >= 32:
+        return False
+    if kind is dict:
+        return len(left) == len(right) and all(
+            type(k) is str and type(other) is str and k == other and _same_stored_value(a, b, depth + 1)
+            for (k, a), (other, b) in zip(left.items(), right.items(), strict=True))
+    if kind is list:
+        return len(left) == len(right) and all(_same_stored_value(a, b, depth + 1)
+                                               for a, b in zip(left, right, strict=True))
+    return False
+
+
+def _stored_interval(row):
+    if type(row) is not dict or type(row.get("start")) is not str or type(row.get("end")) is not str:
+        return False
+    try:
+        aware(row["start"])
+        aware(row["end"])
+    except (ValueError, OverflowError):
+        return False
+    return True
+
+
+def identical_stored_shift(left, right):
+    """Prove both normalisations succeed and match. Fall back on any non-storage shape."""
+    if not _same_stored_value(left, right) or not _stored_interval(left):
+        return False
+    if not all(key in left for key in _REQUIRED_SHIFT_FIELDS):
+        return False
+    services, people = left.get("service_ids"), left.get("participants")
+    if type(services) is not list or not all(type(key) is str for key in services) or type(people) is not list:
+        return False
+    # Missing inputs need the normaliser's schema defaults. Stored assignments have all the fields.
+    for person in people:
+        if not _stored_interval(person) or not _PARTICIPANT_FIELDS <= person.keys() or type(person["person_id"]) is not str:
+            return False
+        segments = person["segments"]
+        if type(segments) is not list or not all(_stored_interval(part) for part in segments):
+            return False
+    return True
+
+
 def normalise_shift(shift):
-    result = {key: copy.deepcopy(shift[key]) for key in ("assignment_type_id", "type_revision", "type_snapshot",
-        "location_id", "cancelled", "locked", "attributes", "series_id")}
+    result = {key: copy.deepcopy(shift[key]) for key in _REQUIRED_SHIFT_FIELDS}
     result.update({"series_revision": shift.get("series_revision"), "occurrence_on": shift.get("occurrence_on"),
                    "series_snapshot": copy.deepcopy(shift.get('series_snapshot')),
                    "series_modified": shift.get("series_modified", False),
@@ -299,7 +365,8 @@ def compare(db, actor, workspace_id, other_id, limit=100, offset=0):
         # Each rota's score from its last check (None when never checked); the dialog shows the deltas.
         "scores": {"before": score_summary(db, before, current=before_token),
                    "after": score_summary(db, after, current=after_token), "detail": score_detail(db, before, after)},
-        "changes": result["changes"][offset:offset+limit], "total": total, "limit": limit, "offset": offset,
+        "changes": visible_changes(actor, result["changes"][offset:offset+limit]),
+        "total": total, "limit": limit, "offset": offset,
         "has_more": offset + limit < total})
     return result
 
@@ -316,6 +383,9 @@ def preview_fingerprint(db, actor, workspace, command):
 
 
 def assert_precondition(db, actor, command):
+    from .opening_dates import is_opening
+    if is_opening(command):
+        return  # opening_dates.reconcile binds the full rechecked plan, including actor and live inputs.
     if command.preview_job_id is not None:
         job = scoped(db, m.Job, command.preview_job_id, actor)
         require(job.kind == 'planner_preview' and job.status == 'succeeded', 'STALE_PREVIEW',

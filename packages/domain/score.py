@@ -263,7 +263,7 @@ def saved_rota_score(data, validation, options, *, applied=True):
 
 
 def schedule_score(data, validation, options=None, baseline=None, limit=12, *, allocation_round_source=None,
-                   _wish_outcomes=None):
+                   _wish_outcomes=None, _placement_weights=None):
     """`options`: generation options (scoring settings, balance measure). `baseline`: the assignments before a
     change, {(shift, person): flags(participant)} (or bare pairs); stability is scored only when there is one.
     Run objectives use launch reservations. A standalone saved rota supplies its own bookings."""
@@ -440,7 +440,7 @@ def schedule_score(data, validation, options=None, baseline=None, limit=12, *, a
                 f"{who(row['person_id'])} · {row['policy_name']}: {row['actual']:g} vs {row['comparison']} {amount} {row['metric'].replace('_', ' ')}",
                 row['person_id'], None, row['policy_id'],
                 provenance({**row, 'strength': row.get('strength', policy['definition'].get('strength', 'medium'))})]
-    total = rule_normalization(data, settings['strengths'], [quota_weight])
+    total = rule_normalization(data, settings['strengths'], [quota_weight], placement_weights=_placement_weights)
     if total:
         violated = sum(item[0] * item[1] for item in items.values())
         loss = rule_loss(violated, total)
@@ -814,6 +814,7 @@ def placement_effects(data, validation, shift_id, person_ids, options=None, *, b
     rules, shapes and goals depend on the assignment. One baseline plus one shared scoring pass per candidate;
     the caller bounds the work. No stability baseline is invented for saved rotas.
     `trial_cache`: the caller's own, when it scores several sessions of the same rota (see `evaluate`)."""
+    from .allocation_score import _PlacementSessions
     from .conditions import EvaluationSnapshot
     from .date_sets import prepare_date_sets
     from .fairness import rota_dates
@@ -822,8 +823,8 @@ def placement_effects(data, validation, shift_id, person_ids, options=None, *, b
     from .validation_scope import edit_scope
     # Retained assignments keep their times/segments throughout these add/remove trials.
     data = EvaluationSnapshot(prepare_assignment_trials(data))
-    data.update(_participation_cache={}, _assignment_presence_cache={}, _categories_cache={},
-                _capabilities_cache={}, _scope_matches_cache={}, _restriction_interval_cache={})
+    data.update(_placement_sessions=_PlacementSessions(), _participation_cache={}, _assignment_presence_cache={},
+                _categories_cache={}, _capabilities_cache={}, _scope_matches_cache={}, _restriction_interval_cache={})
     shift_idx, shift = next((i, s) for i, s in enumerate(data['shifts']) if s['id'] == shift_id)
     if data.get('_date_set_cache') is None:
         data['_date_set_cache'] = prepare_date_sets(data)
@@ -832,9 +833,12 @@ def placement_effects(data, validation, shift_id, person_ids, options=None, *, b
         allocation_index(data, *rota_dates(data))
     base_commitments = (data['_supervision_commitments'] if '_supervision_commitments' in data
                         else supervision_commitments(data))
+    # Only the seats change here. Never carry weights into a later batch with different facts or settings.
+    placement_weights = {}
     granted_out = {}
     if base_score is None:
-        base = schedule_score(data, validation, options, baseline=baseline, limit=0, _wish_outcomes=granted_out)
+        base = schedule_score(data, validation, options, baseline=baseline, limit=0, _wish_outcomes=granted_out,
+                              _placement_weights=placement_weights)
         granted = granted_out if granted_out or not data.get('wishes') else wish_outcomes(data)
     else:
         base = base_score
@@ -845,7 +849,11 @@ def placement_effects(data, validation, shift_id, person_ids, options=None, *, b
     has_wishes = bool(wishes)
     out = {}
     session_cache, trial_cache = {}, {} if trial_cache is None else trial_cache
-    for pid in dict.fromkeys(person_ids):
+    candidates = dict.fromkeys(person_ids)
+    # Unlike trial_cache, these groups belong to just this check and its fixed rule tiers.
+    # In single-line batches, key verification paid off from the fifth distinct trial.
+    gap_keys = {} if len(candidates) >= 5 and (data.get('_partial') or {}).get('complete') else None
+    for pid in candidates:
         on = any(p['person_id'] == pid for p in shift['participants'])
         added = None if on else {
             'id': 'why-' + pid, 'shift_id': shift_id, 'person_id': pid, 'start': shift['start'], 'end': shift['end'],
@@ -861,8 +869,9 @@ def placement_effects(data, validation, shift_id, person_ids, options=None, *, b
             trial['_partial'] = {**data['_partial'], **edit_scope(data, [shift], [trial_shifts[shift_idx]], {pid})}
         moved_out = {}
         after = schedule_score(trial, evaluate(trial, session_cache=session_cache, trial_cache=trial_cache,
-                                               explain_findings=False), options, baseline=baseline, limit=0,
-                               _wish_outcomes=moved_out if has_wishes else None)
+                                               explain_findings=False, _placement_gap_keys=gap_keys),
+                               options, baseline=baseline, limit=0,
+                               _wish_outcomes=moved_out if has_wishes else None, _placement_weights=placement_weights)
         moved = moved_out if not has_wishes or moved_out else wish_outcomes(trial)
         out[pid] = {**(score_effect(base, after) if on else score_effect(after, base)),
                     'wishes': [{'text': wish_words(w, data), 'granted': (moved[w['id']][0] < granted[w['id']][0]) == on}

@@ -104,9 +104,10 @@ BACKEND_WEB_ASSET_PATHS = (
 # The verifier starts a separate worker process, so Python import tracing cannot record its backend use.
 ALWAYS_BROWSER_INVARIANTS = frozenset({"tests/test_browser_verify_journeys.py"})
 # Defaults of CI_MAIN_MAX_WORKERS and CI_MAIN_TARGET_SHARD_SECONDS, which size every run of the whole suite. The work in it
-# decides the number of shards, never the number of runners: more shards than this cost all waiting runs more than they
-# save one, whatever the limit on concurrent jobs is. The time also keeps a slow runner's shard within its 24 minutes.
-FULL_WORKERS, FULL_TARGET_SECONDS = MATRIX_LIMIT, 600.0
+# decides the number of shards, never the number of runners. With explicit-file collection (#6592), each extra shard costs
+# ~41s of runner overhead; 360s (~146 shards) cuts quiet full-run wall by ~38% for ~7% runner-min while fitting 3+ concurrent
+# full runs in a 500-slot pool and keeping slow runners well below their 24-minute limit.
+FULL_WORKERS, FULL_TARGET_SECONDS = MATRIX_LIMIT, 360.0
 # The same for any other pull request: CI_PR_MAX_WORKERS and CI_PR_TARGET_SHARD_SECONDS.
 PR_WORKERS, PR_TARGET_SECONDS = 16, 60.0
 # Runner minutes of the first stage of a full pull request run, start-up included: CI_PR_FIRST_STAGE_MINUTES. 0 means none.
@@ -505,7 +506,7 @@ def reverse_importer_escalation(changed, repository, history, budget):
     importers = repository.test_importers(changed)
     if not importers:
         return None
-    cost = durations(history)
+    cost = durations(history, read=repository.text.__getitem__)
     importer_seconds = sum(cost(path, "full") for path in importers)
     if importer_seconds <= budget:
         return None
@@ -543,7 +544,7 @@ def select(changed, repository, history, budget, edited="", python_budget=None, 
     chosen.update((path, "full") for path in changed if path in repository.tests)
     chosen.update((path, "full") for path in guards_of(changed, repository, PERF_COUNTER_GUARDS))
 
-    cost = durations(history)  # What plan_shards() packs, or a plan would take longer than its budget says.
+    cost = durations(history, read=repository.text.__getitem__)  # What plan_shards() packs, or a plan would take longer than its budget says.
     if force_test_importers:
         importers = repository.test_importers(changed)
         if importers and budget > 0 and sum(cost(path, "full") for path in importers) > budget:

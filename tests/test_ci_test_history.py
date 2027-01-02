@@ -165,3 +165,47 @@ def test_a_use_that_names_no_repository_file_is_dropped_and_the_others_stay(tmp_
     merged = ci_test_history.merge(ci_test_history.empty(), tmp_path, lambda path: "same", lambda path: True)
     assert merged["sources"] == {"apps/good.py": ["tests/test_a.py"]}
     assert merged["files"]["tests/test_a.py"]["seconds"] == 1.0
+
+
+def test_format_seed_is_sorted_compact_and_round_trips(tmp_path):
+    history = {
+        "files": {
+            "tests/test_small.py": {
+                "seconds": 12.5,
+                "unit": 2.0,
+                "postgres": False,
+                "web": False,
+                "signature": "abc",
+                "items": {"test_a": 12.5},
+                "cases": {"test_a": 1},
+            },
+            "tests/test_big.py": {
+                "seconds": 95.0,
+                "unit": 0.0,
+                "postgres": True,
+                "web": True,
+                "signature": "def",
+                "items": {"test_z": 50.0, "test_a": 45.0},
+                "cases": {"test_z": 4, "test_a": 1},
+            },
+        },
+        "sources": {"apps/api/main.py": ["tests/test_big.py"]},
+    }
+    text = ci_test_history.format_seed(history, item_threshold=60.0)
+    raw = json.loads(text)
+    assert list(raw["files"]) == ["tests/test_big.py", "tests/test_small.py"]
+    assert "items" not in raw["files"]["tests/test_small.py"]
+    assert raw["files"]["tests/test_small.py"] == {"seconds": 12.5, "unit": 2.0}
+    assert raw["files"]["tests/test_big.py"] == {
+        "cases": {"test_a": 1, "test_z": 4},
+        "items": {"test_a": 45.0, "test_z": 50.0},
+        "postgres": True,
+        "seconds": 95.0,
+        "web": True,
+    }
+    seed_path = tmp_path / "seed.json"
+    seed_path.write_text(text, encoding="utf-8")
+    loaded = ci_test_history.load(seed_path)
+    assert loaded["files"]["tests/test_big.py"]["postgres"] is True
+    assert loaded["files"]["tests/test_big.py"]["cases"] == {"test_a": 1, "test_z": 4}
+    assert loaded["files"]["tests/test_small.py"]["unit"] == 2.0

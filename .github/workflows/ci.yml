@@ -37,7 +37,7 @@ env:
   # A pull request labelled full-ci runs every test, so it is sized like a full run. The plan job does the same for one
   # that changes a critical path, which only it can see. A draft is always sized like an ordinary pull request.
   CI_MAX_WORKERS: ${{ github.event_name == 'pull_request' && (github.event.pull_request.draft || !contains(github.event.pull_request.labels.*.name, 'full-ci')) && (vars.CI_PR_MAX_WORKERS || '16') || (github.event_name == 'pull_request' && (vars.CI_PR_FULL_MAX_WORKERS || '256') || (vars.CI_MAIN_MAX_WORKERS || '256')) }}
-  CI_TARGET_SHARD_SECONDS: ${{ github.event_name == 'pull_request' && (github.event.pull_request.draft || !contains(github.event.pull_request.labels.*.name, 'full-ci')) && (vars.CI_PR_TARGET_SHARD_SECONDS || vars.CI_TARGET_SHARD_SECONDS || '60') || (vars.CI_MAIN_TARGET_SHARD_SECONDS || vars.CI_TARGET_SHARD_SECONDS || '600') }}
+  CI_TARGET_SHARD_SECONDS: ${{ github.event_name == 'pull_request' && (github.event.pull_request.draft || !contains(github.event.pull_request.labels.*.name, 'full-ci')) && (vars.CI_PR_TARGET_SHARD_SECONDS || vars.CI_TARGET_SHARD_SECONDS || '60') || (vars.CI_MAIN_TARGET_SHARD_SECONDS || vars.CI_TARGET_SHARD_SECONDS || '360') }}
 
 jobs:
   static:
@@ -152,7 +152,7 @@ jobs:
           PR_DRAFT: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft }}
           # These size a pull request that runs every test because of what it changes (FULL_CI_PATHS in the script).
           CI_MAIN_MAX_WORKERS: ${{ github.event_name == 'pull_request' && (vars.CI_PR_FULL_MAX_WORKERS || '256') || (vars.CI_MAIN_MAX_WORKERS || '256') }}
-          CI_MAIN_TARGET_SHARD_SECONDS: ${{ vars.CI_MAIN_TARGET_SHARD_SECONDS || vars.CI_TARGET_SHARD_SECONDS || '600' }}
+          CI_MAIN_TARGET_SHARD_SECONDS: ${{ vars.CI_MAIN_TARGET_SHARD_SECONDS || vars.CI_TARGET_SHARD_SECONDS || '360' }}
           # A pull request that changes apps/web/ gets these workers instead of CI_PR_MAX_WORKERS. The script has the defaults.
           CI_PR_WEB_MAX_WORKERS: ${{ vars.CI_PR_WEB_MAX_WORKERS }}
           CI_PR_BROWSER_FLOOR: ${{ vars.CI_PR_BROWSER_FLOOR }}

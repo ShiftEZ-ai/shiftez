@@ -171,9 +171,214 @@ def test_unrecorded_unsafe_file_stays_whole_even_when_estimate_is_large():
 @pytest.mark.parametrize("source", ["@pytest.mark.parametrize('x', CASES)\ndef test_a(): pass\n", "def test_a(:\n"])
 def test_unreadable_parametrize_or_syntax_falls_back_cleanly(source):
     estimate = estimate_unrecorded(source, 7)
-    assert estimate is None or estimate["seconds"] == 7
+    if "CASES" in source:
+        assert estimate == {"seconds": 14.0, "items": {"test_a": 14.0}, "cases": {"test_a": 1}}
+    else:
+        assert estimate is None
     result = plan({"tests/test_new.py": "full"}, {}, sources={"tests/test_new.py": source}, target=10, cores=1)
     assert result["tests"] and result["tests"][0]["full"] == ["tests/test_new.py"]
+
+
+def test_estimate_unrecorded_handles_range_dynamic_parametrize_and_heavy_fixtures():
+    range_source = """import pytest
+N = 50
+@pytest.mark.parametrize('x', list(range(N)))
+def test_range_const(x): pass
+@pytest.mark.parametrize('x', range(0, 100, 2))
+def test_range_step(x): pass
+"""
+    range_est = estimate_unrecorded(range_source, 44.0, 5.5)
+    assert range_est["cases"] == {"test_range_const": 50, "test_range_step": 50}
+    assert range_est["seconds"] == pytest.approx(550.0)
+
+    dynamic_source = """import pytest
+@pytest.mark.parametrize('x', build_200_cases())
+def test_dyn(x): pass
+"""
+    dynamic_est = estimate_unrecorded(dynamic_source, 44.0, 5.5)
+    assert dynamic_est["cases"] == {"test_dyn": 1}
+    assert dynamic_est["seconds"] == dynamic_est["items"]["test_dyn"]
+    assert dynamic_est["items"]["test_dyn"] >= max(44.0 * 2.0, 20 * 5.5)
+
+    loop_source = "def test_big():\n    for i in range(500):\n        assert i >= 0\n"
+    assert estimate_unrecorded(loop_source, 44.0, 5.5)["seconds"] == pytest.approx(44.0)
+    assert estimate_unrecorded("def test_pg(pg): pass\n", 112.0, 5.5, postgres=True)["seconds"] == pytest.approx(112.0)
+    assert estimate_unrecorded("def test_ui(page): pass\n", 119.0, 12.0, browser=True)["seconds"] == pytest.approx(119.0)
+    # A simple single-function pure unit test stays light instead of inflating to the full-file p75.
+    assert estimate_unrecorded("def test_add():\n    assert 1 + 1 == 2\n", 44.0, 5.5)["seconds"] == pytest.approx(5.5)
+
+
+def test_estimate_unrecorded_handles_huge_range_dynamic_composites_and_nonpositive_repeats():
+    huge_range_source = """import pytest
+@pytest.mark.parametrize('x', range(10_000_000_000_000_000_000))
+def test_huge_literal_range(x): pass
+@pytest.mark.parametrize('x', range(10_000_000_000_000_000_000, 0, -1))
+def test_huge_negative_step(x): pass
+@pytest.mark.parametrize('x', range(10_000_000_000_000_000_000, 10_000_000_000_000_000_005))
+def test_huge_shifted_range(x): pass
+@pytest.mark.parametrize('x', range(10**19))
+def test_huge_pow_range(x): pass
+"""
+    huge_est = estimate_unrecorded(huge_range_source, 44.0, 5.5)
+    assert huge_est["cases"] == {
+        "test_huge_literal_range": ci_shard_tests._MAX_STATIC_CASES,
+        "test_huge_negative_step": ci_shard_tests._MAX_STATIC_CASES,
+        "test_huge_shifted_range": 5,
+        "test_huge_pow_range": 1,
+    }
+    assert huge_est["items"]["test_huge_pow_range"] >= max(44.0 * 2.0, 20 * 5.5)
+
+    dynamic_source = """import pytest
+@pytest.mark.parametrize('x', a + b)
+def test_dyn_add(x): pass
+@pytest.mark.parametrize('x', [*a, *b])
+def test_dyn_star_pair(x): pass
+@pytest.mark.parametrize('x', [1, *a])
+def test_dyn_star_mixed(x): pass
+@pytest.mark.parametrize('x', {**a, **b})
+def test_dyn_dict_unpack(x): pass
+@pytest.mark.parametrize('x', a * 3)
+def test_dyn_mul(x): pass
+@pytest.mark.parametrize('x', [1, 2, 3])
+@pytest.mark.parametrize('y', build_cases())
+def test_dyn_stacked(x, y): pass
+"""
+    dyn_est = estimate_unrecorded(dynamic_source, 44.0, 5.5)
+    assert dyn_est["cases"] == {
+        "test_dyn_add": 1,
+        "test_dyn_star_pair": 1,
+        "test_dyn_star_mixed": 1,
+        "test_dyn_dict_unpack": 1,
+        "test_dyn_mul": 1,
+        "test_dyn_stacked": 1,
+    }
+    for name, cost in dyn_est["items"].items():
+        assert cost >= max(44.0 * 2.0, 20 * 5.5), name
+    # Planning must never create bogus @1/2 slices for dynamic expressions.
+    dyn_plan = plan(
+        {"tests/test_dyn_composites.py": "full"},
+        {},
+        sources={"tests/test_dyn_composites.py": dynamic_source},
+        max_workers=8,
+        target=10,
+        cores=1,
+    )
+    dyn_args = [arg for shard in dyn_plan["tests"] for arg in shard["full"]]
+    assert not any("@" in arg for arg in dyn_args), dyn_args
+
+    repeat_source = """import pytest
+@pytest.mark.parametrize('x', [1, 2, 3] * 0)
+def test_mul_zero(x): pass
+@pytest.mark.parametrize('x', [1, 2, 3] * -1)
+def test_mul_neg_one(x): pass
+@pytest.mark.parametrize('x', -5 * [1, 2, 3])
+def test_neg_five_mul(x): pass
+@pytest.mark.parametrize('x', ([1, 2, 3] * 0) + [4, 5])
+def test_mul_zero_plus_two(x): pass
+@pytest.mark.parametrize('x', [] + [])
+def test_empty_plus_empty(x): pass
+"""
+    repeat_est = estimate_unrecorded(repeat_source, 44.0, 5.5)
+    assert repeat_est["cases"] == {
+        "test_mul_zero": 1,
+        "test_mul_neg_one": 1,
+        "test_neg_five_mul": 1,
+        "test_mul_zero_plus_two": 2,
+        "test_empty_plus_empty": 1,
+    }
+    assert repeat_est["items"]["test_mul_zero"] == pytest.approx(5.5)
+    assert repeat_est["items"]["test_mul_neg_one"] == pytest.approx(5.5)
+    assert repeat_est["items"]["test_neg_five_mul"] == pytest.approx(5.5)
+    assert repeat_est["items"]["test_mul_zero_plus_two"] == pytest.approx(11.0)
+    assert repeat_est["items"]["test_empty_plus_empty"] == pytest.approx(5.5)
+
+
+def test_new_huge_unrecorded_test_is_not_packed_onto_full_shard():
+    history = {
+        f"tests/test_existing_{index}.py": {"seconds": 95.0, "items": {f"test_{index}": 95.0}, "cases": {f"test_{index}": 10}}
+        for index in range(4)
+    }
+    dyn_path = "tests/test_new_dynamic.py"
+    range_path = "tests/test_new_range.py"
+    sources = {
+        dyn_path: "import pytest\n@pytest.mark.parametrize('x', build_200_cases())\ndef test_dyn(x): pass\n",
+        range_path: "import pytest\n@pytest.mark.parametrize('x', list(range(50)))\ndef test_rng(x): pass\n",
+    }
+    result = plan(
+        dict.fromkeys([*history, dyn_path, range_path], "full"),
+        history,
+        sources=sources,
+        max_workers=12,
+        target=100,
+        cores=1,
+    )
+    shards = result["tests"]
+    dyn_shards = [shard for shard in shards if any(arg.startswith(dyn_path) for arg in shard["full"])]
+    assert len(dyn_shards) == 1
+    # Dynamic parametrize is never squeezed onto an already-full 95s shard as a ~6s file.
+    assert dyn_shards[0]["full"] == [dyn_path]
+    assert dyn_shards[0]["unit_seconds"] == 0
+    assert loads(dyn_shards)[0] >= 190.0
+    # Static list(range(50)) splits cleanly across shards using its proven 50 cases.
+    range_args = [arg for shard in shards for arg in shard["full"] if arg.startswith(range_path)]
+    assert len(range_args) > 1 and all("@" in arg for arg in range_args)
+    # Selection-side durations(history, read=...) agrees with plan_shards() on unrecorded files.
+    cost = durations({"files": history, "sources": {}}, read=sources.__getitem__)
+    assert cost(dyn_path, "full") == pytest.approx(dyn_shards[0]["full_seconds"], abs=0.1)
+    assert cost(range_path, "full") == pytest.approx(
+        sum(shard["full_seconds"] for shard in shards if any(arg.startswith(range_path) for arg in shard["full"]))
+        - sum(95.0 for shard in shards
+              for arg in shard["full"]
+              if arg.startswith("tests/test_existing_") and any(a.startswith(range_path) for a in shard["full"])),
+        abs=0.5,
+    )
+
+
+def test_pg_browser_shards_backfill_with_compatible_non_pg_units():
+    def unit(name, seconds, postgres, web=True):
+        return {"args": [name], "seconds": seconds, "longest": seconds, "depth": "full",
+                "postgres": postgres, "web": web}
+
+    # 2 PG browser files (650s each = 1300s) + 30 non-PG browser files (100s each = 3000s) across 5 shards (cap=950s).
+    # allocate([1300, 3000], 5) gives 2 PG shards (650s each) and 3 non-PG shards (1000s each > 950s cap).
+    # Without backfill, the 2 PG shards sit underfilled at 650s and non-PG takes the spare 6th shard (or peaks at 1000s).
+    # With backfill, non-PG units fill the 2 already-allocated PG shards' idle headroom -> 5 balanced shards peaking at 900s
+    # with zero extra PG shards and zero spare shards consumed.
+    units = [unit(f"tests/test_browser_pg_{i}.py", 650, True) for i in range(2)] + [
+        unit(f"tests/test_browser_plain_{i}.py", 100, False) for i in range(30)
+    ]
+    shards = shard_bucket(units, 5, spare=1, capacity=950)
+    assert len(shards) == 5
+    assert sum(shard["postgres"] for shard in shards) == 2
+    assert max(loads(shards)) == 900
+    assert min(loads(shards)) >= 800
+    for shard in shards:
+        if not shard["postgres"]:
+            assert not any("test_browser_pg_" in arg for arg in shard["full"])
+
+
+def test_seed_durations_covers_active_suite_without_cache_miss_explosion():
+    from scripts import ci_select_tests
+
+    raw = json.loads(ci_test_history.SEED.read_text(encoding="utf-8"))
+    files = raw["files"]
+    assert list(files) == sorted(files)
+    history = ci_test_history.load(ci_test_history.SEED)
+    # Refreshed seed replaces the 2,146-file Dec 26 snapshot (694 missing files) and its +47% inflated browser totals.
+    assert len(history["files"]) >= 2_500
+    browser_work = sum(rec["seconds"] for path, rec in history["files"].items() if is_browser(path))
+    assert 35_000 < browser_work < 70_000
+    assert ci_select_tests.FULL_TARGET_SECONDS == 360.0
+    shards = plan_shards(
+        dict.fromkeys(FILES, "full"),
+        history,
+        lambda path: (bool(history["files"].get(path, {}).get("postgres")), bool(history["files"].get(path, {}).get("web"))),
+        max_workers=ci_select_tests.FULL_WORKERS,
+        target=ci_select_tests.FULL_TARGET_SECONDS - STARTUP_SECONDS,
+        cores=4,
+    )
+    total_shards = len(shards["tests"]) + len(shards["browser"])
+    assert 110 <= total_shards < ci_select_tests.FULL_WORKERS
 
 
 def test_unreadable_file_uses_the_existing_default():

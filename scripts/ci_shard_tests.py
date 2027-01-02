@@ -65,6 +65,16 @@ def is_browser(path):
 POSTGRES_FIXTURE_NAMES = frozenset({
     "pg", "postgres", "postgres_harness", "postgres_worker_url", "postgres_template", "score_check_enabled",
 })
+HEAVY_FIXTURE_NAMES = frozenset({
+    "live_server", "cp_server", "page", "browser", "context",
+    "authenticated_page", "signed_in_page", "browser_context", "playwright",
+})
+# Empirical floors for unrecorded test files with dynamic @pytest.mark.parametrize (run 53268045314:
+# dynamic Python files p75=132s vs 43.8s overall; dynamic browser files p75=240s vs 119.1s overall).
+DYNAMIC_PARAMETRIZE_CASES = 20
+DYNAMIC_PARAMETRIZE_TYPICAL_FACTOR = 2.0
+_SEQUENCE_WRAPPERS = frozenset({"list", "tuple", "set", "frozenset", "sorted", "reversed"})
+_MAX_STATIC_CASES = 10_000
 BACKEND_PARAM_NAMES = frozenset({"backend", "database", "db", "fixture", "harness"})
 SAFE_BACKEND_VALUES = frozenset({"h", "sqlite", "sqlite_harness", "live_server", "cp_server"})
 _FIXTURE_DECORATORS = frozenset({"fixture", "yield_fixture"})
@@ -634,11 +644,26 @@ def percentile_75(values, default=5.0):
     return values[math.ceil(0.75 * len(values)) - 1] if values else default
 
 
-def durations(history):
-    """Return whole-file and per-case estimates for each test bucket."""
+def durations(history, *, read=None):
+    """Return whole-file and per-case estimates for each test bucket.
+
+    When ``read`` is provided, unrecorded full-depth test files use the same AST-based estimate as ``plan_shards``
+    so test selection and shard packing agree on every file's duration.
+    """
     records = history["files"]
     defaults = {browser: percentile_75([record["seconds"] for path, record in records.items()
                                         if is_browser(path) == browser]) for browser in (False, True)}
+    pg_defaults = {
+        browser: max(
+            defaults[browser],
+            percentile_75(
+                [record["seconds"] for path, record in records.items()
+                 if is_browser(path) == browser and record.get("postgres")],
+                defaults[browser],
+            ),
+        )
+        for browser in (False, True)
+    }
     per_case = {}
     for browser in (False, True):
         rates = []
@@ -651,15 +676,42 @@ def durations(history):
             if count:
                 rates.append(record.get("seconds", defaults[browser]) / count)
         per_case[browser] = percentile_75(rates, defaults[browser])
+    estimated_cache = {}
+    pg_cache = _make_postgres_audit_cache(read) if read is not None else None
+
+    def typical(path, postgres=False):
+        browser = is_browser(path)
+        return pg_defaults[browser] if postgres else defaults[browser]
 
     def seconds(path, depth="full"):
         record = records.get(path, {})
-        full = record.get("seconds", defaults[is_browser(path)])
-        return record.get("unit", full) if depth == "unit" else full
+        if record:
+            full = record.get("seconds", defaults[is_browser(path)])
+            return record.get("unit", full) if depth == "unit" else full
+        if depth == "unit" or read is None:
+            return defaults[is_browser(path)]
+        if path not in estimated_cache:
+            browser = is_browser(path)
+            source = pg_cache["read"](path)
+            if source is None:
+                estimated_cache[path] = pg_defaults[browser]
+            else:
+                postgres = (
+                    source_needs_postgres(source, path=path, read=read, _cache=pg_cache, _fast=not browser)
+                    if source else False
+                )
+                base = typical(path, postgres=postgres)
+                estimated = (
+                    estimate_unrecorded(source, base, per_case[browser], postgres=postgres, browser=browser)
+                    if source else None
+                )
+                estimated_cache[path] = estimated["seconds"] if estimated else base
+        return estimated_cache[path]
 
     def case_seconds(path):
         return per_case[is_browser(path)]
 
+    seconds.typical = typical
     seconds.case_seconds = case_seconds
     return seconds
 
@@ -695,64 +747,205 @@ def item_names(source):
     return names if len(names) == len(set(names)) else None
 
 
-def _parametrize_cases(node, constants):
-    """Return a safe case count for a parametrize values expression."""
+def _static_int(node, constants, seen=frozenset()):
+    """Resolve a simple static integer expression from literals and module constants, or None."""
+    if isinstance(node, ast.Constant) and type(node.value) is int:
+        return node.value
+    if isinstance(node, ast.Name) and node.id in constants and node.id not in seen:
+        return _static_int(constants[node.id], constants, seen | {node.id})
+    if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.UAdd, ast.USub)):
+        value = _static_int(node.operand, constants, seen)
+        return None if value is None else (+value if isinstance(node.op, ast.UAdd) else -value)
+    if isinstance(node, ast.BinOp) and isinstance(node.op, (ast.Add, ast.Sub, ast.Mult, ast.FloorDiv)):
+        left = _static_int(node.left, constants, seen)
+        right = _static_int(node.right, constants, seen)
+        if left is None or right is None or abs(left) > _MAX_STATIC_CASES or abs(right) > _MAX_STATIC_CASES:
+            return None
+        if isinstance(node.op, ast.Add):
+            return left + right
+        if isinstance(node.op, ast.Sub):
+            return left - right
+        if isinstance(node.op, ast.Mult):
+            return left * right
+        if right != 0:
+            return left // right
+    return None
+
+
+def _range_length(bounds):
+    """Exact length of ``range(*bounds)`` using unbounded Python integer arithmetic."""
+    if len(bounds) == 1:
+        start, stop, step = 0, bounds[0], 1
+    elif len(bounds) == 2:
+        start, stop, step = bounds[0], bounds[1], 1
+    else:
+        start, stop, step = bounds
+    if step > 0:
+        return max(0, (stop - start + step - 1) // step)
+    return max(0, (start - stop - step - 1) // (-step))
+
+
+def _raw_parametrize_count(node, constants, seen=frozenset()):
+    """Return ``(exact_element_count, is_dynamic)`` before clamping to ``[1, _MAX_STATIC_CASES]``."""
     if isinstance(node, ast.Name):
-        node = constants.get(node.id)
-    if isinstance(node, (ast.List, ast.Tuple, ast.Set, ast.Dict)):
-        values = node.elts if not isinstance(node, ast.Dict) else node.keys
-        return max(1, len(values)) if all(value is not None for value in values) else 1
-    return 1
+        if node.id in constants and node.id not in seen:
+            return _raw_parametrize_count(constants[node.id], constants, seen | {node.id})
+        return 0, True
+    if isinstance(node, (ast.List, ast.Tuple, ast.Set)):
+        total, dynamic = 0, False
+        for element in node.elts:
+            if isinstance(element, ast.Starred):
+                count, star_dynamic = _raw_parametrize_count(element.value, constants, seen)
+                total += count
+                dynamic = dynamic or star_dynamic
+            else:
+                total += 1
+        return min(total, _MAX_STATIC_CASES), dynamic
+    if isinstance(node, ast.Dict):
+        total, dynamic = 0, False
+        for key, value in zip(node.keys, node.values, strict=True):
+            if key is None:
+                count, star_dynamic = _raw_parametrize_count(value, constants, seen)
+                total += count
+                dynamic = dynamic or star_dynamic
+            else:
+                total += 1
+        return min(total, _MAX_STATIC_CASES), dynamic
+    if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and not node.keywords:
+        if node.func.id == "range" and 1 <= len(node.args) <= 3:
+            bounds = [_static_int(arg, constants, seen) for arg in node.args]
+            if all(value is not None for value in bounds) and (len(bounds) < 3 or bounds[2] != 0):
+                return min(_range_length(bounds), _MAX_STATIC_CASES), False
+            return 0, True
+        if node.func.id in _SEQUENCE_WRAPPERS and len(node.args) == 1:
+            return _raw_parametrize_count(node.args[0], constants, seen)
+    if isinstance(node, ast.BinOp):
+        if isinstance(node.op, ast.Add):
+            left_count, left_dynamic = _raw_parametrize_count(node.left, constants, seen)
+            right_count, right_dynamic = _raw_parametrize_count(node.right, constants, seen)
+            return min(left_count + right_count, _MAX_STATIC_CASES), left_dynamic or right_dynamic
+        if isinstance(node.op, ast.Mult):
+            left_int = _static_int(node.left, constants, seen)
+            right_int = _static_int(node.right, constants, seen)
+            if left_int is not None and right_int is None:
+                count, dynamic = _raw_parametrize_count(node.right, constants, seen)
+                return min(count * max(left_int, 0), _MAX_STATIC_CASES), dynamic
+            if right_int is not None and left_int is None:
+                count, dynamic = _raw_parametrize_count(node.left, constants, seen)
+                return min(count * max(right_int, 0), _MAX_STATIC_CASES), dynamic
+    return 0, True
+
+
+def _parametrize_count(node, constants, seen=frozenset()):
+    """Return ``(proven_case_count, is_dynamic)`` for a parametrize values expression."""
+    count, dynamic = _raw_parametrize_count(node, constants, seen)
+    if dynamic:
+        return 1, True
+    return max(1, min(count, _MAX_STATIC_CASES)), False
+
+
+def _parametrize_cases(node, constants):
+    """Return a safe proven case count for a parametrize values expression."""
+    return _parametrize_count(node, constants)[0]
+
+
+def _item_is_heavy(node):
+    """Whether a test function or class contains loops or requests heavy database/browser fixtures."""
+    for current in ast.walk(node):
+        if isinstance(current, (ast.For, ast.AsyncFor, ast.While)):
+            return True
+        if isinstance(current, (ast.FunctionDef, ast.AsyncFunctionDef)) and current.name.startswith("test"):
+            for arg in _param_names_of(current):
+                if _is_postgres_name(arg) or arg in HEAVY_FIXTURE_NAMES:
+                    return True
+    return False
 
 
 def _estimated_items(source):
-    """Return safe module test or class names with static case counts."""
+    """Return safe module test or class names with ``(name, cases, dynamic, heavy)``."""
     try:
         tree = ast.parse(source)
     except (SyntaxError, ValueError):
         return None
-    constants = {node.targets[0].id: node.value for node in tree.body
-                 if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name)
-                 and isinstance(node.value, (ast.List, ast.Tuple, ast.Set, ast.Dict))}
+    constants = {}
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
+            constants[node.targets[0].id] = node.value
+        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name) and node.value is not None:
+            constants[node.target.id] = node.value
 
     def multiplier(decorators):
-        count = 1
+        count, dynamic = 1, False
         for decorator in decorators:
             if (isinstance(decorator, ast.Call) and len(decorator.args) > 1 and
                     isinstance(decorator.func, ast.Attribute) and decorator.func.attr == "parametrize" and
                     isinstance(decorator.func.value, ast.Attribute) and decorator.func.value.attr == "mark"):
-                count *= _parametrize_cases(decorator.args[1], constants)
-        return count
+                cases, is_dynamic = _parametrize_count(decorator.args[1], constants)
+                count = min(count * cases, _MAX_STATIC_CASES)
+                dynamic = dynamic or is_dynamic
+        return (1, True) if dynamic else (count, False)
 
     found = []
     for node in tree.body:
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith("test"):
-            found.append((node.name, multiplier(node.decorator_list)))
+            cases, dynamic = multiplier(node.decorator_list)
+            found.append((node.name, cases, dynamic, _item_is_heavy(node)))
         elif isinstance(node, ast.ClassDef) and node.name.startswith("Test"):
-            methods = [(child, multiplier(child.decorator_list)) for child in node.body
-                       if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)) and child.name.startswith("test")]
+            class_cases, class_dynamic = multiplier(node.decorator_list)
+            methods = [
+                (child, *multiplier(child.decorator_list)) for child in node.body
+                if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)) and child.name.startswith("test")
+            ]
             if methods:
-                found.append((node.name, multiplier(node.decorator_list) * sum(count for _, count in methods)))
+                any_dynamic = class_dynamic or any(is_dynamic for _, _, is_dynamic in methods)
+                total_cases = 1 if any_dynamic else min(class_cases * sum(cases for _, cases, _ in methods), _MAX_STATIC_CASES)
+                any_heavy = any(_item_is_heavy(child) for child, _, _ in methods)
+                found.append((node.name, total_cases, any_dynamic, any_heavy))
     return found or None
 
 
-def estimate_unrecorded(source, typical, per_case=None):
-    """Estimate a new file from test functions without importing or executing it."""
+def estimate_unrecorded(source, typical, per_case=None, *, postgres=False, browser=False):
+    """Estimate a new file from test functions without importing or executing it.
+
+    Static ``range(...)`` and constant expressions use their exact proven case count (and can be sliced).
+    Dynamic ``@pytest.mark.parametrize`` items keep ``cases=1`` so planning never creates empty slices, while
+    receiving an evidence-based duration floor. Files with loops or heavy database/browser fixtures floor at
+    ``typical`` so single-function integration or browser tests are not collapsed to one fast case.
+    """
     items = _estimated_items(source)
     if not items:
         return None
-    per_case = typical if per_case is None else per_case
-    return {"seconds": sum(per_case * cases for _, cases in items),
-            "items": {name: per_case * cases for name, cases in items},
-            "cases": {name: cases for name, cases in items}}
+    rate = typical if per_case is None else per_case
+    dynamic_floor = max(
+        typical * DYNAMIC_PARAMETRIZE_TYPICAL_FACTOR,
+        DYNAMIC_PARAMETRIZE_CASES * per_case if per_case is not None else 0.0,
+    )
+    costs = {}
+    cases_map = {}
+    for name, cases, dynamic, _ in items:
+        costs[name] = max(rate * cases, dynamic_floor) if dynamic else rate * cases
+        cases_map[name] = cases
+    total = sum(costs.values())
+    heavy_names = [name for name, _, _, heavy in items if heavy]
+    if total < typical and (postgres or browser or heavy_names):
+        targets = heavy_names or [name for name, _, _, _ in items]
+        target_sum = sum(costs[name] for name in targets)
+        deficit = typical - total
+        if target_sum > 0:
+            for name in targets:
+                costs[name] += deficit * (costs[name] / target_sum)
+        else:
+            share = deficit / len(targets)
+            for name in targets:
+                costs[name] += share
+        total = sum(costs.values())
+    return {"seconds": total, "items": costs, "cases": cases_map}
 
 
-def pack(units, count):
-    """Longest processing time first: each unit joins the lightest shard. Every unit lands in exactly one shard.
-
-    Pieces of one file go to different shards while there are any, because they tend to be underestimated together."""
-    shards, files = [[] for _ in range(count)], [set() for _ in range(count)]
-    heap = [(0.0, index) for index in range(count)]
+def _pack_into(units, shards, files):
+    """Place each unit on the lightest shard, spreading pieces of one file across shards when possible."""
+    heap = [(sum(unit["seconds"] for unit in shard), index) for index, shard in enumerate(shards)]
+    heapq.heapify(heap)
     for unit in sorted(units, key=lambda unit: (-unit["seconds"], unit["args"])):
         path, passed = file_of(unit), []
         while heap and path in files[heap[0][1]]:
@@ -763,6 +956,13 @@ def pack(units, count):
         for entry in (*passed, (load + unit["seconds"], index)):
             heapq.heappush(heap, entry)
     return shards
+
+
+def pack(units, count):
+    """Longest processing time first: each unit joins the lightest shard. Every unit lands in exactly one shard.
+
+    Pieces of one file go to different shards while there are any, because they tend to be underestimated together."""
+    return _pack_into(units, [[] for _ in range(count)], [set() for _ in range(count)])
 
 
 def file_of(unit):
@@ -799,6 +999,8 @@ def split_file(path, record, seconds, limit, source):
         slices = max(1, min(cases.get(name, 1), math.ceil(cost / limit)))
         items += [{"args": [f"{path}::{name}" + (f"@{number}/{slices}" if slices > 1 else "")], "seconds": cost / slices,
                    "longest": cost / cases.get(name, 1)} for number in range(1, slices + 1)]
+    if len(items) <= 1:
+        return whole
     return [{"args": run_order(chunk), "seconds": sum(item["seconds"] for item in chunk),
              "longest": max(item["longest"] for item in chunk)}
             for chunk in pack(items, min(len(items), math.ceil(seconds / limit))) if chunk]
@@ -839,13 +1041,70 @@ def shard_bucket(units, count, spare=0, capacity=math.inf):
         groups[unit["postgres"], unit["web"]].append(unit)
     load = lambda key: sum(unit["seconds"] for unit in groups[key])
 
-    def projected_peak(candidate_groups):
-        """Return the longest projected shard after allocating workers to groups.
+    def pack_groups(candidate_groups, candidate_keys, candidate_shares):
+        """Pack each service group and backfill underfilled PostgreSQL shards with compatible non-PG units.
 
-        A service group may only be merged when this measured projection improves. Keeping the
-        comparison here, beside the final packer, prevents a heuristic merge from trading a
-        lower group count for a longer critical path.
+        PostgreSQL units stay fixed on their allocated PostgreSQL shards (zero extra PG containers are ever
+        started), while excess non-PG units may fill idle headroom on already-allocated PG shards when doing
+        so strictly lowers peak load or eliminates an over-capacity shard without adding web setup.
         """
+        packed = {key: pack(candidate_groups[key], share) for key, share in zip(candidate_keys, candidate_shares, strict=True)}
+        pg_keys = [key for key in candidate_keys if key[0]]
+        if not pg_keys:
+            return [shard for key in candidate_keys for shard in packed[key] if shard]
+        # Track current shards per group; backfill from heavier non-PG groups into lighter compatible PG groups.
+        for src in [key for key in candidate_keys if not key[0]]:
+            compatible = [
+                dst for dst in pg_keys
+                if (not src[1] or dst[1])
+                and sum(sum(u["seconds"] for u in shard) for shard in packed[dst]) / max(len(packed[dst]), 1)
+                < sum(sum(u["seconds"] for u in shard) for shard in packed[src]) / max(len(packed[src]), 1)
+            ]
+            if not compatible:
+                continue
+            # Prefer exact web match first, then the lightest compatible PG group.
+            dst = min(
+                compatible,
+                key=lambda k: (
+                    k[1] != src[1],
+                    sum(sum(u["seconds"] for u in shard) for shard in packed[k]) / max(len(packed[k]), 1),
+                    k,
+                ),
+            )
+            dst_shards = [list(shard) for shard in packed[dst]]
+            dst_files = [{file_of(u) for u in shard} for shard in dst_shards]
+            src_share = len(packed[src])
+            src_shards = [[] for _ in range(src_share)]
+            src_files = [set() for _ in range(src_share)]
+            old_peak = max(
+                (sum(u["seconds"] for u in shard) for shard in (*packed[dst], *packed[src])),
+                default=0.0,
+            )
+            combined_shards = dst_shards + src_shards
+            combined_files = dst_files + src_files
+            _pack_into(candidate_groups[src], combined_shards, combined_files)
+            new_peak = max((sum(u["seconds"] for u in shard) for shard in combined_shards if shard), default=0.0)
+            if new_peak < old_peak:
+                packed[dst] = dst_shards
+                packed[src] = [shard for shard in src_shards if shard]
+        return [shard for key in candidate_keys for shard in packed[key] if shard]
+
+    def effective_group_avg(candidate_groups, candidate_keys, candidate_shares, index):
+        """Effective average load per shard for group ``index``, accounting for compatible PG shard headroom."""
+        key = candidate_keys[index]
+        raw_avg = sum(unit["seconds"] for unit in candidate_groups[key]) / candidate_shares[index]
+        if key[0] or raw_avg <= capacity:
+            return raw_avg
+        # Check if already-allocated compatible PG shards have unused capacity that can absorb the overflow.
+        headroom = 0.0
+        for other_index, other_key in enumerate(candidate_keys):
+            if other_key[0] and (not key[1] or other_key[1]):
+                other_load = sum(unit["seconds"] for unit in candidate_groups[other_key])
+                headroom += max(0.0, candidate_shares[other_index] * capacity - other_load)
+        remaining = max(0.0, sum(unit["seconds"] for unit in candidate_groups[key]) - headroom)
+        return remaining / candidate_shares[index]
+
+    def allocate_with_spare(candidate_groups):
         candidate_keys = sorted(candidate_groups)
         candidate_shares = allocate(
             [max(sum(unit["seconds"] for unit in candidate_groups[key]), 0.001) for key in candidate_keys],
@@ -856,22 +1115,31 @@ def shard_bucket(units, count, spare=0, capacity=math.inf):
             over = [
                 index for index, key in enumerate(candidate_keys)
                 if candidate_shares[index] < len(candidate_groups[key])
-                and sum(unit["seconds"] for unit in candidate_groups[key]) / candidate_shares[index] > capacity
+                and effective_group_avg(candidate_groups, candidate_keys, candidate_shares, index) > capacity
             ]
             if not over:
                 break
             index = max(
                 over,
                 key=lambda i: (
-                    sum(unit["seconds"] for unit in candidate_groups[candidate_keys[i]]) / candidate_shares[i],
+                    effective_group_avg(candidate_groups, candidate_keys, candidate_shares, i),
                     -i,
                 ),
             )
             candidate_shares[index] += 1
+        return candidate_keys, candidate_shares
+
+    def projected_peak(candidate_groups):
+        """Return the longest projected shard after allocating workers to groups.
+
+        A service group may only be merged when this measured projection improves. Keeping the
+        comparison here, beside the final packer, prevents a heuristic merge from trading a
+        lower group count for a longer critical path.
+        """
+        candidate_keys, candidate_shares = allocate_with_spare(candidate_groups)
         return max(
             (sum(unit["seconds"] for unit in shard)
-             for key, share in zip(candidate_keys, candidate_shares)
-             for shard in pack(candidate_groups[key], share)),
+             for shard in pack_groups(candidate_groups, candidate_keys, candidate_shares)),
             default=0,
         )
 
@@ -905,27 +1173,18 @@ def shard_bucket(units, count, spare=0, capacity=math.inf):
         if not candidates:
             break
         _, key, host, groups = max(candidates, key=lambda item: (item[0], tuple(-part for part in item[1]), item[2]))
-    keys = sorted(groups)
-    shares = allocate([max(load(key), 0.001) for key in keys], count)
-    for _ in range(min(spare, MATRIX_LIMIT - sum(shares))):
-        # A group with a shard for each of its units cannot use another.
-        over = [i for i, key in enumerate(keys) if shares[i] < len(groups[key]) and load(key) / shares[i] > capacity]
-        if not over:
-            break
-        index = max(over, key=lambda i: (load(keys[i]) / shares[i], -i))
-        shares[index] += 1
+    keys, shares = allocate_with_spare(groups)
     shards = []
-    for key, share in zip(keys, shares):
-        for units_in_shard in pack(groups[key], share):
-            if units_in_shard:
-                shards.append({
-                    "full": run_order([unit for unit in units_in_shard if unit["depth"] == "full"]),
-                    "unit": run_order([unit for unit in units_in_shard if unit["depth"] == "unit"]),
-                    "full_seconds": round(sum(u["seconds"] for u in units_in_shard if u["depth"] == "full"), 1),
-                    "unit_seconds": round(sum(u["seconds"] for u in units_in_shard if u["depth"] == "unit"), 1),
-                    "postgres": any(unit["postgres"] for unit in units_in_shard),
-                    "web": any(unit["web"] for unit in units_in_shard),
-                })
+    for units_in_shard in pack_groups(groups, keys, shares):
+        if units_in_shard:
+            shards.append({
+                "full": run_order([unit for unit in units_in_shard if unit["depth"] == "full"]),
+                "unit": run_order([unit for unit in units_in_shard if unit["depth"] == "unit"]),
+                "full_seconds": round(sum(u["seconds"] for u in units_in_shard if u["depth"] == "full"), 1),
+                "unit_seconds": round(sum(u["seconds"] for u in units_in_shard if u["depth"] == "unit"), 1),
+                "postgres": any(unit["postgres"] for unit in units_in_shard),
+                "web": any(unit["web"] for unit in units_in_shard),
+            })
     return shards
 
 
@@ -968,7 +1227,7 @@ def plan_shards(selection, history, needs, *, max_workers, target, cores, read=N
                     source_for_flags, path=path, read=read, _cache=pg_cache, _fast=True,
                 )
         flags = {"depth": depth, "postgres": postgres and depth == "full", "web": web or browser}
-        seconds = expected(path, depth)
+        seconds = expected(path, depth) if record or depth == "unit" else expected.typical(path, postgres=flags["postgres"])
         if depth == "unit":
             pieces = [{"args": [path], "seconds": seconds, "longest": seconds}]
         else:
@@ -979,7 +1238,10 @@ def plan_shards(selection, history, needs, *, max_workers, target, cores, read=N
             else:
                 source = ""
             if not record and source:
-                estimated = estimate_unrecorded(source, seconds, expected.case_seconds(path))
+                estimated = estimate_unrecorded(
+                    source, seconds, expected.case_seconds(path),
+                    postgres=flags["postgres"], browser=browser,
+                )
                 if estimated:
                     record, seconds = estimated, estimated["seconds"]
             parsed_entry = pg_cache["parsed"].get(path) if seconds > limit else None

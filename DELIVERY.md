@@ -46,7 +46,7 @@ A test that hangs fails by name after 600 seconds, or 400 in a browser shard (`T
 
 Repository or organisation variables size the runs:
 
-- `CI_MAIN_TARGET_SHARD_SECONDS` (600, up to 1,200) sizes a full run: the wall time of a shard's pytest step, start-up included. The plan makes as many shards as the recorded test time needs, at most 256, whatever number of jobs GitHub runs at once. So it needs no token and no setting for that limit. More shards end one run sooner but cost about 1.8 runner minutes each, which every waiting run pays for. A pull request that runs every test, by its label or its paths, counts as a full run.
+- `CI_MAIN_TARGET_SHARD_SECONDS` (360, up to 1,200) sizes a full run: the wall time of a shard's pytest step, start-up included. The plan makes as many shards as the recorded test time needs, at most 256, whatever number of jobs GitHub runs at once. So it needs no token and no setting for that limit. More shards end one run sooner and cost about 0.7 runner minutes (~41 seconds) each with explicit-file collection, which every waiting run pays for. A pull request that runs every test, by its label or its paths, counts as a full run.
 - `CI_MAIN_MAX_WORKERS` and `CI_PR_FULL_MAX_WORKERS` (both 256): an optional ceiling on the shards of a full run, for `main` and for a pull request. Too low a ceiling makes shards reach their 24-minute limit.
 - `CI_PR_MAX_WORKERS` (16): the most shards for an ordinary pull request.
 - `CI_PR_WEB_MAX_WORKERS` (32, from 1 to 256): replaces `CI_PR_MAX_WORKERS` for a pull request that changes `apps/web/`.

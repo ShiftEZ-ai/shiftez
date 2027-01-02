@@ -5,8 +5,12 @@ from datetime import date, timedelta
 from zoneinfo import ZoneInfo
 import hashlib
 import json
+from packages.contracts.schemas import FIX_ACTION_LABELS
 from .quotas import QUOTA_DEVIATION_CODES, rounding_words
 from .time import DEFAULT_TIME_ZONE, aware
+
+
+NO_CHECK_JOB = dict(checking=False, check_status=None, check_queued_at=None, check_started_at=None, check_completed_at=None)
 
 
 def contract_cause_sentence(codes, family, fallback):
@@ -21,16 +25,17 @@ def contract_cause_sentence(codes, family, fallback):
 def issue_key(finding):
     # A quota deviation belongs to its person and window. The session it cites, when only one duty counts, is evidence
     # that comes and goes as duties change, so it must not split or rename the issue.
-    session = None if finding.get('code') in QUOTA_DEVIATION_CODES.values() else finding.get('shift_id')
-    values = [str(value or '') for value in (finding.get('code'), finding.get('rule_id'), session,
-                                             finding.get('person_id'), finding.get('start'))]
-    if finding.get('code') == 'CATALOGUE_VALIDITY_CHANGED':
-        values.extend(str((finding.get('detail') or {}).get(k) or '') for k in ('catalogue', 'record_id'))
-    if finding.get('code') == 'PLACE_CAPACITY_INCREASED':
-        values.append(str((finding.get('detail') or {}).get('resource_id') or ''))
-    if transfer := (finding.get('detail') or {}).get('transfer_id'):
-        values.append(transfer)
-    return '|'.join(values)
+    code = finding.get('code')
+    session = None if code in QUOTA_DEVIATION_CODES.values() else finding.get('shift_id')
+    key = (f"{code or ''!s}|{finding.get('rule_id') or ''!s}|{session or ''!s}|"
+           f"{finding.get('person_id') or ''!s}|{finding.get('start') or ''!s}")
+    detail = finding.get('detail') or {}
+    if code == 'CATALOGUE_VALIDITY_CHANGED':
+        key += f"|{detail.get('catalogue') or ''!s}|{detail.get('record_id') or ''!s}"
+    elif code == 'PLACE_CAPACITY_INCREASED':
+        key += f"|{detail.get('resource_id') or ''!s}"
+    transfer = detail.get('transfer_id')
+    return '|'.join((key, transfer)) if transfer else key
 
 
 def before_turn(finding):
@@ -256,6 +261,20 @@ def cause_reconciliation(causes):
 CHANGED_RULE_SENTENCE = 'The department has changed this rule'
 
 
+def _policy_names_by_id(sources):
+    names = {}
+    for source_key, src in sources.items():
+        if not isinstance(src, dict) or src.get('source_kind') == 'fact' or not src.get('name'):
+            continue
+        try:
+            key = json.loads(source_key)
+        except (ValueError, TypeError):
+            continue
+        if isinstance(key, list) and key and isinstance(key[0], str) and key[0]:
+            names.setdefault(key[0], src['name'])
+    return names
+
+
 def fix_list(check, places, accepted_issues=(), *, context=None):
     """The single cause-counting projection. Findings and strict validation remain immutable evidence.
 
@@ -277,18 +296,8 @@ def fix_list(check, places, accepted_issues=(), *, context=None):
     raw_sources, raw_names = context.get('sources'), context.get('people')
     sources = raw_sources if isinstance(raw_sources, dict) else {}
     names = raw_names if isinstance(raw_names, dict) else {}
-    policy_names_by_id = {}
-    for source_key, src in sources.items():
-        if isinstance(src, dict) and src.get('source_kind') != 'fact' and src.get('name'):
-            try:
-                parsed_key = json.loads(source_key)
-            except (ValueError, TypeError):
-                continue
-            if not isinstance(parsed_key, list) or not parsed_key or not isinstance(parsed_key[0], str):
-                continue
-            source_rid = parsed_key[0]
-            if source_rid and source_rid not in policy_names_by_id:
-                policy_names_by_id[source_rid] = src['name']
+    # Only open-place limit labels need a lookup across all lines of a policy.
+    policy_names_by_id = None
     raw_sessions = context.get('sessions')
     session_locks = {sid: row.get('locked', False) for sid, row in (raw_sessions if isinstance(raw_sessions, dict) else {}).items() if isinstance(row, dict)}
     session_locks.update({row['shift_id']: row['locked'] for row in places.get('sessions', []) if 'locked' in row})
@@ -655,6 +664,8 @@ def fix_list(check, places, accepted_issues=(), *, context=None):
                                 parts.append(f'{count} at a personal limit')
                             else:
                                 rid = entry.get('rule_id')
+                                if rid and policy_names_by_id is None:
+                                    policy_names_by_id = _policy_names_by_id(sources)
                                 label = (policy_names_by_id.get(rid) if rid else None) or entry.get('name') or 'Mandatory limit'
                                 parts.append(f'{count} at "{label}"')
                         eligible_count = limit_blocks.get('eligible_people', cause.get('eligible_people', 0))
@@ -932,6 +943,101 @@ def population_note(check):
 
 def checked_at(check):
     return aware(check['evaluated_at']).isoformat().replace('+00:00', 'Z') if check.get('evaluated_at') else None
+
+
+def lean_fix_list_summary(summary):
+    """Keep the lean reader's summary fields, including explicit nulls for missing check data."""
+    rules_note = ('rules_note',) if summary.get('rules_note') else ()
+    summary_keys = ('must', 'could', *NO_CHECK_JOB, 'population_note', *rules_note, 'since', 'checked_at',
+                    'places_filled', 'places_total', 'places_open', 'checks_must', 'checks_could',
+                    'fairness_checks', 'acknowledged', 'submit_blocked', 'submission_issue', 'score', 'uncapped_score')
+    return {key: summary.get(key) for key in summary_keys}
+
+
+def _lean_action(row, cause_shift_ids):
+    full_scope = row.get('scope') or {}
+    scope = {
+        'person_ids': list(full_scope.get('person_ids') or []),
+        'dates': full_scope.get('dates') or {
+            'starts_on': full_scope.get('starts_on'), 'ends_on': full_scope.get('ends_on')},
+        'classification': full_scope.get('classification'),
+        'prefills': list(full_scope.get('prefills') or []),
+    }
+    shift_ids = list(full_scope.get('shift_ids') or [])
+    if shift_ids != list(cause_shift_ids or []):
+        scope['shift_ids'] = shift_ids
+    for key in ('shift_id', 'keep_existing'):
+        if key in full_scope:
+            scope[key] = full_scope[key]
+    return {'kind': row['kind'], 'label': FIX_ACTION_LABELS[row['kind']],
+            'available': row.get('available', True), 'unavailable_reason': row.get('unavailable_reason'),
+            'scope': scope}
+
+
+def _lean_attribution(cause):
+    value = cause.get('attribution')
+    if not value:
+        return None
+    return {'kind': value.get('classification'), **{key: value.get(key) for key in (
+        'classification', 'group_ids', 'responsible_group_ids', 'required_group_ids', 'complete')}}
+
+
+def _first_lean_rule(cause):
+    for row in cause.get('rule_lines') or ():
+        if row.get('rule_id'):
+            return row
+    for row in cause.get('evidence') or ():
+        if row.get('rule_id'):
+            detail = row.get('detail') or {}
+            return {'rule_id': row['rule_id'], 'line_id': row.get('line_id') or detail.get('line_id'),
+                    'slot': row.get('slot') or detail.get('slot')}
+    return {}
+
+
+def lean_cause_row(cause):
+    """Project one canonical cause without its full evidence or repeated session keys."""
+    where = cause.get('where')
+    session_findings = dict(cause.get('session_findings') or {})
+    session_keys = set(session_findings.values())
+    finding_keys = []
+    seen = set()
+    for key in cause.get('finding_keys') or ():
+        if key in session_keys or key in seen:
+            continue
+        seen.add(key)
+        finding_keys.append(key)
+    rule = _first_lean_rule(cause)
+    return {
+        'id': cause['id'], 'level': cause['level'], 'sentence': cause['sentence'],
+        'shift_ids': list(cause.get('shift_ids') or []), 'group': cause.get('group'),
+        'action': _lean_action(cause['action'], cause.get('shift_ids') or []),
+        'fixes': [_lean_action(row, cause.get('shift_ids') or []) for row in cause.get('fixes', [])],
+        'safety': cause['safety'], 'acknowledgeable': cause['acknowledgeable'], 'new': cause['new'],
+        'detail_line': cause.get('detail_line', ''),
+        'supervisor_shortfalls': list(cause.get('supervisor_shortfalls') or []),
+        'where': {'label': where['label']} if isinstance(where, dict) and 'label' in where else None,
+        'session_findings': session_findings, 'finding_keys': finding_keys,
+        'person_ids': list(cause.get('person_ids') or []), 'rule_id': rule.get('rule_id'),
+        'line_id': rule.get('line_id'), 'line': rule.get('line'), 'slot': rule.get('slot'),
+        'source_kind': rule.get('source_kind'), 'policy_revision': rule.get('policy_revision'),
+        'rule_version': cause.get('rule_version') if cause.get('rule_version') is not None else rule.get('policy_revision'),
+        'remediation_type': cause.get('remediation_type'),
+        'comparison': rule.get('comparison'), 'catalogue_id': rule.get('catalogue_id'),
+        'adjustable': rule.get('adjustable'), 'exception_allowed': rule.get('exception_allowed'),
+        'attribution': _lean_attribution(cause),
+        'acknowledgement': cause.get('acknowledgement'),
+        **{key: True for key in ('already_published', 'from_absence') if cause.get(key)},
+        **({'absence_open': cause['absence_open']} if cause.get('absence_open') else {}),
+    }
+
+
+def lean_fix_list(value):
+    """Bounded reader projection over the canonical Fix-list causes."""
+    return {**{key: value.get(key) for key in ('workspace_id', 'revision', 'fingerprint')},
+            'summary': lean_fix_list_summary(value['summary']),
+            'causes': [lean_cause_row(cause) for cause in value['causes']],
+            'review_items': value.get('review_items', []), 'planning_context': value.get('planning_context'),
+            **({'rule_notices': value['rule_notices']} if 'rule_notices' in value else {})}
 
 
 def fix_list_delta(before, after):
@@ -1266,13 +1372,24 @@ def cause_groups(findings):
              'fix_hints': list(g['fix_hints'].values())} for g in groups.values()]
 
 
-def repair_task_identity(finding_key, observation):
+def repair_task_identity(finding_key, observation, *, compact=False):
     from .finding_causes import COVERAGE_CODES
     detail = observation.get('detail') or {}
-    shifts = sorted(set(detail.get('affected_shift_ids') or ([observation['shift_id']] if observation.get('shift_id') else [])))
-    interval = observation['code'] in COVERAGE_CODES and shifts and observation.get('start') and observation.get('end')
-    identity = json.dumps(['coverage', shifts, observation['start'], observation['end']] if interval else ['issue', finding_key], sort_keys=True)
-    return shifts, identity
+    if affected := detail.get('affected_shift_ids'):
+        shifts = sorted(set(affected))
+    else:
+        shifts = [observation['shift_id']] if observation.get('shift_id') else []
+    if observation['code'] in COVERAGE_CODES and shifts and observation.get('start') and observation.get('end'):
+        start, end = observation['start'], observation['end']
+        parts = ('coverage', tuple(shifts), start, end)
+        # Preserve JSON distinctions on malformed stored rows (e.g. True versus 1).
+        if compact and all(isinstance(value, str) for value in (*shifts, start, end)):
+            return shifts, parts
+    else:
+        parts = ('issue', finding_key)
+        if compact:
+            return shifts, parts
+    return shifts, json.dumps(parts, sort_keys=True)
 
 
 def repair_counts(findings):
@@ -1284,7 +1401,7 @@ def repair_counts(findings):
         for observation in finding_observations({'findings': [finding]}):
             observations += 1
             if observation['severity'] in {'error', 'warning'}:
-                _, identity = repair_task_identity(key, observation)
+                _, identity = repair_task_identity(key, observation, compact=True)
                 (blocking if observation['severity'] == 'error' else advisory).add(identity)
     return {'total_tasks': len(blocking | advisory), 'blocking_tasks': len(blocking),
             'advisory_tasks': len(advisory - blocking), 'observations': observations}

@@ -274,7 +274,7 @@ def test_workspace_get_accept_encoding_negotiation(h, monkeypatch):
     serialization.clear_workspace_json_cache()
 
 
-def test_authorized_encoding_selection_and_denials(h, monkeypatch):
+def test_authorized_encoding_selection(h, monkeypatch):
     from apps.api.services import branding as branding_service
 
     freeze_clock(monkeypatch)
@@ -296,39 +296,22 @@ def test_authorized_encoding_selection_and_denials(h, monkeypatch):
         assert (zipped.headers.get("content-encoding") == "gzip") == (len(plain.content) >= 1024), path
         warm = client.get(path, headers=preferred)
         assert warm.content == plain.content and "content-encoding" not in warm.headers, path
-        for condition in ({}, {"If-None-Match": plain.headers["etag"]}):
-            required = client.get(path, headers={"Accept-Encoding": "gzip, identity;q=0", **condition})
-            expected = 406 if len(plain.content) < 1024 else (304 if condition else 200)
-            assert required.status_code == expected, path
-            assert required.content == (plain.content if expected == 200 else b""), path
-            if expected == 304:
-                assert required.headers["etag"] == plain.headers["etag"], path
-            denied = client.get(path, headers={"Accept-Encoding": "*;q=0", **condition})
-            assert denied.status_code == 406 and denied.content == b"", path
-            assert denied.headers["cache-control"] == "no-store" and "etag" not in denied.headers, path
+        wildcard = client.get(path, headers={"Accept-Encoding": "*"})
+        assert wildcard.status_code == 200 and wildcard.content == plain.content, path
+        assert (wildcard.headers.get("content-encoding") == "gzip") == (len(plain.content) >= 1024), path
+        for field in ("gzip;q=0", "*;q=0", ""):
+            fallback = client.get(path, headers={"Accept-Encoding": field})
+            assert fallback.status_code == 200 and fallback.content == plain.content, (path, field)
+            assert "content-encoding" not in fallback.headers, (path, field)
 
     for path in ("/api/about", "/api/contracts", "/api/openapi.json", "/api/branding", "/api/home"):
         healthy = client.get(path, headers={"Accept-Encoding": "identity"})
         assert healthy.status_code == 200 and healthy.content, path
-        denied = client.get(path, headers={"Accept-Encoding": "*;q=0"})
-        assert denied.status_code == 406 and denied.content == b"", path
+        fallback = client.get(path, headers={"Accept-Encoding": "*;q=0"})
+        assert fallback.status_code == 200 and "content-encoding" not in fallback.headers, path
     refusal = h.client("staff").get("/api/workspaces", headers={"Accept-Encoding": "*;q=0"})
     assert refusal.status_code == 403 and refusal.json()["error"]["code"] == "FORBIDDEN"
     serialization.clear_workspace_json_cache()
-
-
-def test_excluded_encodings_preserve_commit_replay_and_receipt(h):
-    client = h.client("coordinator")
-    key = "synthetic-encoding-write"
-    data = {"kind": "workspace.create", "payload": {
-        "name": "Synthetic encoding check", "starts_on": "2026-10-04", "ends_on": "2026-10-11"}}
-    headers = {"Accept-Encoding": "*;q=0", "Idempotency-Key": key}
-    saved = client.post("/api/commands", headers=headers, json=data)
-    assert saved.status_code == 200 and saved.json()["workspace"]["id"]
-    replay = client.post("/api/commands", headers=headers, json=data)
-    assert replay.status_code == 200 and replay.json() == saved.json()
-    receipt = client.get("/api/commands/" + key, headers={"Accept-Encoding": "*;q=0"})
-    assert receipt.status_code == 200 and receipt.json() == {"status": "committed", "result": saved.json()}
 
 
 def test_workspace_siblings_keep_variant_headers_on_revalidation(h):

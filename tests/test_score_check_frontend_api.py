@@ -157,9 +157,6 @@ def test_frontend_check_refresh_holds_the_writer_lock(h, monkeypatch):
 
     monkeypatch.setattr(score_check_api, 'view_check', check_with_competing_writer)
     assert check(h, value)['import_id'] == value['id']
-    refreshed = h.client('coordinator').get('/api/score-imports/' + value['id'] + '/check',
-        headers={'Accept-Encoding': '*;q=0'})
-    assert refreshed.status_code == 200 and refreshed.json()['import_id'] == value['id']
 
 
 def test_frontend_missing_decisions_gate_save_and_saved_workspace_uses_existing_writer(h):

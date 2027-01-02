@@ -194,8 +194,6 @@ def register(app, actor_for, admit_before_writer, peer_key):
         return {"resource": resource_url(settings), "authorization_servers": [settings.public_origin],
                 "scopes_supported": SCOPES, "bearer_methods_supported": ["header"]}
 
-    app.state.negotiated_reads |= {authorization_server, protected_resource}
-
     @app.get(AUTHORIZE)
     def authorize(request: Request):
         settings, engine = app.state.settings, app.state.engine

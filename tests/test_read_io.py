@@ -14,7 +14,7 @@ from apps.api.read_io import IndependentStaticFiles
 
 @pytest.mark.parametrize('encoding,compressed', [('gzip', 'gzip'), ('gzip;q=0', None),
     ('*;q=1, gzip;q=0', 'br'), ('br, gzip;q=.5', 'br'), ('gzip, deflate, br, zstd', 'br'), ('br;q=.5, gzip', 'gzip'),
-    ('br;q=0, gzip', 'gzip'), ('*;q=0, gzip;q=0, identity', None), ('gzip;q=invalid', None), ('identity', None)])
+    ('br;q=0, gzip', 'gzip'), ('*;q=0, gzip;q=0', None), ('gzip;q=invalid', None), ('identity', None)])
 def test_versioned_assets_reuse_precompressed_bytes_and_keep_conditional_and_range_semantics(tmp_path, encoding, compressed):
     import gzip
     version = 'a' * 64

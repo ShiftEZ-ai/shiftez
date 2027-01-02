@@ -361,8 +361,7 @@ def test_mailbox_http_round_trip_has_no_tokens_and_disconnects(h, mailbox, monke
     started = h.command("coordinator", "email.microsoft.connect", {"reason": "Connect own synthetic mailbox"})
     state = parse_qs(urlsplit(started["authorization_url"]).query)["state"][0]
     tokens(monkeypatch)
-    response = h.client("coordinator").get("/api/email/microsoft/callback", params={"state": state, "code": "synthetic-code"},
-        headers={"Accept-Encoding": "*;q=0"})
+    response = h.client("coordinator").get("/api/email/microsoft/callback", params={"state": state, "code": "synthetic-code"})
     assert response.status_code == 200 and response.json() == {"connected": True}
     assert response.headers["cache-control"] == "no-store"
     assert h.get("coordinator", "/api/email/microsoft") == {"connected": True}

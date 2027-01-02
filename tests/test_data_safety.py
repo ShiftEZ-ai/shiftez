@@ -21,7 +21,7 @@ from sqlalchemy.exc import DBAPIError, IntegrityError
 from apps.api import models as m
 from apps.api.db import make_engine, transaction
 from apps.api.schema import supported_revision
-from migrations import safety
+from migrations import safety, writer
 from packages.contracts.schemas import INSTALLATION_ADMIN_ROLE, ROLE_NAMES
 from scripts import backup_job, manage
 from apps.api.settings import Settings
@@ -1522,13 +1522,12 @@ def assert_only_scoring_defaults_and_installation_admin_added(before, after, col
 
 @pytest.fixture(params=['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)])
 def session_limits_database(request, tmp_path):
+    """An empty database to migrate. On PostgreSQL a schema in this worker's own database: only one migration at a time may
+    run in a database (migrations/writer.py), so workers that shared one would refuse each other."""
     if request.param == 'sqlite':
         yield 'sqlite:///' + str(tmp_path / 'session-limits.db')
         return
-    url = os.getenv('TEST_POSTGRES_URL', '')
-    if (os.getenv('ROTA_ENV') == 'production' or os.getenv('ROTA_ALLOW_DISPOSABLE_TEST_DB') != 'yes'
-            or not url.startswith('postgresql+psycopg://')):
-        pytest.fail('Session migration requires an authorised disposable PostgreSQL database')
+    url = request.getfixturevalue('postgres_worker_url')
     schema = 'rota_test_' + uuid.uuid4().hex
     admin = create_engine(url, isolation_level='AUTOCOMMIT', hide_parameters=True)
     try:
@@ -1539,6 +1538,19 @@ def session_limits_database(request, tmp_path):
         with admin.connect() as db:
             db.execute(text('DROP SCHEMA ' + schema + ' CASCADE'))
         admin.dispose()
+
+
+@pytest.mark.parametrize('session_limits_database', [pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
+def test_a_migration_test_is_not_refused_while_another_worker_migrates(session_limits_database):
+    from .conftest import disposable_postgres_url
+
+    shared = create_engine(disposable_postgres_url(), hide_parameters=True)
+    try:
+        with shared.connect() as another_worker:
+            writer.exclude_writers(another_worker)
+            command.upgrade(manage.alembic_config(session_limits_database), '0001_core')
+    finally:
+        shared.dispose()
 
 
 def test_definition_history_scope_migration_preserves_rows_and_guards(session_limits_database):

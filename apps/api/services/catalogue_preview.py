@@ -327,7 +327,9 @@ def _require_within_period(data, changes):
     zone = data['organisation']['timezone']
     for draft in context_drafts(data):
         start, end = (local_midnight(draft[key], zone) for key in ('starts_on', 'ends_on'))
-        require(all(row is None or start <= aware(row['start']) < end for row in changes.get(draft['id'], {}).values()),
+        require(all(row is None or (row['workspace_id'] == draft['id'] and row['id'] == sid
+                                    and start <= aware(row['start']) < end)
+                    for sid, row in changes.get(draft['id'], {}).items()),
                 'PREVIEW_INPUTS_INCOMPLETE', 'Review the linked draft periods before checking these dates.', 409)
 
 

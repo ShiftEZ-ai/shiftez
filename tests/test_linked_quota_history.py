@@ -203,6 +203,7 @@ def test_projected_nights_use_the_quota_edge_instead_of_the_padded_read(monkeypa
 
 def test_continuity_adds_only_the_direct_draft_and_rejects_misplaced_ancestors(monkeypatch):
     from apps.api.errors import Problem
+    from apps.api.services.catalogue_preview import _require_within_period
 
     current, _ = third(monkeypatch)
     c = week(18, C, B)
@@ -216,10 +217,12 @@ def test_continuity_adds_only_the_direct_draft_and_rejects_misplaced_ancestors(m
     rows = snapshots._continuity_history(db, c, [DEPARTMENT], lo, ZONE, current, None, changes)
     assert rows == [direct]
     misplaced = dict(early, start=direct['start'], end=direct['end'])
-    with pytest.raises(Problem) as exc:
-        snapshots.external_schedule(db, c, [DEPARTMENT], *snapshots.snapshot_window(c, ZONE), ZONE,
-                                    context_draft=current['context_draft'], projected={A: {early['id']: misplaced}})
-    assert (exc.value.status, exc.value.code) == (409, 'PREVIEW_INPUTS_INCOMPLETE')
+    data = {'organisation': {'timezone': ZONE}, 'context_draft': current['context_draft']}
+    _require_within_period(data, {A: {early['id']: early}})
+    for row in (misplaced, dict(early, workspace_id=B), dict(early, id=direct['id'])):
+        with pytest.raises(Problem) as exc:
+            _require_within_period(data, {A: {early['id']: row}})
+        assert (exc.value.status, exc.value.code) == (409, 'PREVIEW_INPUTS_INCOMPLETE')
 
 
 def test_issued_ends_batch_local_boundaries_across_a_clock_change():

@@ -580,7 +580,7 @@ def test_projected_duty_outside_its_own_draft_is_refused_before_a_later_draft_co
     data = {'organisation': {'timezone': 'Etc/GMT-2'}, 'context_draft': {
         'id': 'middle', 'starts_on': '2026-10-11', 'ends_on': '2026-10-18',
         'history': [{'id': 'early', 'starts_on': '2026-10-04', 'ends_on': '2026-10-11'}]}}
-    changes = {'early': {'moved': {'start': start}, 'omitted': None}, 'unrelated': {'other': {'start': '2020-01-01T00:00:00Z'}}}
+    changes = {'early': {'moved': {'id': 'moved', 'workspace_id': 'early', 'start': start}, 'omitted': None}, 'unrelated': {'other': {'start': '2020-01-01T00:00:00Z'}}}
     if not refused:
         return _require_within_period(data, changes)
     with pytest.raises(Problem) as error:

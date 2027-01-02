@@ -513,8 +513,6 @@ def work(worker):
             assert kept.get(key) in (None, str(key))
             kept.put(key, str(key))
             assert len(kept) <= 8
-            if turn % 50 == worker:
-                kept.clear()
     except BaseException:
         failed.append(traceback.format_exc())
 

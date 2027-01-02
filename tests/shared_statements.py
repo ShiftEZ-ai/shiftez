@@ -13,7 +13,7 @@ A test about a cold cache is marked `own_statements`."""
 from enum import Enum
 from itertools import count
 import sys
-from threading import RLock, local
+from threading import Lock, RLock, local
 from types import BuiltinFunctionType, FunctionType, ModuleType
 
 from sqlalchemy.dialects import registry
@@ -43,14 +43,13 @@ class Statements:
     """Compiled statements, never more than a fixed number. A full store first drops the half used longest ago, in one pass."""
 
     def __init__(self, size):
-        self._size, self._lock, self._uses, self._kept = size, RLock(), count(), {}
+        self._size, self._lock, self._uses, self._kept = size, Lock(), count(), {}
 
     def get(self, key):
-        with self._lock:
-            if (entry := self._kept.get(key)) is None:
-                return None
-            entry[1] = next(self._uses)
-            return entry[0]
+        if (entry := self._kept.get(key)) is None:
+            return None
+        entry[1] = next(self._uses)
+        return entry[0]
 
     def put(self, key, value):
         with self._lock:
@@ -59,13 +58,8 @@ class Statements:
                 self._kept = dict(newest)
             self._kept[key] = [value, next(self._uses)]
 
-    def clear(self):
-        with self._lock:
-            self._kept = {}
-
     def __len__(self):
-        with self._lock:
-            return len(self._kept)
+        return len(self._kept)
 
 
 MASTERS = Statements(SHARED_STATEMENTS)

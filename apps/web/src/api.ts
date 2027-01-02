@@ -73,7 +73,8 @@ export const SESSION_GUIDANCE:Record<RotaCommand|'import.preview'|'import.refere
     'score_import.upload','score_import.add_files','score_import.update_source','score_import.remove_source','score_import.restore_source',
     'score_import.time','score_import.profile','score_import.discard','score_import.restore','score_import.check','score_import.decide',
     'score_import.save','score_check.upload','score_check.update','score_check.check','score_check.decide','score_check.undo',
-    'score_check.save','score_check.auto','score_check.benchmark'),
+    'score_check.save','score_check.auto','score_check.benchmark',
+    'score_extraction.completed','score_extraction.denied','score_extraction.failed'),
 };
 function sessionRecoveryWords(kind:string,payload:Record<string,unknown>,index?:number):string|undefined{
   if(Object.hasOwn(SESSION_GUIDANCE,kind)){

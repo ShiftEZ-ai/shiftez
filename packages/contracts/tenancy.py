@@ -332,6 +332,7 @@ FORMATS_BY_WRITER = {
     "web/src/app:SIGNED_OUT_AT": platform("Browser sign-out signal"),
     "web/src/app:LEGACY_SIGNED_OUT_AT": platform("Browser sign-out signal under the previous bundle name"),
     "web/src/autoschedule_setup:key": scoped("workspaces"),
+    "web/src/offline_duties:CLEAR_KEY": platform("Pending removal of the device's offline duties copy, for this tab"),
     "web/src/offline_duties:OFFLINE_DUTIES_KEY": scoped("sessions"),
     "web/src/picker:RECENT": scoped("sessions"),
     "web/src/pwa:DISMISSED": platform("Device prompts"),

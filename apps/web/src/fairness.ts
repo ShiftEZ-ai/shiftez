@@ -388,12 +388,24 @@ export function goalDots(rows:Row[],unit:string,open:(r:Row)=>void,key=legend())
   const {low,high,expected}=rows[0],marks=one?[low||null,high,expected].filter((v):v is number=>v!=null):[0];
   const values=[...rows.map(at),...marks],min=Math.min(...values),max=Math.max(...values),pad=Math.max((max-min)*.04,.5),from=one?Math.max(0,min-pad):min-pad,to=max+pad;
   const count=(w:string)=>rows.filter(r=>r.status===w).length,LABEL=GOAL_STATE;
+  // Width and radius change the stacks, never the order within them.
+  const ordered=rows.slice().sort((a,b)=>at(a)-at(b));
   const draw=(w:number)=>{
     const l=10,r=10,x=(v:number)=>l+(v-from)/(to-from)*(w-l-r);
     // The largest dot whose tallest stack still fits: a department of any size keeps one dot per person.
-    let size=8,stacks:Map<number,Row[]>;
-    for(;;size--){stacks=new Map();for(const p of rows.slice().sort((a,b)=>at(a)-at(b))){const k=Math.round(x(at(p))/(2*size+2));stacks.set(k,[...(stacks.get(k)||[]),p]);}
-      if(size<=3||Math.max(...[...stacks.values()].map(v=>v.length))*(2*size+2)<=132)break;}
+    const stackAt=(size:number)=>{
+      const stacks=new Map<number,Row[]>(),pitch=2*size+2;
+      for(const p of ordered){
+        const k=Math.round(x(at(p))/pitch);
+        let stack=stacks.get(k);
+        if(!stack){stack=[];stacks.set(k,stack);}
+        stack.push(p);
+        if(size>3&&stack.length*pitch>132)return null;
+      }
+      return stacks;
+    };
+    let size=8,stacks=stackAt(size);
+    while(!stacks)stacks=stackAt(--size);
     // What the goal is, written at its own line: each label on the side with room, a second row when two would touch.
     const lines=one?[...(low?[{v:low,text:`Minimum ${countUnit(low,unit)}`,cls:'fx-limit',ends:['end','start']}]:[]),
         ...(high!=null?[{v:high,text:`Limit ${countUnit(high,unit)}`,cls:'fx-limit',ends:['start','end']}]:[]),

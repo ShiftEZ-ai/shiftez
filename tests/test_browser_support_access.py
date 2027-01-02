@@ -11,7 +11,6 @@ from packages.contracts.schemas import SUPPORT_LIMITS
 from .test_accounts import PASSWORD, anonymous, token_of
 from .test_browser import (  # noqa: F401
     browser,
-    expect_loaded,
     live_server,
     navigate,
     new_context,
@@ -43,22 +42,23 @@ def as_harbour_admin(page, server, password=PASSWORD):
 def harbour(users_file, live_server, h):  # noqa: F811
     object.__setattr__(h.settings, "identity_users_file", str(users_file))  # the server under test reads it from its environment
     made = h.client("operator").post(PATH, json=value())
-    assert made.status_code == 200, made.text
+    assert made.status_code == 200
     accepted = anonymous(h).post("/api/account-links/" + token_of(made.json()), json={"password": PASSWORD})
-    assert accepted.status_code == 200, accepted.text
+    assert accepted.status_code == 200
     return made.json()["organisation"]["id"]
+
+
+def support_panel(page):
+    navigate(page, "console/organisations")
+    page.get_by_role("button", name="Harbour Logistics (test)", exact=True).click()
+    return page.locator(".support-access")
 
 
 def test_support_reads_only_what_the_organisation_approved(harbour, browser, live_server, h):  # noqa: F811
     context, page = sign_in(browser, live_server, "operator")
     theirs = new_context(browser)
     try:
-        def panel():
-            navigate(page, "console/organisations")
-            page.get_by_role("button", name="Harbour Logistics (test)", exact=True).click()
-            return page.locator(".support-access")
-
-        support = panel()
+        support = support_panel(page)
         support.get_by_role("button", name="Request access", exact=True).click()
         dialog = page.get_by_role("dialog").last
         duration = dialog.get_by_label("For", exact=True)
@@ -91,7 +91,7 @@ def test_support_reads_only_what_the_organisation_approved(harbour, browser, liv
         expect(row).to_contain_text("Approved")
 
         page.reload()
-        support = panel()
+        support = support_panel(page)
         expect(support).to_contain_text("Until")
         shot(page, "support-operator-open")
         support.get_by_role("button", name="Open", exact=True).click()
@@ -103,7 +103,7 @@ def test_support_reads_only_what_the_organisation_approved(harbour, browser, liv
         expect(page.get_by_role("button", name=re.compile("^Console"))).to_have_count(1)
         expect(bar).to_have_count(0)
 
-        panel().get_by_role("button", name="Open", exact=True).click()
+        support_panel(page).get_by_role("button", name="Open", exact=True).click()
         expect(bar).to_be_visible()
         row.get_by_role("button", name="End access", exact=True).click()
         confirm(admin, "End access")

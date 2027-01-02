@@ -139,6 +139,21 @@ STALE = "document.cookie='rota_csrf=stale';const csrf=()=>sent.filter(s=>s.p==='
 CSRF = "new Response(JSON.stringify({error:{code:'CSRF_FAILED',message:'x'}}),{status:403})"
 
 
+def test_prepared_unbound_sign_out_never_retries_against_a_new_login(client_modules):
+    got = run(client_modules, STALE + """
+      const logout=m.prepareLogout();
+      m.clearSessionState();
+      const pending=logout();
+      answer(new Response('{}',{status:503}));
+      const first=await pending;
+      document.cookie='rota_csrf=another';
+      const retry=logout();
+      answer(new Response('{}',{status:200}));
+      return {first,retry:await retry,csrf:csrf()};
+    """)
+    assert got == {'first': {'ended': False}, 'retry': {'ended': False}, 'csrf': ['stale']}
+
+
 def test_sign_out_waits_for_renewal_and_uses_the_current_csrf_token(client_modules):
     got = run(client_modules, STALE + """
       let release;

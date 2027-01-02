@@ -2344,16 +2344,27 @@ export const SIGN_OUT_TIMEOUT_MS=20_000;
 /** The server's word on a sign-out: ended (2xx, or 401 because the session had already gone), else not known to have ended. */
 export type SignOutResult={ended:true;endSession?:string|null}|{ended:false};
 let signOutRun:Promise<SignOutResult>|null=null;
+export const boundSessionId=()=>sessionBinding?.id;
+export const companionChanged=()=>!!sessionBinding&&sessionBinding.csrf!==csrf();
+/** Capture before the shell forgets the account. Try again still belongs to the same sign-in.
+ *  A paused or failed start may have only a companion cookie. Never retry that against a different pair. */
+export function prepareLogout(){
+  const id=boundSessionId(),unbound=id?undefined:csrf();
+  return ()=>sendLogout(id,unbound);
+}
+export function logout(){return sendLogout(boundSessionId());}
 /** The one sign-out request. Everything kept for the account is forgotten at once, before the server answers; a call while
  *  one is on its way joins it (one request). The session cookie is the server's (httpOnly): only its answer ends it.
  *  It waits for an ongoing renewal before sending so it uses the current tokens; the time limit covers that wait. */
-export function logout():Promise<SignOutResult>{
+function sendLogout(id?:string,unbound?:string):Promise<SignOutResult>{
   if(signOutRun)return signOutRun;
-  const id=sessionBinding?.id;
   signingOut=true;clearSessionState();
   const stop=new AbortController(),timer=setTimeout(()=>stop.abort(),SIGN_OUT_TIMEOUT_MS);
   const headers=id?{[SESSION_HEADER]:id}:undefined;
-  const run=sessionLock(()=>request<{end_session_url?:string|null}>('/auth/logout',{method:'POST',headers,signal:stop.signal}),stop.signal)
+  const run=sessionLock(async()=>{
+    if(unbound!==undefined&&unbound!==csrf())throw new ApiError('SESSION_CHANGED',SESSION_CHANGED_MESSAGE,0);
+    return request<{end_session_url?:string|null}>('/auth/logout',{method:'POST',headers,signal:stop.signal});
+  },stop.signal)
     .then((r):SignOutResult=>({ended:true,endSession:r?.end_session_url}),(e):SignOutResult=>e instanceof ApiError&&e.status===401?{ended:true}:{ended:false})
     // The sign-out request is the account's last: once the session has ended, its trace leaves the feedback context too.
     .then(r=>{if(r.ended)clearFeedbackContext();return r;});

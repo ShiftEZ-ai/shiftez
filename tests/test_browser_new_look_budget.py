@@ -19,6 +19,7 @@ from sqlalchemy import func, insert, select
 from apps.api import models as m
 from apps.api.db import transaction
 from apps.api.services.job_slots import CHECK_KINDS, INTERACTIVE_KINDS
+from apps.api.services.scoring_defaults import additions
 from apps.worker.main import heartbeat, process_one
 from packages.contracts.schemas import SeriesDefinition
 from packages.domain.conditions import active_rules
@@ -541,8 +542,10 @@ def six_month_rota(h, record_property):
     counts = {'people': len(data['people']), 'published_sessions': sum(published), 'draft_sessions': len(data['focus_ids']),
               'recorded_leave': leave, 'active_rules': len(rules),
               'person_rules': sum(bool(p['definition']['scope'].get('person_id')) for p in rules)}
+    # The 47 rules of staffing_inputs, and the default goals every department starts with.
+    defaults = additions(h.seed['department_id'], [], [])['fair_share']
     assert counts == {'people': 260, 'published_sessions': 3680, 'draft_sessions': 1500,
-                      'recorded_leave': 2944, 'active_rules': 47, 'person_rules': 45}
+                      'recorded_leave': 2944, 'active_rules': 47 + len(defaults), 'person_rules': 45}
     # The picker loads the draft plus neighbouring dates, not all six months of leave.
     counts['snapshot_leave'] = sum(row['kind'] == 'recorded_leave' for row in data['availability'])
     assert counts['snapshot_leave'] >= 1472  # 16 per day across the 92-day draft.
@@ -645,8 +648,11 @@ def test_six_month_availability_and_assignment(browser, h, request, tmp_path, re
         expect(assigned).to_be_visible()
         reload_started = perf_counter()
         page.reload()
-        expect(assigned).to_be_visible(timeout=PAGE_LOAD_MS)
+        # A busy cell shows its first people and folds the rest, so the saved place can be drawn behind "+N more".
+        expect(assigned).to_be_attached(timeout=PAGE_LOAD_MS)
         record_property('reload_ms', round((perf_counter() - reload_started) * 1000))
+        grid.locator(f'.wk-cell[data-session~="{other}"] button.pchip.more').click()
+        expect(assigned).to_be_visible()
         expect(grid.locator(f'.pchip.gap[data-shift="{other}"]')).to_have_count(0)
         expect(grid.locator(f'.pchip.gap[data-shift="{first}"]')).to_be_visible()
         saved = next(s for s in h.detail(w)['shifts'] if s['id'] == other)

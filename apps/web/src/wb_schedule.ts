@@ -13,7 +13,7 @@ import {filteredStrip,viewTabs,viewTools} from './wb_tabs.js';
 export {showAll} from './wb_tabs.js';
 import {openSettings,settingsPanel,type SettingsHost} from './wb_settings.js';
 import {scheduleStore} from './wb_store.js';
-import {wbIcon} from './wb_icons.js';
+import {wbIcon} from './icons.js';
 import {dayNumber,weekdayName} from './schedule_layout.js';
 import {scheduleStyles} from './wb_switch.js';
 import type {Dims} from './wb_dims.js';
@@ -52,6 +52,8 @@ export async function openSchedule(o:{planner:boolean;asked:string;/** The depar
   if(later){if(o.asked)await it.visit(o.asked,()=>o.address(false),o.link);else{o.address(true);it.settle(false,undefined,o.link,o.cleared);}}
   return it;
 }
+/** The grid and Month both put the leave count in the day heading. */
+export const showsAwayCount=(v:ScheduleView)=>v.layers.leave&&v.head.away;
 /** A day with far fewer sessions than the busiest is half as wide, so the busy days have room for names. */
 const QUIET_DAY=.25;
 const gridLook=(b:Board|null):GridLook=>{
@@ -81,7 +83,7 @@ const gridLook=(b:Board|null):GridLook=>{
     day:(head,day)=>{
       const top=head.querySelector<HTMLElement>('.wk-day-top');if(!top)return;
       if(b&&!(b.view.head.wish&&b.view.layers.wishes))top.querySelector('.wk-wish')?.remove();
-      if(!b||!b.view.head.away||!b.view.layers.leave)return;
+      if(!b||!showsAwayCount(b.view))return;
       if(away===undefined)away=b.away?.()??null;
       // Read beside the page: a failed read is said once, by the people panel's own leave.
       void away?.then(n=>{const count=n.get(day);if(count)top.append(el('span',{class:'wg-away',role:'img','aria-label':`${count} away`,'data-tip':`${count} away`},wbIcon('palmtree',12),String(count)));},()=>{});},

@@ -32,6 +32,7 @@ log = logging.getLogger(__name__)
 ACCOUNT_ROLES = list(s.ROLE_NAMES)  # every account ends its own sessions
 DEPARTMENT_ROLES = list(s.DEPARTMENT_MEMBER_ROLES)
 NON_SERIALIZED_COMMANDS = frozenset({"department_content.seen"})
+GITHUB_CHECK_KINDS = frozenset({"integration.github.connect", "integration.github.test"})
 # Generation cancellation coordinates through the job row itself. Other job kinds can mutate shared swap/outbox
 # state, so they must enter the shared writer queue before taking the job row lock.
 COMMAND_PERMISSIONS = {
@@ -125,7 +126,7 @@ def command_roles(command):
                               ("grant.", "grant.create"), ("role.", "role.grant")):
         if kind.startswith(prefix):
             return command_roles(command.model_copy(update={"kind": canonical}))
-    if kind.startswith("date_set."):
+    if kind.startswith(("date_set.", "accounting_calendar.")):
         return ["admin"]
     if kind == 'series.occurrence.cancel':
         return ['admin']
@@ -178,7 +179,7 @@ def command_roles(command):
         return ["coordinator", "approver", "programme_lead"]
     if kind in {"policy.create", "policy.group", "rule.migrate_to_catalogue", "rule.acknowledge", "rule.unacknowledge"}:
         return ["admin", "coordinator"]
-    if kind in {"request.create", "request.edit", "request.undo_edit"}:
+    if kind in {"request.edit", "request.undo_edit"}:
         return ["staff", "coordinator"]
     if kind in {"notification.ack", "notification.ack_all", "notification.unack", "notification.acknowledge", "session.logout"} or kind.startswith("table_view.") or kind.startswith("calendar_feed."):
         return DEPARTMENT_ROLES
@@ -305,12 +306,15 @@ def dispatch(db, actor, command, settings, *, github_check=None, github_export=N
             db.info['email_authorization_url'] = mailboxes.start(db, actor, settings)['authorization_url']
             return {'connected': False}
         return mailboxes.disconnect(db, actor)
+    if command.kind in {"accounting_calendar.create", "accounting_calendar.update"}:
+        from .services import accounting_calendars
+        return accounting_calendars.command(db, actor, command)
     if command.kind.startswith("date_set."):
         from .services import date_sets
         return date_sets.command(db, actor, command)
     if command.kind.startswith("integration.github."):
         from .services import github_integrations
-        if github_check is None and command.kind in {"integration.github.connect", "integration.github.test"}:
+        if github_check is None and command.kind in GITHUB_CHECK_KINDS:
             # Direct maintenance dispatch owns an atomic batch; HTTP prepares the GET outside its transaction.
             context, repo, token = github_integrations.prepare_check(db, actor, command, settings)
             ok, expiry = github_integrations.check_repository(repo, token)
@@ -692,6 +696,7 @@ def authorize_receipt(db, actor, receipt):
             authorize_command_context(actor, value, checked)
     if kind == "bulk.apply":
         rotations, requests, legacy_requests, legacy_patterns = [], [], [], []
+        created_subjects = set()
         items = (receipt.result.get('items') or ()) if receipt.result.get('items') == receipt.result.get('rows') else (
             bulk_result_rows(receipt.result))
         for item in items:
@@ -705,12 +710,18 @@ def authorize_receipt(db, actor, receipt):
                     continue
                 command = authorize_command_context(actor, value, checked)
                 catalogue_kind = command.payload.get("catalogue")
-                if command.kind.startswith("catalogue.") and catalogue_kind == "rotations":
+                if command.kind in {"request.create", "wish.create"}:
+                    saved = reply.get("record") or reply.get("wish") or {}
+                    created_subjects.add(saved.get('person_id'))
+                elif command.kind.startswith("catalogue.") and catalogue_kind == "rotations":
                     rotations.extend(_rotation_result_records(reply))
                 elif command.kind in {"request.decide", "request.decide_many", "request.undo"}:
                     requests.append((command.kind, reply))
                 else:
                     _authorize_result(db, actor, command.kind, reply, catalogue_kind=catalogue_kind)
+        if created_subjects:
+            from .services import request_import
+            request_import.require_subjects(db, actor, created_subjects)
         if rotations:
             from .services.training import rotation_records_access
             rotation_records_access(db, actor, rotations)
@@ -845,6 +856,10 @@ def announce_rights(db, actor, changes):
 
 def _authorize_result(db, actor, kind, result, *, catalogue_kind=None):
     """Single and nested receipts keep the command's current sensitive-object authority checks."""
+    if kind == 'series.reconcile' and 'opening_impact' in result:
+        from .services import opening_dates, workspace_access
+        workspace_access.require_read(db, actor, result['workspace']['id'])
+        opening_dates.require_participants(db, actor, result['opening_impact'])
     if kind in {'branding.update', 'branding.undo'}:
         from .services import branding
         branding.require_editor(db, actor)
@@ -1180,7 +1195,7 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
                             row.github_export_repo = None
                     retry_write(engine, release_rejected_export)
                 raise
-    if command.kind in {"integration.github.connect", "integration.github.test"}:
+    if command.kind in GITHUB_CHECK_KINDS:
         # Count rejected remote checks too, outside the command transaction. Receipt replays call no upstream.
         from .rate_limit import enforce
         with transaction(engine, deadline=deadline) as db:
@@ -1191,7 +1206,7 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
             department_id = actor.department_id
         if not replay:
             enforce(engine, "integration-github-check", [department_id], 10, 3600,
-                    "Too many GitHub connection checks for this department; try again later")
+                    "Too many GitHub connection checks for this department; try again later", deadline=deadline)
             from .services import github_integrations
             with transaction(engine, deadline=deadline) as db:
                 require_current_schema(db)
@@ -1204,7 +1219,7 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
                     context, repo, credential_token = github_integrations.prepare_check(db, current_actor, command, settings)
             if not replay:
                 # The read transaction is closed and no application writer lock is held during this remote GET.
-                ok, expiry = github_integrations.check_repository(repo, credential_token)
+                ok, expiry = github_integrations.check_repository(repo, credential_token, deadline=deadline)
                 github_check = github_integrations.RepositoryCheck(**context, ok=ok, expiry=expiry)
 
     from .services import generation_reconciliation, planning_groups, planning_preparation
@@ -1474,7 +1489,7 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
         # A configuration create names the record it made, and every configuration change its list (an enum, never
         # private text). Requests and swaps add their "created" entries in their own histories.
         fact = result.get("fact") if isinstance(result.get("fact"), dict) else {}
-        made = (result.get("record") or {}) if command.kind.startswith(("catalogue.", "date_set.", "rule.catalogue.", "rule.migrate_to_catalogue")) else fact
+        made = (result.get("record") or {}) if command.kind.startswith(("catalogue.", "date_set.", "accounting_calendar.", "rule.catalogue.", "rule.migrate_to_catalogue")) else fact
         if command.kind == "catalogue.bulk_update" and command.payload.get("catalogue") == "programmes" and result.get("removed_ids"):
             made = {"id": result["removed_ids"][0]}
         if command.kind == 'rule.catalogue.check':
@@ -1569,10 +1584,10 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
                                                           if result.get('rule_evidence') else {}),
                                                        **({'closure_provenance': result['closure_provenance']}
                                                           if result.get('closure_provenance') else {}),
-                                                       **({'closed_shift_ids': result['closed_shift_ids'],
-                                                           'closure_policy_ids': result.get('closure_policy_ids', []),
-                                                           'auto_closed': True}
-                                                          if result.get('closed_shift_ids') else {})},
+                                                       **({key: result[key] for key in
+                                                           ('closed_shift_ids', 'reopened_shift_ids', 'closure_review_shift_ids',
+                                                            'closure_policy_ids') if result.get(key)}),
+                                                       **({'auto_closed': True} if result.get('closed_shift_ids') else {})},
                                 correlation_id=correlation_id)
             db.add(audit_envelope(db, command, result, event))
         db.flush()
@@ -1686,16 +1701,24 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
     return result
 
 
-def execute(engine, settings, token, csrf, idempotency_key, command, correlation_id, *, invite_guard=None,
-            deadline=None):
-    """Run ``command``. A command that prepares its checks has one deadline from its first checkout to its save:
-    ``deadline`` when the route started it earlier (before its session lookup and rate limit), or one from now."""
+def command_deadline(engine, command):
+    """Share one budget across admission, checks outside the writer and the final save."""
     from .services import planning_preparation
+    if command.kind in GITHUB_CHECK_KINDS or planning_preparation.may_stage(command):
+        return planning_preparation.write_deadline(engine)
+    return None
+
+
+def execute(engine, settings, token, csrf, idempotency_key, command, correlation_id, *, invite_guard=None,
+            deadline=None, expected_session_id=None):
+    """Run ``command``. A command that prepares its checks has one deadline from its first checkout to its save:
+    ``deadline`` when the route started it earlier (before its session lookup and rate limit), or one from now.
+    ``expected_session_id``: the session the page belongs to, refused when the browser holds another one by now."""
     actor = None
     command_engine = engine
     row_first_cancel = False
-    if deadline is None and planning_preparation.may_stage(command):
-        deadline = planning_preparation.write_deadline(engine)
+    if deadline is None:
+        deadline = command_deadline(engine, command)
     # A session edit is also read and evaluated here, before it queues for the writer: from one snapshot.
     editing, prepared_edit = command.kind == 'shift.update', None
     try:
@@ -1705,7 +1728,7 @@ def execute(engine, settings, token, csrf, idempotency_key, command, correlation
                 db.info['_request_parents'] = {}  # one snapshot: the department and organisation are read once
             require_current_schema(db)
             try:
-                actor = authenticate(db, token, csrf, write=True, settings=settings)
+                actor = authenticate(db, token, csrf, write=True, settings=settings, expected_session_id=expected_session_id)
             except Problem as error:
                 # Authentication deliberately rejects support sessions before a write. Re-read the still-valid
                 # session as read-only so the refusal recorder can retain its support grant attribution.

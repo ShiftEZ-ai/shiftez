@@ -238,6 +238,50 @@ def test_the_strict_order_is_never_a_weighted_fair_share_goal():
     assert f.evaluate_goals(data, lambda code, *args, **kwargs: found.append(code)) == [] and not found
 
 
+def test_turn_levels_keep_first_seen_stage_order_across_tiers_and_pools():
+    totals = {
+        (2, 'one', A): {'prior': None, 'earlier': 0, 'turns': 0},
+        (1, 'one', B): {'prior': 0, 'earlier': None, 'turns': 1},
+        (2, 'two', A): {'prior': 1, 'earlier': 1, 'turns': 0},
+        (1, 'two', B): {'prior': 2, 'earlier': 1, 'turns': 1},
+        (1, 'one', C): {'prior': 4, 'earlier': 0, 'turns': 0},
+        (2, 'one', D): {'prior': None, 'earlier': 1, 'turns': 2},
+    }
+    original = deepcopy(totals)
+    stages = r.stage_values([2, 0], r.turn_levels(totals))
+    assert list(stages.items()) == [
+        ('ranked_tier:1', 2), ('ranked_tier:2', 0),
+        ('ranked_turns:1:1', -3), ('ranked_turns:2:1', -2), ('ranked_turns:2:2', -2),
+        ('ranked_turns:1:2', -2), ('ranked_turns:1:3', -2), ('ranked_turns:1:4', -2),
+        ('ranked_turns:2:3', -1),
+    ]
+    assert totals == original
+
+
+def test_turn_levels_do_not_revisit_every_history_level_for_each_person():
+    def lookups(people, history):
+        probes = 0
+
+        class Tier(int):
+            def __hash__(self):
+                nonlocal probes
+                probes += 1
+                return super().__hash__()
+
+        tier = Tier(1)
+        totals = {
+            (tier, 'pool', pid): {'prior': history, 'earlier': 0, 'turns': 0}
+            for pid in range(people)
+        }
+        probes = 0
+        levels = r.turn_levels(totals)
+        assert levels == {(1, level): people for level in range(1, history + 1)}
+        return probes
+
+    # Counting people and emitting levels should cost the sum of the two jobs.
+    assert lookups(128, 180) <= lookups(128, 1) + lookups(1, 180)
+
+
 def test_observed_vector_counts_zero_turns_and_the_first_tier_before_fallback():
     shifts = [duty(n, 5 + n, [pid], [CLINIC_A]) for n, pid in enumerate((A, B, A), 1)]
     data = department(shifts)

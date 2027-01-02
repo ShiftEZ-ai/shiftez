@@ -8,7 +8,7 @@ from itertools import groupby
 from math import floor, lcm
 
 from . import leadership
-from .conditions import eligible_supervisors, scope_tree
+from .conditions import _SCOPE_CACHE_LIMIT, eligible_supervisors, scope_tree
 from .generation import (allocation_policy_matches, allocation_overtime_allowed, allocation_supervisor_present,
                          has_supervisor_preference, lead_preference_rules, lead_priority_weight, preference_window,
                          preferred_supervisors, assignment_fixed, can_promote_usual_assignee, least_used_lead_goals,
@@ -287,11 +287,27 @@ def least_used_lead_items(data, goals, *, choices=None, participants=None, leads
             totals[key] = q.var(totals[key] + q.any(terms))
 
 
+class _PlacementSessions:
+    """One placement batch keeps its expanded rule objects alive and its focused duty setup fixed."""
+
+    def __init__(self):
+        self.by_policy = {}
+        self.remaining = _SCOPE_CACHE_LIMIT
+
+    def remember(self, policy, matches):
+        # Charge for each expanded line (even an empty selection) and every retained session ID.
+        cost = 1 + len(matches)
+        if cost <= self.remaining:
+            self.by_policy[id(policy)] = tuple(matches)
+            self.remaining -= cost
+
+
 def allocation_score_items(data, choices=None, participants=None, pairings=None, overtime_choices=None, *, leads=None,
                            math=None, strengths=None, lead_objectives=None):
     """Return {person_id, policy, label, weight, loss ticks, active}; no choices evaluates the observed rota."""
     from packages.contracts.schemas import StrengthMultipliers
     check = data.get('_check_budget', lambda: None)
+    placement = data.get('_placement_sessions') if choices is None and math is None and '_check_budget' not in data else None
     q = math or _Numbers()
     strengths = strengths or StrengthMultipliers().model_dump()
     data = {**data, '_allocation_match_cache': data.get('_allocation_match_cache', {})}
@@ -422,8 +438,9 @@ def allocation_score_items(data, choices=None, participants=None, pairings=None,
         items.append({'person_id': pid, 'policy': policy, 'label': label, 'weight': weight, 'loss': loss, 'active': active})
 
     positive = defaultdict(list)
-    base_ceilings = defaultdict(Fraction)
-    person_ceilings = defaultdict(Fraction)
+    # All ceilings share the positive medium strength as denominator. Sum and compare numerators only.
+    base_ceilings = defaultdict(int)
+    person_ceilings = defaultdict(int)
     zone_name = data['organisation']['timezone']
     tz = zone_info(zone_name)
     shift_time_sigs = {}
@@ -443,7 +460,7 @@ def allocation_score_items(data, choices=None, participants=None, pairings=None,
                  lb.weekday(), lb.hour, lb.minute, lb.second, lb.utcoffset(), b - a))
         return sig
 
-    sig_ceilings = defaultdict(Fraction)
+    sig_ceilings = defaultdict(int)
 
     for policy in policies:
         check()
@@ -455,7 +472,7 @@ def allocation_score_items(data, choices=None, participants=None, pairings=None,
         multiplier = Fraction(weight, strengths['medium'])
         positive_priority = max(0, base, base + extra)
         positive_coefficients = multiplier * max(0, base), multiplier * max(0, base + extra)
-        ceiling = multiplier * positive_priority
+        ceiling = weight * positive_priority
         named = named_people(scope)
         policy_people = people if named is None else sorted(set(people) & named)
         if not policy_people:
@@ -463,7 +480,11 @@ def allocation_score_items(data, choices=None, participants=None, pairings=None,
         tree = scope_tree(scope)
         can_static_session = _pure_static_session_tree(tree)
         matching_shifts = {}
-        if can_static_session:
+        # Copies of a rule share its public ID. Keep their group order, but read this trial's seats.
+        selected = placement.by_policy.get(id(policy)) if placement is not None and can_static_session else None
+        if selected is not None:
+            matching_shifts = {sid: shifts[sid] for sid in selected}
+        elif can_static_session:
             for group_rows in static_groups.values():
                 check()
                 matched = session_matches(data, scope, group_rows[0][1])
@@ -472,6 +493,8 @@ def allocation_score_items(data, choices=None, participants=None, pairings=None,
                 if matched:
                     for sid, shift in group_rows:
                         matching_shifts[sid] = shift
+            if placement is not None:
+                placement.remember(policy, matching_shifts)
         else:
             for sid, shift in focused_shifts:
                 check()
@@ -661,19 +684,20 @@ def allocation_score_items(data, choices=None, participants=None, pairings=None,
     if base_ceilings or person_ceilings or sig_ceilings:
         # One fixed opportunity ceiling preserves priority differences between sessions.
         def _base_at(sid):
-            total_c = base_ceilings.get(sid, Fraction(0))
+            total_c = base_ceilings.get(sid, 0)
             if sig_ceilings:
                 s_sig = _shift_sig(sid, shifts[sid])[2]
                 if s_sig in sig_ceilings:
                     total_c = total_c + sig_ceilings[s_sig]
             return total_c
 
-        best = max(sig_ceilings.values(), default=Fraction(0))
+        best_numerator = max(sig_ceilings.values(), default=0)
         if base_ceilings:
-            best = max(best, max(_base_at(sid) for sid in base_ceilings))
+            best_numerator = max(best_numerator, max(_base_at(sid) for sid in base_ceilings))
         if person_ceilings:
-            best = max(best, max(_base_at(sid) + extra for (sid, _), extra in person_ceilings.items()))
+            best_numerator = max(best_numerator, max(_base_at(sid) + extra for (sid, _), extra in person_ceilings.items()))
         positive_people = {pid for _, pid in positive}
+        best = Fraction(best_numerator, strengths['medium'])
         best_num, best_den = best.numerator, best.denominator
         for pid in people if math is not None else sorted(assigned_sessions):
             check()

@@ -54,9 +54,9 @@ COUNTED_IN_SESSION = frozenset({
     'SUPERVISION_PAIRING', 'SUPERVISOR_CAPACITY', 'SUPERVISOR_SCOPED_CAPACITY', 'MAXIMUM_PARTICIPANTS', 'SCOPED_PARTICIPANT_LIMIT',
     'RESOURCE_CAPACITY', 'POOLED_RESOURCE_CAPACITY'})
 # A limit that could not be checked: nobody can say that it is no worse than it was.
-UNCHECKED = frozenset({'QUOTA_SCOPE_LIMIT', 'QUOTA_CONTEXT_MISSING', 'QUOTA_PRORATION_UNRESOLVED', 'QUOTA_TIME_AMBIGUOUS', 'QUOTA_PRESENCE_INVALID'})
+UNCHECKED = frozenset({'QUOTA_SCOPE_LIMIT', 'QUOTA_CONTEXT_MISSING', 'QUOTA_PAIR_UNRESOLVED', 'QUOTA_PRORATION_UNRESOLVED', 'QUOTA_TIME_AMBIGUOUS', 'QUOTA_PRESENCE_INVALID'})
 # Of these, what is about one person's own duties alone. Every other one depends on others too, so whoever changes can matter to it.
-UNCHECKED_OF_ONE = frozenset({'QUOTA_PRORATION_UNRESOLVED', 'QUOTA_PRESENCE_INVALID'})
+UNCHECKED_OF_ONE = frozenset({'QUOTA_PAIR_UNRESOLVED', 'QUOTA_PRORATION_UNRESOLVED', 'QUOTA_PRESENCE_INVALID'})
 TOLERANCE = 1e-6
 
 
@@ -125,9 +125,14 @@ def as_planned(data, shifts, published, seats=seats):
     going_on = {row['id'] for row in shifts if not row.get('cancelled') and not inactive(row)}
     times = {row['id']: (aware(row['start']), aware(row['end'])) for row in published}
     for (person, shift_id), seat in seats(published).items():
-        facts, stays = json.loads(seat), json.loads(now.get((person, shift_id), 'null'))
-        if shift_id in going_on and (stays is None or stays[10] != facts[10] or facts[11] and not stays[11]):
-            taken.setdefault(person, []).append(times[shift_id])
+        current = now.get((person, shift_id))
+        if shift_id not in going_on or current == seat:
+            continue
+        if current is not None:
+            facts, stays = json.loads(seat), json.loads(current)
+            if stays[10] == facts[10] and (not facts[11] or stays[11]):
+                continue
+        taken.setdefault(person, []).append(times[shift_id])
     if not taken:
         return None
 
@@ -259,14 +264,17 @@ def known_problems(errors, old, counted, shifts, published, seats=seats, problem
     instead, and a rest between the same two duties, of which only the time changed, by its length."""
     was, now = seats(published), seats(shifts)
     touched = {person for (person, _), _ in was.items() ^ now.items()}
-    held, moved, other = {key: json.loads(seat)[:8] for key, seat in was.items()}, {}, set()
+    moved, other = {}, set()
     for (person, shift_id), seat in now.items():
-        if was.get((person, shift_id)) != seat:
-            facts = json.loads(seat)
-            moved.setdefault(person, {})[shift_id] = aware(facts[5]), aware(facts[6])
-            if (person, shift_id) not in held or held[person, shift_id][7] != facts[7] or not all(only_shorter(
-                    *([*row[:3], *map(aware, row[at:at + 2])] for row in (facts, held[person, shift_id]))) for at in (3, 5)):
-                other.add((person, shift_id))  # given to them, or another type, place or time; not just who leads or supervises
+        previous = was.get((person, shift_id))
+        if previous == seat:
+            continue
+        facts = json.loads(seat)
+        held = json.loads(previous) if previous is not None else None
+        moved.setdefault(person, {})[shift_id] = aware(facts[5]), aware(facts[6])
+        if held is None or held[7] != facts[7] or not all(only_shorter(
+                *([*row[:3], *map(aware, row[at:at + 2])] for row in (facts, held))) for at in (3, 5)):
+            other.add((person, shift_id))  # given to them, or another type, place or time; not just who leads or supervises
     fresh = new_places(now, was)
     issued = {row['id']: session_facts(row) for row in published}
     altered = {row['id'] for row in shifts if not only_shorter(session_facts(row), issued.get(row['id']))}
@@ -404,7 +412,9 @@ def mark_already_published(findings, before, shifts, published, data=None, check
     if not errors or not old:
         return findings
     by_rank = roles_by_rank(data, shifts, published) if data else {}
-    placed = remembered(lambda rows: seats(rows, by_rank))
+    # Unchanged duties share the same object across these checks. An edited duty keeps its id, but is a different object.
+    project = remembered(lambda shift: seats((shift,), by_rank))
+    placed = remembered(lambda rows: {place: seat for shift in rows for place, seat in project(shift).items()})
     older = known_problems(errors, old, before.get('counted_windows') or {}, shifts, published, placed, key)
 
     def alone(finding):

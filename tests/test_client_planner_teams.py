@@ -97,6 +97,51 @@ def test_person_display_keeps_the_person_their_recorded_team_or_everyone(client_
     assert run(client_modules, "m.shownPeople(i,'solo','team').map(e=>e.person_id)", [p('solo'), p('y')]) == ['solo']
 
 
+def test_selected_teams_resolve_each_assignment_once_per_draw(client_modules):
+    """A selection can include many people on one duty. Count supervision reads, independent of machine speed."""
+    got = node(client_modules, 'planner_week.js', """
+let reads=0;
+const participants=Array.from({length:24},(_,i)=>({
+  person_id:String(i),get supervisor_person_id(){reads++;return i===1?'0':null;}
+}));
+const people=participants.slice(1,13).map(p=>p.person_id);
+m.weekView.personView={people,display:'team'};
+m.weekView.matchPeople=people;
+const {shown,hidden}=m.drawnPeople({participants});
+console.log(JSON.stringify({rows:shown.map(p=>participants.indexOf(p)),hidden,reads}));
+""")
+    assert got['rows'] == [*range(1, 13), 0]
+    assert got['hidden'] == [str(i) for i in range(13, 24)]
+    # One teamOf scan per assignment, including the row's own supervisor checks.
+    assert got['reads'] <= 24 * (24 + 3)
+
+
+def test_selected_people_keep_split_teams_in_search_order_and_follow_roster_changes(client_modules):
+    got = node(client_modules, 'planner_week.js', """
+const p=(person_id,supervisor_person_id=null)=>({person_id,supervisor_person_id});
+const duty={participants:[p('a'),p('t','a'),p('b'),p('t','b'),p('c','b'),p('x'),p('x'),p('z','gone')]};
+const people=['absent','z','t','t'];
+m.weekView.matchPeople=people;
+function draw(display){
+  m.weekView.personView={people,display};
+  const {shown,hidden}=m.drawnPeople(duty);
+  return [shown.map(r=>duty.participants.indexOf(r)),hidden];
+}
+const team=draw('team'),person=draw('person'),whole=draw('duty');
+duty.participants=[p('a'),p('t','b'),p('b'),p('c','b'),p('x')];
+const changed=draw('team');
+duty.participants=[p('a'),p('b')];
+console.log(JSON.stringify([team,person,whole,changed,draw('team')]));
+""")
+    assert got == [
+        [[1, 3, 7, 0, 2, 4], ['x']],
+        [[1, 3, 7], ['a', 'b', 'c', 'x']],
+        [[1, 3, 7, 0, 2, 4, 5, 6], []],
+        [[1, 2, 3], ['a', 'x']],
+        [[0, 1], []],
+    ]
+
+
 def test_person_display_never_changes_the_session_roster(client_modules):
     """Display only: the projection returns a new list and leaves the session's own participants whole, and the
     Schedule never rebuilds a shift's participants from it (panels and commands — remove, edit, assign, lead — keep

@@ -14,7 +14,7 @@ from apps.api.snapshots import snapshot_hash, shift_records, frozen_series_state
 from packages.contracts import schemas as s
 from packages.domain.overlap import evaluate_overlaps, merged_windows, overlap_envelope, per_session_overlaps
 from packages.domain.recurrence import (MAX_PREVIEW_DAYS, expand_dated, occurrence_endpoints, occurrence_timing,
-                                       series_edit_defaults, stored_series_definition)
+                                       occurrence_snapshot, series_date_sets, series_edit_defaults, stored_series_definition)
 from packages.domain.validation import maximum_duration_minutes
 from packages.domain.time import (LocalTimeUnresolved, aware, configured_duration_matches, configured_duration_refusal, configured_wall_duration, duration_refusal,
                                   local_midnight, local_minute_instants, local_stamp, repeated_time, within_duty_duration_limit)
@@ -29,10 +29,13 @@ def cancel_actions(db, actor, conflicts, *, trial=None):
     ``trial`` is a draft's id and its sessions as a rolled-back preview left them; they stand for its stored ones."""
     if not conflicts:
         return []
-    shift_ids = {row.get(prefix + 'shift_id') for row in conflicts for prefix in ('', 'other_')} - {None}
-    series_ids = {row.get(prefix + 'series_id') for row in conflicts for prefix in ('', 'other_')} - {None}
-    dates = {date.fromisoformat(str(row[prefix + 'occurrence_on'])) for row in conflicts for prefix in ('', 'other_')
-             if row.get(prefix + 'occurrence_on')}
+    # Several people can have the same clash. Collect each duty once, keeping both sides' full identities.
+    duties = {(row.get('shift_id'), row.get('series_id'), row.get('occurrence_on')) for row in conflicts}
+    duties.update((row.get('other_shift_id'), row.get('other_series_id'), row.get('other_occurrence_on'))
+                  for row in conflicts)
+    shift_ids = {sid for sid, _, _ in duties} - {None}
+    series_ids = {series_id for _, series_id, _ in duties} - {None}
+    dates = {date.fromisoformat(str(day)) for day in {day for _, _, day in duties if day}}
     virtual = any(str(sid).startswith('series:') for sid in shift_ids)
     from .planning import chunks
 
@@ -58,7 +61,9 @@ def cancel_actions(db, actor, conflicts, *, trial=None):
     workspaces = {row.id: row for ids in batches(workspace_ids) for row in db.execute(select(m.Workspace.id,
         m.Workspace.department_id, m.Workspace.status, m.Workspace.archived_at, m.Workspace.base_publication_id).where(
             m.Workspace.id.in_(ids)))}
-    series = {row.id: row for ids in batches(series_ids) for row in db.execute(select(m.RecurringSeries.id,
+    # A saved duty always wins, even if it cannot be cancelled. Only unresolved sides can use a template.
+    unresolved_series = {rid for sid, rid, day in duties if sid not in shifts and rid is not None and day is not None}
+    series = {row.id: row for ids in batches(unresolved_series) for row in db.execute(select(m.RecurringSeries.id,
         m.RecurringSeries.revision).where(m.RecurringSeries.department_id == actor.department_id, m.RecurringSeries.id.in_(ids)))}
     current = {wid: until for ids in (batches(workspace_ids) if virtual else ()) for wid, until in db.execute(
         current_publications(db, {w.department_id for w in workspaces.values()}, workspace_ids=ids, as_query=True).with_only_columns(
@@ -66,33 +71,36 @@ def cancel_actions(db, actor, conflicts, *, trial=None):
     zone = db.get(m.Organisation, actor.organisation_id).timezone if current else None
     by_occurrence, cancellable = {}, {}
     coordinator, admin = actor.permits('coordinator'), actor.permits('admin')
-    for shift in shifts.values():
-        workspace = workspaces[shift.workspace_id]
+    drafts = {w.id for w in workspaces.values() if coordinator and w.department_id == actor.department_id
+              and w.status == 'draft' and w.archived_at is None}
+    for sid, shift in shifts.items():
+        workspace_id = shift.workspace_id
+        workspace = workspaces[workspace_id]
+        if workspace_id in drafts and not shift.locked and not shift.cancelled:
+            cancellable[sid] = workspace_id
+        if not unresolved_series or shift.series_id not in unresolved_series:
+            continue
         issued = workspace.id in current and (current[workspace.id] is None
                  or aware(shift.start) < local_midnight(current[workspace.id], zone))
-        if shift.series_id is not None and shift.occurrence_on is not None and (
+        if shift.occurrence_on is not None and (
                 (workspace.status in LIVE and workspace.archived_at is None) or issued):
-            by_occurrence.setdefault((shift.series_id, str(shift.occurrence_on)), []).append(shift.id)
-        if (coordinator and workspace.department_id == actor.department_id
-                and workspace.status == 'draft' and workspace.archived_at is None and not shift.locked and not shift.cancelled):
-            cancellable[shift.id] = workspace.id
+            by_occurrence.setdefault((shift.series_id, str(shift.occurrence_on)), []).append(sid)
     result = []
     for conflict in conflicts:
         actions = []
         # A published-change draft has its own approval path; ordinary draft
         # duties still need the direct, audited cancellation action.
-        published_change = any(workspaces[shift.workspace_id].base_publication_id
-                               for prefix in ('', 'other_')
-                               if (shift := shifts.get(conflict.get(prefix + 'shift_id'))) is not None)
-        if conflict.get("code") in {"UNAVAILABLE", "EXTERNAL_ROTATION"} and published_change:
+        if conflict.get("code") in {"UNAVAILABLE", "EXTERNAL_ROTATION"} and any(
+                workspaces[shift.workspace_id].base_publication_id for prefix in ('', 'other_')
+                if (shift := shifts.get(conflict.get(prefix + 'shift_id'))) is not None):
             result.append({**conflict, "cancel_actions": []})
             continue
         for prefix, side, label in (('', 'this', 'Cancel this occurrence'), ('other_', 'other', 'Cancel the other occurrence')):
             shift_id = conflict.get(prefix + 'shift_id')
             series_id, day = conflict.get(prefix + 'series_id'), conflict.get(prefix + 'occurrence_on')
-            saved = [shift_id] if shift_id in shifts else []
+            saved = (shift_id,) if shift_id in shifts else ()
             if not saved and series_id is not None and day is not None:
-                saved = by_occurrence.get((series_id, str(day)), [])
+                saved = by_occurrence.get((series_id, str(day)), ())
             for shift_id in saved:
                 workspace_id = cancellable.get(shift_id)
                 if workspace_id is not None:
@@ -440,13 +448,14 @@ def preview_many(db, actor, items, *, disclose=True, check_on=None, retained_ids
             if saved and all(row.get('cancelled') for row in saved):
                 continue
             sid = f'series:{template.id or ("preview" if len(items) == 1 else "preview-" + str(index))}:{day}'
+            snapshot = occurrence_snapshot({'name': template.name, 'definition': definition.model_dump(mode='json')}, occurrence)
             row = {'id': sid, 'series_id': template.id, 'occurrence_on': day, 'workspace_id': None,
                 'assignment_type_id': template.assignment_type_id, 'location_id': template.location_id,
                 'service_ids': definition.service_ids, 'attributes': definition.attributes,
                 'type_snapshot': data['types'][template.assignment_type_id],
-                'series_snapshot': {'name': template.name, 'definition': definition.model_dump(mode='json')},
+                'series_snapshot': snapshot,
                 **interval, 'participants': [
-                    {'person_id': pid, **interval} for pid in definition.default_person_ids]}
+                    {'person_id': pid, **interval} for pid in snapshot['definition']['default_person_ids']]}
             virtual.append(row)
             if focal:
                 focuses[index].append(sid)
@@ -503,7 +512,9 @@ def preview_many(db, actor, items, *, disclose=True, check_on=None, retained_ids
         by_session = per_session_overlaps(context, found, focus_ids=own)
         grouped.append([conflict for sid in ids for conflict in by_session.get(sid, [])])
     conflicts.sort(key=lambda row: (row['date'], row['person_id'], row['shift_id'], row['other_shift_id'] or '', row['availability_id'] or ''))
+    references = {sid for template in proposed for sid in series_date_sets(template.definition)}
     token = snapshot_hash({'department_id': actor.department_id,
+        **({'date_sets': {sid: data['date_sets'][sid]['revision'] for sid in references}} if references else {}),
         'items': [item.model_dump(mode='json') for item in items], 'conflicts': conflicts,
         **({'extra_occurrences': json_value(extra_evidence)} if any(extra_evidence) else {})})
     for rows in grouped:
@@ -553,6 +564,7 @@ def validate_pending(db, actor, items, *, ignore_invalid=False, inherited_overri
     context['rows'] = [row for cls, keys in (
         (m.RecurringSeries, ids), (m.AssignmentType, {item.value.assignment_type_id for item in items}),
         (m.Location, {item.value.location_id for item in items}),
+        (m.DateSet, {sid for item in items for sid in series_date_sets(vars(item.value.definition))}),
         (m.Service, {sid for item in items for sid in item.value.definition.service_ids})) if keys
         for row in db.scalars(select(cls).where(cls.department_id == actor.department_id, cls.id.in_(keys)))]
     if any('timezone' not in item.value.definition.model_fields_set for item in items):

@@ -13,7 +13,9 @@ from apps.api import models as m
 from apps.api.db import transaction
 from apps.api.services.leave_disclosure import disclose_leave, general_leave_wording, overlap_labels, with_leave_wording
 from packages.contracts import schemas as s
+from .api_security_support import CALENDAR_SLUG
 from .governance_support import identity
+from .test_accounting_calendars_migration import calendar
 from .test_api_get_role_privacy_sweep import GET_EXPECTATIONS
 from .test_leave_disclosure import setting
 
@@ -89,6 +91,7 @@ def world(h):
         h.command('coordinator', 'availability.record', {'person_id': person, 'kind': kind, **SPAN, 'private_reason': NOTE})
     draft = h.lifecycle(h.detail(draft)['workspace'], 'validate')['workspace']
     with transaction(h.app.state.engine, write=True) as db:
+        db.add(calendar(h.seed, department_id=h.seed['department_id'], slug=CALENDAR_SLUG))
         db.get(m.Department, h.seed['department_id']).score_check_enabled = True
         db.get(m.Workspace, submitted['id']).origin = 'import'
         checked = db.get(m.Workspace, draft['id'])

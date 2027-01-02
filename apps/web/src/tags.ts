@@ -1,6 +1,8 @@
 /** Tags (Configuration › Tags): one flat list of department tags. Members are references, so a
  *  rule, filter or saved view naming a tag includes whoever is a member at that moment. */
-import {shownName,bidi,helpHeading,el,button,iconButton,field,area,check,multi,multiPick,popover,hoverCard,notify,sectionHead,footerStatus,plural,badge,colourOf,labelOf,formInto,note,empty,withIcon,type Choice,emptyLine} from './dom.js';
+import {shownName,bidi,helpHeading,el,button,iconButton,field,area,check,multi,multiPick,popover,hoverCard,notify,sectionHead,footerStatus,plural,badge,colourOf,labelOf,formInto,note,empty,withIcon,type Choice,emptyLine,EMPTY_DASH} from './dom.js';
+import {twoEditors,type Words} from './two_editors.js';
+import {registry} from './bulk.js';
 import {working} from './loading.js';
 import {kindLabel,createLabel,emptyLineOf,helpOf} from './config_kinds.js';
 import {dockPanel,rowMark,type PanelPosition} from './side_panel.js';
@@ -97,9 +99,10 @@ function tagForm(ctx:Context,tag:Row|undefined,canEdit:boolean,current:Ref[]){
     const membersBox=el('section',{class:'span-2 tag-members','aria-label':'Members'}),effect=el('div',{class:'span-2 tag-effect','aria-live':'polite'});
     form.append(nameField.wrap,colour.wrap,el('div',{class:'span-2'},description.wrap),el('div',{class:'span-2'},labels.wrap),active?el('div',{class:'span-2'},active.wrap):'',membersBox,effect);
     const value=()=>({name:nameField.input.value.trim(),colour:colour.input.value,description:description.input.value.trim(),labels:labels.values(),active:active?active.input.checked:true});
-    // Preview and save use the same delta, including members removed by dropping a labelled kind.
-    const delta=()=>{const kinds=labels.values();return {add:[...adding.values()].filter(r=>kinds.includes(r.kind)),
-      remove:[...removing.values(),...current.filter(r=>!kinds.includes(r.kind)&&!removing.has(key(r)))]};};
+    // Additions follow the proposed labels. A concurrent editor may already have dropped a kind and its members.
+    const delta=(kinds:string[],stored:string[])=>({add:[...adding.values()].filter(r=>kinds.includes(r.kind)),
+      remove:[...removing.values(),...current.filter(r=>!kinds.includes(r.kind)&&!removing.has(key(r)))]
+        .filter(r=>stored.includes(r.kind))});
     let timer=0,previewVersion=0;
     const changed=()=>{previewVersion++;window.clearTimeout(timer);timer=window.setTimeout(previewEffect,250);};
     /** One kind's members: the list (new ones marked, each removable) and a picker of the records still outside. */
@@ -119,15 +122,15 @@ function tagForm(ctx:Context,tag:Row|undefined,canEdit:boolean,current:Ref[]){
       block.append(el('div',{class:'tag-member-head'},el('strong',{},Kind),count,add?add.wrap:''),list);
       return block;
     }
-    const paintMembers=()=>{const kinds=labels.values();
+    const paintMembers=(kinds:string[])=>{
       membersBox.replaceChildren(el('h3',{},'Members'),...kinds.map(kindBlock),kinds.length?'':el('p',{class:'muted'},'Choose what this tag can label to add members.'));};
     async function previewEffect(){
-      const members=delta(),version=previewVersion;
+      const {members,value}=resolved(),version=previewVersion;
       if(!members.add.length&&!members.remove.length){effect.replaceChildren();return;}
       if(!tag){effect.replaceChildren(note('A new tag is not used by any rule or view yet: saving it changes nothing else.'));return;}
       effect.replaceChildren(working('Working out what this changes…'));
       try{
-        const out=await request<Preview>(`/api/tags/${tag.id}/preview`,{method:'POST',body:JSON.stringify({...members,value:value()})});
+        const out=await request<Preview>(`/api/tags/${tag.id}/preview`,{method:'POST',body:JSON.stringify({...members,value})});
         if(version!==previewVersion||!form.isConnected)return;
         const moved=out.rules.filter(r=>r.people_before!==r.people_after),n=members.add.length+members.remove.length;
         effect.replaceChildren(el('h3',{},'Saving this changes'),el('ul',{class:'tag-effect-list'},
@@ -137,18 +140,32 @@ function tagForm(ctx:Context,tag:Row|undefined,canEdit:boolean,current:Ref[]){
           el('li',{},out.draft_sessions?`${plural(out.draft_sessions,'session')} in ${plural(out.drafts,'rota')} still being planned ${out.draft_sessions===1?'involves':'involve'} ${n===1?'this record':'these records'}.`:'No session in a rota being planned involves them.')));
       }catch(e){if(version===previewVersion&&form.isConnected)effect.replaceChildren(note((e as Error).message,'error',e));}
     }
-    labels.wrap.addEventListener('change',()=>{paintMembers();changed();});
+    const tagWords:Words={
+      label:(kind,key)=>registry(kind)?.fields[key]?.label||key,
+      both:(kind,key,mine,theirs)=>{
+        const choices=registry(kind)?.fields[key]?.choices;
+        const say=(v:unknown):string=>v==null||v===''||(Array.isArray(v)&&!v.length)?EMPTY_DASH:Array.isArray(v)?v.map(say).join(', '):typeof v==='boolean'?(v?'Yes':'No'):choices?.find(c=>String(c.value)===String(v))?.label||String(v);
+        return [say(mine),say(theirs)];
+      }};
+    const pair=twoEditors(form,'tags',tag,value,tagWords);
+    const chosen=()=>pair.value() as ReturnType<typeof value>;
+    const resolved=()=>{const next=chosen();return {value:next,members:delta(next.labels,pair.record()?.labels||[])};};
+    const refreshMembers=()=>{paintMembers(chosen().labels);changed();};
+    labels.wrap.addEventListener('change',refreshMembers);
+    form.addEventListener('configuration-inputs-changed',refreshMembers);
+    form.addEventListener('change',e=>{if((e.target as Element).closest('.two-editors'))refreshMembers();});
     nameField.input.addEventListener('input',changed);
-    paintMembers();
+    paintMembers(labels.values());
     if(!canEdit)for(const c of form.querySelectorAll<HTMLInputElement|HTMLTextAreaElement|HTMLButtonElement>('input,textarea,.swatch-row button'))c.disabled=true;
     return async()=>{
       if(!canEdit)return;
-      const next=value(),members=delta();
+      pair.settled();
+      const {value:next,members}=resolved();
       if(!next.labels.length)throw new Error('Choose at least one kind of record this tag can label.');
-      const same=tag&&next.name===tag.name&&next.colour===(tag.colour||'')&&next.description===(tag.description||'')&&next.active===(tag.active!==false)
+      const same=tag&&pair.record()===tag&&next.name===tag.name&&next.colour===(tag.colour||'')&&next.description===(tag.description||'')&&next.active===(tag.active!==false)
         &&next.labels.length===(tag.labels||[]).length&&next.labels.every(k=>(tag.labels||[]).includes(k));
       if(same&&!members.add.length&&!members.remove.length){notify('No changes to save.','info');return;}
-      await command(tag?'catalogue.update':'catalogue.create',{catalogue:'tags',value:next,...(members.add.length||members.remove.length?{members}:{}),reason:tag?'Tag updated':'Tag created'},tag?.id,tag?.revision);
+      await command(tag?'catalogue.update':'catalogue.create',{catalogue:'tags',value:next,...(members.add.length||members.remove.length?{members}:{}),reason:tag?'Tag updated':'Tag created'},tag?.id,pair.revision()).catch(async e=>{if(await pair.refused(e))throw new Error('');throw e;});
       notify(tag?'Tag saved.':`Tag #${next.name} created.`);await ctx.refresh();
     };
   };

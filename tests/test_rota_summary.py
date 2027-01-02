@@ -489,6 +489,26 @@ def test_summary_rescores_a_check_saved_by_an_earlier_score_engine_at_identical_
     with transaction(h.app.state.engine) as db:
         assert db.get(m.Workspace, w['id']).validation == check
 
+@pytest.mark.parametrize('version', ['score-v15', 'score-v16', 'current'])
+def test_compact_proof_of_a_saved_check_is_reused_only_for_the_current_score_engine(h, version):
+    """The rota page reads the stored proof without loading the whole check, and must refuse the same versions."""
+    from sqlalchemy import select
+    from sqlalchemy.orm import defer
+    from apps.api.services import rota_summary as service
+    w = h.shift(h.workspace(), people=[])['workspace']
+    with transaction(h.app.state.engine) as db:
+        row = db.scalar(select(m.Workspace).where(m.Workspace.id == w['id']))
+        check = copy.deepcopy(row.validation)
+    if version != 'current':
+        check['score']['version'] = version
+    proof = service.reusable_proof(check)
+    assert proof['score_version'] == check['score']['version']
+    with transaction(h.app.state.engine) as db:
+        row = db.scalar(select(m.Workspace).where(m.Workspace.id == w['id']).options(defer(m.Workspace.validation)))
+        assert service.current_check_from_stored(db, row, {'reusable_proof': proof}) is (version == 'current')
+        assert 'validation' not in row.__dict__  # Decided from the proof alone.
+
+
 @pytest.mark.parametrize('role', ROLE_NAMES)
 def test_summary_observation_contract_keeps_existing_role_and_privacy_scope(h, role):
     from .governance_support import identity

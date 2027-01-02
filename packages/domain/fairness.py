@@ -2361,7 +2361,10 @@ def goal_sources(policy, pid):
 
 def goal_reports(data, groups=None, planned_values=None):
     """The validator, score, solver and dashboard compare the same across-line audiences and amounts."""
-    private = {'_fair_share_eligibility': data.get('_fair_share_eligibility', {}), '_eligibility_rule_cache': {}}
+    dates = data.get('_person_dates_cache')
+    private = {'_fair_share_eligibility': data.get('_fair_share_eligibility', {}), '_eligibility_rule_cache': {},
+               # Duty profiles are the same for everyone, so one call prepares them once.
+               '_person_dates_cache': {} if dates is None else dates}
     data = data.view(**private) if hasattr(data, 'view') else {**data, **private}
     return [goal_report(data, comparison_goal(policies), planned_values=planned_values)
             for policies in (goal_groups(data) if groups is None else groups)]

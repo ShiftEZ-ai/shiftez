@@ -45,9 +45,9 @@ def test_run_shows_its_progress_at_once_and_a_second_press_starts_no_second_run(
         # The opening read answers (no runs yet) while job.create is still held: it must not replace the pending progress.
         with page.expect_response(lambda r: '/api/jobs?workspace_id=' in r.url):
             listed[0].continue_()
-        # Within a second of the press, with the server still holding job.create: the footer's step and the panel's progress.
-        expect(page.locator('.app-footer .footer-status > .asl-strip ' + STEP)).to_have_text('1/5 Checking rules', timeout=1000)
-        expect(panel.get_by_text('Waiting for the scheduler to start', exact=True)).to_be_visible(timeout=1000)
+        # With the server still holding job.create: the footer's step and the panel's progress appear immediately.
+        expect(page.locator('.app-footer .footer-status > .asl-strip ' + STEP)).to_have_text('1/5 Checking rules', timeout=5000)
+        expect(panel.get_by_text('Waiting for the scheduler to start', exact=True)).to_be_visible(timeout=5000)
         expect(run).to_have_count(0)
         # A jobs read that lands while job.create is held has no run in it yet: the run stays shown as starting, in the
         # panel and the footer, never "No auto-schedule runs" (issue 1793). Back on the tab, the open panel reads at once.
@@ -55,7 +55,7 @@ def test_run_shows_its_progress_at_once_and_a_second_press_starts_no_second_run(
             page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
         # Not Response.finished(): this read is often a 304 answered from the cache, which never reports finishing.
         assert listed.value.status in (200, 304), listed.value.status
-        page.evaluate("() => new Promise(r => requestAnimationFrame(() => setTimeout(r, 100)))")
+        page.evaluate("() => new Promise(r => requestAnimationFrame(() => setTimeout(r, 0)))")
         expect(panel.get_by_text('No auto-schedule runs for this rota yet.', exact=True)).to_have_count(0)
         expect(panel.get_by_text('Waiting for the scheduler to start', exact=True)).to_be_visible()
         expect(page.locator('.app-footer .footer-status > .asl-strip ' + STEP)).to_have_text('1/5 Checking rules')

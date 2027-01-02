@@ -69,15 +69,16 @@ def test_search_typed_while_a_tab_read_is_held_stays_and_filters(browser, live_s
     context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900})
     try:
         show_new(page, f"schedule/week/2026-10-14?edit={draft['id']}&look=new")
-        # The next answer waits; in the page itself, for the tabs change nothing but its address and load no new page.
+        # The next answer waits on an explicit gate so slow runners cannot release it before the search is typed.
         page.evaluate("""() => {
           const fetch0 = window.fetch;
           window.__held = 0;
+          window.__releaseHeld = null;
           window.fetch = async (...args) => {
             const answer = await fetch0(...args);
             if (window.__holdNextScheduleRead) {
               window.__holdNextScheduleRead = false;
-              await new Promise(resolve => setTimeout(resolve, 1000));
+              await new Promise(resolve => { window.__releaseHeld = resolve; });
               window.__held++;
             }
             return answer;
@@ -91,6 +92,8 @@ def test_search_typed_while_a_tab_read_is_held_stays_and_filters(browser, live_s
         box = page.get_by_role('searchbox', name='Search people')
         expect(box).to_be_visible()
         box.fill('zq7')
+        page.wait_for_function("() => typeof window.__releaseHeld === 'function'", timeout=15000)
+        page.evaluate("() => { window.__releaseHeld(); }")
         page.wait_for_function("() => !document.querySelector('.wb-tools[data-before-redraw]')", timeout=15000)
         page.wait_for_function('() => window.__held === 1', timeout=15000)  # typed before the answer came
         expect(box).to_have_value('zq7')

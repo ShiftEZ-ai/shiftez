@@ -15,7 +15,7 @@ from packages.contracts.schemas import ROLE_NAMES
 from .browser_seed import authenticated, seeded
 from .conftest import TEST_PASSWORD
 from .governance_support import identity
-from .test_browser import unfold, PRIOR_APP, browser, live_server, prior_app_server, new_context, open_app, sign_in, navigate, expect_loaded, save_dialog, fill_sign_in  # noqa: F401
+from .test_browser import unfold, PRIOR_APP, browser, fonts_ready, live_server, prior_app_server, new_context, open_app, sign_in, navigate, expect_loaded, save_dialog, fill_sign_in  # noqa: F401
 from .test_browser_fairness_dashboard import against_guide
 from .test_browser_requests import published, day, new_request
 
@@ -56,6 +56,7 @@ def phone(browser, origin, role, theme='light', viewport=PHONE, *, route=None):
             expect(page.locator('#main [role=alert]')).to_have_count(0)
         else:
             expect(page.locator('#main[data-loaded-view]')).to_have_count(1, timeout=30000)
+        fonts_ready(page)
         return context, page
     except BaseException:
         context.close()

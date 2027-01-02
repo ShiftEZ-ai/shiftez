@@ -49,7 +49,8 @@ def drawn_again_while_busy(page, h, rows):
     with page.expect_response(lambda r: '/detail' in r.url):
         for route in held:
             route.continue_()
-    page.evaluate('() => new Promise(done => setTimeout(() => requestAnimationFrame(() => requestAnimationFrame(done)), 500))')
+    page.clock.run_for(500)
+    page.evaluate('() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))')
     return panel, settings
 
 
@@ -154,7 +155,7 @@ def test_an_edit_made_while_propose_is_checking_is_proposed_too(browser, live_se
         edit_in_panel(panel, settings, '3')
         panel.get_by_role('button', name='Close panel', exact=True).click()
         bar(page, 1).to_be_visible()
-        page.evaluate("() => new Promise(done => setTimeout(done, 1500))")  # the edit's own check is no longer shared
+        page.clock.run_for(1500)  # the edit's own check is no longer shared
 
         def hold(route):  # only the check that Propose starts
             if held:
@@ -206,11 +207,11 @@ def test_two_edits_after_a_refresh_that_failed_and_one_that_did_not(browser, liv
         wait_held(page, failed)
         edit.click()
         expect(settings).to_be_visible()
-        page.evaluate('() => new Promise(done => setTimeout(done, 1500))')  # the failed refresh ends now
+        page.clock.run_for(1500)  # the failed refresh ends now
         failing.clear()
         page.on('response', lambda r: later.append(r.url) if '/api/rules/catalogue' in r.url and r.ok else None)
         tag('Synthetic_two')
-        page.evaluate('() => new Promise(done => setTimeout(done, 2500))')  # read at once, or once the settings are closed
+        page.clock.run_for(2500)  # read at once, or once the settings are closed
         if not settings.count():
             edit.click()
         if first == 'panel':

@@ -94,7 +94,8 @@ def test_clearing_the_selection_unticks_the_grid_in_place(browser, live_server, 
             clear()
             expect(page.locator('input.wk-check:checked')).to_have_count(0)
             expect(page.locator('.selection-bar')).to_be_hidden()
-            page.evaluate('() => new Promise(r => setTimeout(r, 300))')
+            page.clock.run_for(300)
+            page.evaluate("() => new Promise(r => requestAnimationFrame(() => setTimeout(r, 0)))")
             assert page.evaluate("() => window.keptGrid === document.querySelector('.wk-grid')")
             assert page.evaluate("() => document.activeElement !== document.body")
     finally:

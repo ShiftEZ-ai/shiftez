@@ -54,7 +54,8 @@ def test_saved_views_arriving_late_keep_the_rows_on_screen(browser, live_server,
         assert held, 'the saved-views read was not held'
         held.pop().continue_()
         expect(page.locator('#main button.dt-saved')).to_be_visible()
-        page.evaluate('() => new Promise(resolve => setTimeout(resolve, 300))')
+        page.clock.run_for(300)
+        page.evaluate('() => new Promise(resolve => requestAnimationFrame(() => setTimeout(resolve, 0)))')
         assert node.evaluate('n => n.isConnected'), 'saved views arriving late redrew the rows'
     finally:
         context.close()
@@ -85,7 +86,8 @@ def test_an_older_filtered_answer_never_draws_over_cleared_filters(browser, live
         route, filtered = held[0]
         with page.expect_event('requestfinished'):
             route.fulfill(response=filtered)  # the older, filtered answer lands last
-        page.evaluate('() => new Promise(resolve => setTimeout(resolve, 300))')
+        page.clock.run_for(300)
+        page.evaluate('() => new Promise(resolve => requestAnimationFrame(() => setTimeout(resolve, 0)))')
         expect(rotas).not_to_have_count(0)
         expect(rows).to_have_count(before)
     finally:

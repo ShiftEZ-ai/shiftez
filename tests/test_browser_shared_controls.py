@@ -255,7 +255,7 @@ def close_panels(page):
             return
         page.keyboard.press('Escape')
         try:
-            expect(panels).not_to_have_count(n, timeout=1500)
+            expect(panels).not_to_have_count(n, timeout=5000)
         except AssertionError:  # this panel does not close on Escape: its Close button below
             break
     for b in page.locator('.side-panel:visible').get_by_role('button', name=re.compile('^Close')).all():

@@ -12,7 +12,7 @@ from playwright.sync_api import expect
 
 from .browser_seed import authenticated, seeded
 from .conftest import TEST_PASSWORD
-from .test_browser import (PAGE_LOAD_MS, add_filter, browser, expect_loaded, live_server, navigate,  # noqa: F401
+from .test_browser import (PAGE_LOAD_MS, add_filter, browser, expect_loaded, fonts_ready, live_server, navigate,  # noqa: F401
                            new_context, open_app, restart_app)
 from .test_browser_rule_catalogue import flag
 from .test_browser_rule_catalogue_v2 import line, reason, v2_rule
@@ -65,6 +65,7 @@ def themed(browser, origin, role, width=1440, theme='light', *, route=None):
             expect(page.locator('#main [role=alert]')).to_have_count(0)
         else:
             expect(page.locator('#main[data-loaded-view]')).to_have_count(1, timeout=PAGE_LOAD_MS)
+        fonts_ready(page)
         return context, page
     except BaseException:
         context.close()

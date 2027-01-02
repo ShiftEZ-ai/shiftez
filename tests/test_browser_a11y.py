@@ -1576,7 +1576,7 @@ def test_async_menu_and_sheet_closings_return_focus_to_their_opener(browser, liv
           const {dockPanel} = await window.importBundle('side_panel.js');
           const host = el('div', {id: 'focus-return-fixture'});
           const asyncBtn = button('Open async dialog', async () => {
-            await new Promise(r => setTimeout(r, 40));
+            await new Promise(r => requestAnimationFrame(r));
             showDialog('Async focus dialog', '', body => body.append(el('input', {type: 'text', 'aria-label': 'Note'})));
           });
           asyncBtn.id = 'async-opener';

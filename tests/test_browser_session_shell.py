@@ -22,7 +22,7 @@ def advance_until(page, done, step=11_000, tries=12):
         if done():
             return True
         try:
-            with page.expect_response('**/api/pulse', timeout=3_000):
+            with page.expect_response('**/api/pulse', timeout=10_000):
                 page.clock.run_for(step)
         except PlaywrightTimeoutError:
             pass  # that step's check was skipped (the previous one was still answering): move on again

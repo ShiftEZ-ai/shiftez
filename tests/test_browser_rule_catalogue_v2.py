@@ -68,6 +68,7 @@ def themed(browser, origin, role, width=1440, theme='light'):
         page = open_app(context, origin)
         expect(page.get_by_role('button', name=re.compile(r'^Account menu, '))).to_be_visible(timeout=20000)
         expect(page.locator('#main[data-loaded-view]')).to_have_count(1, timeout=PAGE_LOAD_MS)
+        fonts_ready(page)
         return context, page
     except BaseException:
         context.close()

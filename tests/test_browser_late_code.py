@@ -39,7 +39,7 @@ def held(browser, live_server):
                 with page.expect_response(route.request.url):
                     route.continue_()
             # The module has run once a later import of it settles.
-            page.evaluate('url => import(url).then(() => new Promise(r => setTimeout(r, 100)))', waiting[0].request.url)
+            page.evaluate('url => import(url).then(() => new Promise(r => requestAnimationFrame(() => setTimeout(r, 0))))', waiting[0].request.url)
         return page, come
     yield opened
     for context in contexts:
@@ -170,7 +170,8 @@ def test_a_sheet_that_does_not_come_leaves_the_table_the_person_went_back_to(hel
     with page.expect_event('requestfailed'):
         waiting[0].abort()
     reads_settled(page)
-    page.evaluate('() => new Promise(r => setTimeout(r, 300))')
+    page.clock.run_for(300)
+    reads_settled(page)
     assert table.count() == rows
     expect(page.get_by_text('Couldn’t load the Sheet')).to_have_count(0)
 

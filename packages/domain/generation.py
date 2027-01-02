@@ -86,6 +86,7 @@ from .staffing_combinations import CODE as STAFFING_COMBINATION_TARGET
 # 122: exact regular workload exemptions use nominal days and skip exempt credits (#6248).
 # 123: count duties once per date-set occurrence (#6248).
 # 124: allocate separate credits only for opted-in occurrence minima (#6248).
+# 130: reconsider placements rejected by a false weekly hours breach at a midnight change of group (#5398).
 # 126: route shortage-only staffing to CP-SAT for an independent minimum before Apply.
 ALGORITHM_VERSION = "bounded-greedy-126"
 # Person-level errors that only the person's own duties decide (overlap, rest, travel, transitions, hours and duty limits).

@@ -957,3 +957,30 @@ def test_an_operation_key_never_says_that_another_organisation_saved(tenants):
     with transaction(owner) as db:
         stored = {row.id: row.department_id for row in db.scalars(select(m.Policy).where(m.Policy.name == proposal["name"]))}
     assert set(stored) == set(records.values()) and len(set(stored.values())) == 2
+
+
+def test_leave_return_cannot_match_or_withdraw_a_shared_person_in_another_department(tenants):
+    from .test_leave_return import URL, body, example
+
+    h, owner, _, sibling = tenants
+    values, local, line, _ = example(h, owner)
+    with transaction(owner, write=True) as db:
+        source = db.get(m.Availability, local['id'])
+        other_type = db.scalar(select(m.LeaveType).where(
+            m.LeaveType.department_id == sibling['id'], m.LeaveType.short_code == line['leave_type']))
+        foreign = m.Availability(department_id=sibling['id'], person_id=values['person_id'],
+            recorded_by=h.seed['identities']['coordinator'], kind=source.kind, leave_type_id=other_type.id,
+            start=source.start, end=source.end, private_reason='Confidential sibling note')
+        db.add(foreign)
+        db.flush()
+        target = foreign.id
+    client = h.client('coordinator')
+    match = client.post(URL, json=[line])
+    assert match.status_code == 200 and match.json()[0]['item']['target_id'] == local['id']
+    assert target not in match.text and 'Confidential sibling note' not in match.text
+    change = body({**match.json()[0]['item'], 'target_id': target})
+    refused = client.post('/api/commands/preview', json={'kind': 'bulk.apply', 'payload': change})
+    assert refused.status_code == 409 and refused.json()['error']['code'] == 'STALE_PREVIEW'
+    assert target not in refused.text
+    with transaction(owner) as db:
+        assert not db.get(m.Availability, target).retracted

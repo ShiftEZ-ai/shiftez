@@ -386,10 +386,11 @@ and a desktop window narrowed below it gets the same rule at once.
   every row whose target opens on a phone (`onPhone` in `home.ts`: requests, availability patterns, swaps and person
   facts to decide; a rota review; a rota to resubmit or an overlapping rota, opening its Schedule screen via
   `#schedule?rota=<rota>`; a reported absence or published-duty unavailability without an open amendment draft; a
-  draft's Fix list; self-approved decisions in their Home sheet; notices to acknowledge), then one quiet line naming
+  pending absence change on a published duty, including its review, return or publication step, and a
+  draft's Fix list, self-approved decisions in their Home sheet and notices to acknowledge), then one quiet line naming
   the rest, "1 more item needs a desktop: Rule change", with no button into the "Best on a desktop" wall. The
   remaining Needs you items stay desktop-only because their target screens are desktop-only: draft planning/editing
-  flows (`leave_conflicts`, open amendment drafts, `returned`, `ready_to_submit`, `to_publish`, auditor `in_review`),
+  flows (`leave_conflicts`, open amendment drafts, `ready_to_submit`, auditor `in_review`, and `returned` or `to_publish` without a pending absence),
   Rules (`rules`, `exceptions`), the operator People table (`no_eligibility`, `no_rank`), Configuration (`no_hours`),
   Programmes (`rotations_soon`) and System (`failed_notifications`, `failed_runs`, `feedback`) and Access
   (`support_requests`). The Rota card and New
@@ -1241,8 +1242,8 @@ and a desktop window narrowed below it gets the same rule at once.
     (required for destructive changes). Change… is always the bar's primary; at most one or two shortcuts; ⋯; the
     destructive action last.
   - **Preview** (820px, Wider to full width) has filter tiles (`.bulk-tile`) for ready, no change needed,
-    to resolve here and waiting for someone else. When a session change is unavailable, a separate Unavailable
-    tile counts those rows. They show no fixes and group actions skip them. Each tile has text, an icon and a tone.
+    to resolve here and waiting for someone else. An Unavailable tile counts problem rows without a local fix,
+    offered resolution or handoff. They show no fixes and group actions skip them. Each tile has text, an icon and a tone.
     The sum line counts every row once. If a refusal replaces the preview, focus the alert unless the user has
     moved elsewhere. Keep Close and any available Back action.
     The shared table groups rows by Problem. Columns show a Status badge, Record, What changes (before → after
@@ -1297,6 +1298,13 @@ and a desktop window narrowed below it gets the same rule at once.
     row with dates across the columns. The day grid maps written codes to configured leave types and leaves gaps between
     ranges. The preview starts with findings, keeps matches behind Show matched, and leaves previously retracted rows
     unchecked unless the coordinator chooses Add again. The import only adds leave, and Results has one Undo.
+  - **Leave changes from Excel** lets coordinators paste or upload whole-day corrections. Match each original record
+    by staff number, leave type or code, From and Until (included). Action is Amend or Withdraw. Blank actions and
+    omitted rows leave records alone. New from, New until and New type only apply to amendments. Keep private reasons
+    out of spreadsheets. Request-linked and approved leave stay in Requests. Review changes together before Apply and Undo.
+    Date edits can keep an archived type linked to the record. Text-only archived types need an active replacement.
+    A matching record, request or prior withdrawal blocks reuse of the same type and dates. Indexed refusals show the
+    original sheet row. Apply skips unavailable rows, shows why and directs the coordinator to Leave & availability.
   - **Read-only**: roles without an edit for the type see the grid with no cell editing, no Paste from Excel and no
     stage bar. At the 5,000-row window a warning note says "Showing the first 5,000 of N … filter to narrow". Phones
     show the "Best on a desktop" notice.
@@ -1557,6 +1565,10 @@ and a desktop window narrowed below it gets the same rule at once.
 
 ## Changes to a published rota (approved mockups)
 
+- Home’s **Needs you** shows the local duty day for staged absences from today through the configured Home window.
+  Coordinators open the published session while a change is unsent or waiting. A return, stale review, actionable
+  review or approved change shows the day on its existing row. Publication or Undo clears the reminder.
+  A replacement counts only when it stages an absence.
 - A coordinator changes a published session from its panel: each person has one ⋯ menu (Replace…, Swap with another
   duty…, Mark absent, Move to another session…); the footer has Add a person and Close the session… (reason, approval
   choice, same-button armed "Confirm close?"). Closing has that one name everywhere: panel, change list ("Close") and

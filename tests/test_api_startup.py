@@ -14,6 +14,7 @@ from apps.api.services import read_projection_warming
 from .clock_support import freeze_clock
 
 
+@pytest.mark.own_statements
 @pytest.mark.parametrize('h', ['sqlite', 'postgresql'], indirect=True)
 def test_first_home_uses_warm_session_selects(h, monkeypatch):
     start = freeze_clock(monkeypatch)

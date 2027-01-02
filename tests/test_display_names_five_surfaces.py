@@ -1,8 +1,6 @@
 """Display names and linked person identifiers across Home, Recent changes, Audit, Feedback and Requests details."""
-from datetime import date, timedelta
+from datetime import timedelta
 import uuid
-
-from sqlalchemy import select
 
 from apps.api import models as m
 from apps.api.db import transaction

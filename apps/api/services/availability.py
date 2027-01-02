@@ -240,8 +240,8 @@ def _update_reply(db, actor, row, previous, reason, findings):
                      'payload': {'receipt_id': db.info.get('receipt_id', operation_id), 'operation_id': operation_id, 'reason': reason}}}
 
 
-def _availability_values(db, actor, value):
-    require((value.end - value.start).days <= 366, "INTERVAL_TOO_LONG", "Availability entries are bounded to one year")
+def availability_values(db, actor, value):
+    require((value.end - value.start).days <= s.AVAILABILITY_RANGE_MAX_DAYS, "INTERVAL_TOO_LONG", "Availability entries are bounded to one year")
     require(value.kind in leave_types.LEAVE_KINDS or value.leave_type_id is None,
             'LEAVE_TYPE_NOT_APPLICABLE', 'Only leave or absence records use a leave type')
     typ = leave_types.resolve(db, actor, value.leave_type_id, getattr(value, 'leave_type', ''), value.kind in leave_types.LEAVE_KINDS)
@@ -270,7 +270,7 @@ def record_availability(db, actor, command):
     value = s.AvailabilityInput.model_validate(command.payload)
     person_access(db, actor, value.person_id)
     lead_protects(db, actor, value.kind, value.person_id, value.start, value.end)
-    values = {**value.model_dump(), **_availability_values(db, actor, value)}
+    values = {**value.model_dump(), **availability_values(db, actor, value)}
     values.update(provenance_values(source_kind=value.source_kind, source_ref=value.source_ref,
                                     import_batch_id=value.import_batch_id, import_row_no=value.import_row_no,
                                     category=value.category, unresolved=value.unresolved,
@@ -319,12 +319,12 @@ def update_availability(db, actor, command):
     previous = _update_snapshot(row)
     value = s.AvailabilityUpdate.model_validate({**{key: previous[key] for key in UPDATE_FIELDS}, **changes, 'reason': patch.reason})
     s.InstantInterval.model_validate({'start': value.start, 'end': value.end})
-    require((value.end - value.start).days <= 366, "INTERVAL_TOO_LONG", "Availability entries are bounded to one year")
+    require((value.end - value.start).days <= s.AVAILABILITY_RANGE_MAX_DAYS, "INTERVAL_TOO_LONG", "Availability entries are bounded to one year")
     type_changed = value.kind != row.kind or value.leave_type_id != row.leave_type_id
     values = {key: getattr(value, key) for key in UPDATE_FIELDS}
     # Date edits retain the recorded type's availability decision, even if that type was later archived or changed.
     if type_changed:
-        values.update(_availability_values(db, actor, value))
+        values.update(availability_values(db, actor, value))
     findings = rotation_leave_conflicts(db, actor, absence={**values, 'id': row.id, 'person_id': row.person_id})
     require_rotation_leave(findings, record_kind=value.kind)
     _require_record_approval(db, row, values, findings)

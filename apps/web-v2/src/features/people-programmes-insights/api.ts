@@ -8,7 +8,6 @@ export const lane3Paths = {
   board: '/api/rotation-board',
   fairness: '/api/fairness/distribution',
   workload: '/api/fairness/distribution?metric=hours',
-  exports: '/api/exports',
   bulkRows: '/api/bulk/rows',
   bulkPreview: '/api/commands/preview',
   staged: '/api/bulk/staged',

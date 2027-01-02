@@ -9,6 +9,7 @@ from apps.api import models as m
 from apps.api.db import transaction
 from apps.api.services import request_import
 from packages.contracts import schemas as s
+from scripts.system_command import LEGACY_PREFIX
 from . import once_a_minute
 from .test_bulk import preview
 from .test_score_check_parser import workbook
@@ -290,7 +291,7 @@ def test_import_replay_is_private_and_tracks_original_subject_after_reassignment
     changed = h.command('coordinator', 'wish.update', {**{k: wish[k] for k in ('kind', 'first_day', 'last_day', 'points')},
         'person_id': other}, wish['id'], wish['revision'])['wish']
     assert changed['person_id'] == other
-    object.__setattr__(h.settings, 'fmuc_data_key', '17' * 32)
+    object.__setattr__(h.settings, f'{LEGACY_PREFIX}_data_key', '17' * 32)
     assert 'already exists' in upload(h, WISH)['rows'][0]['problem']
     rows = upload(h, lines[0], WISH.replace('me,', 'S2,'), lines[0].replace('01-05', '01-06'), role='admin')['rows']
     assert [bool(row['item']) for row in rows] == [False, False, True]

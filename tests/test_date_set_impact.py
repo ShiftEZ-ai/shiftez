@@ -414,3 +414,32 @@ def test_incomplete_scope_never_returns_an_apply_token(h, monkeypatch):
     monkeypatch.setattr(catalogue_preview, 'limits', lambda db: (0, 0))
     failed = preview(h, move(row), status=409)
     assert failed['error']['code'] == 'PREVIEW_INPUTS_INCOMPLETE' and 'source_fingerprint' not in failed
+
+
+@pytest.mark.parametrize(('repeat', 'year'), [('yearly_gregorian', 2026), ('yearly_hijri', 1447)])
+def test_preview_move_cancel_restore_native_year(h, repeat, year):
+    item = entry(repeat=repeat, first_day=f'{year}-10-01', last_day=f'{year}-10-04')
+    row = date_set(h, entries=[item])
+    path = f"/api/date-sets/resolved?start=2025-01-01&end=2027-12-31&set_id={row['id']}"
+    original = h.get('staff', path)
+    assert [o['year'] for o in original] == [year - 1, year, year + 1]
+    neighbors = [o for o in original if o['year'] != year]
+    move = {'year': year, 'first_day': '2027-01-02', 'last_day': '2027-01-05'}
+    for override in (move, {'year': year, 'cancelled': True}, None):
+        cmd = {'kind': 'date_set.adjust', 'target_id': row['id'], 'expected_revision': row['revision'],
+               'payload': {'entry_id': item['id'], 'year': year, 'override': override, 'reason': 'Holiday review'}}
+        with read_only_preview(h):
+            result = preview(h, cmd)
+        assert result['before'] == row and not result['partial']
+        assert result['proposed']['entries'][0]['overrides'] == ([override] if override else [])
+        token = result['source_fingerprint']
+        changed = {**cmd, 'payload': {**cmd['payload'], 'override': None if override else move}}
+        assert apply(h, changed, token, 409)['error']['code'] == 'STALE_PREVIEW'
+        row = apply(h, cmd, token)['record']
+        assert row == result['proposed'] and row['revision'] == cmd['expected_revision'] + 1
+        current = h.get('staff', path)
+        assert [o for o in current if o['year'] != year] == neighbors
+        if override == move:
+            assert current[1]['year'] == year and current[1]['first_day'] == move['first_day']
+        else:
+            assert current == (neighbors if override else original)

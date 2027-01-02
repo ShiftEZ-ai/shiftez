@@ -22,12 +22,13 @@ from packages.contracts.schemas import INSTALLATION_ADMIN_ROLE
 from packages.domain.time import now
 from packages.domain.validation import check_contracts
 
+from .api_command_cases import DATA_KEY_ATTR
 from .test_postgres_roles import runtime  # noqa: F401
 
 
 @pytest.fixture
 def settings():
-    return Settings(fmuc_data_key=bytes(range(32)).hex())
+    return Settings(**{DATA_KEY_ATTR: bytes(range(32)).hex()})
 
 
 def _actor(h, *, organisation=None, department=None, role="operator"):
@@ -240,7 +241,7 @@ def test_encryption_access_audit_and_expiry(h, settings, monkeypatch):
             with pytest.raises(ValueError, match="authenticate"):
                 recovery.open_export_artifact(db, actor, settings, {**artifact, field: "invalid"})
         with pytest.raises(ValueError, match="authenticate"):
-            recovery.open_export_artifact(db, actor, replace(settings, fmuc_data_key=bytes(32).hex()), artifact)
+            recovery.open_export_artifact(db, actor, replace(settings, **{DATA_KEY_ATTR: bytes(32).hex()}), artifact)
         instant += timedelta(minutes=5)
         with pytest.raises(ValueError, match="expired"):
             recovery.open_export_artifact(db, actor, settings, artifact)

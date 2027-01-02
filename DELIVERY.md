@@ -377,6 +377,8 @@ Name the revision of the release that production runs. The API's saves and `/hea
 
 A release from before this rule accepts only its own revision. Updating from such a release therefore refuses saves on the old containers from the moment the migration is committed until the new ones serve, and has no automatic rollback; roll forward if it fails.
 
+**Hosted checkout reconciliation requires a coordinated cutover.** Drain all API and worker writers, including outstanding provider calls, before applying the reconciliation migration. Older writers cannot enforce payment holds. Do not declare compatibility across this change or roll back to a release that ignores holds. Roll forward with the evidence intact. Checkout tokens and reconciliation fingerprints stay out of organisation exports. Before resuming payment after recovery, independently verify outstanding attempts against the provider and ledger. An empty export cannot establish clearance.
+
 ## Data Safety & Backups
 
 - **Expand/contract migrations:** Never edit, rename, or delete landed migrations. Introduce schema changes additively, deploy code that supports both shapes, backfill safely, and only remove legacy columns or tables in a later release.

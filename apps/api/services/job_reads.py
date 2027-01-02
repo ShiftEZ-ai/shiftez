@@ -12,13 +12,11 @@ from apps.api.serialization import (CANDIDATE_EVIDENCE_REF, JOB_RESULT_VISIBILIT
                                     job_result_metadata, job_result_projection, job_result_with_reconciliation,
                                     job_run_context, public_generation_result, public_job_reconciliation,
                                     reconciliation_metadata, without_round_evidence)
-from packages.contracts.schemas import RankedTurnRow
+from packages.contracts.schemas import SIGNED_BIGINT_MAX, RankedTurnRow
 from apps.api.serialization import (job_ids, projected_input_fingerprint, valid_candidate_rows, valid_result_shape)
 from packages.domain.generation_outcome import unvalidated_checkpoint
 from .generation_resume import generation_boolean, generation_flag
 
-# The largest integer a SQLite or PostgreSQL bigint parameter binds.
-SIGNED_BIGINT_MAX = 2 ** 63 - 1
 # Stored ranked rows are checked against the page's own row schema before any reply is built from them.
 RANKED_ROWS = TypeAdapter(list[RankedTurnRow])
 

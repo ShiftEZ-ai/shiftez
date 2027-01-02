@@ -921,5 +921,10 @@
     "class": "additive",
     "sha256": "e08ac4492d9ed6c49b537096ba0c76ae85691f59c69b7e4833bc2dd5447fb17b",
     "review": "Adds a nullable JSON field to workspaces. Existing drafts retain unknown selection history and previous writers can omit the field."
+  },
+  "0227_checkout_reconciliation": {
+    "class": "additive",
+    "sha256": "29262ec4007550f0ec4813a59a47345bee1ec79e5f823de104784d205c436f66",
+    "review": "Adds nullable reconciliation metadata to the existing tenant-owned checkout table. No existing rows change. Retain the evidence on roll-forward."
   }
 }

@@ -11,6 +11,7 @@ from uuid import UUID
 import httpx
 
 from apps.api.errors import Problem
+from packages.contracts.schemas import INVOICE_LIMITS, SIGNED_BIGINT_MAX
 
 TIMEOUT = 15
 
@@ -54,10 +55,30 @@ class Received:
 class Outcome:
     payments: tuple[Received, ...]
     closed: bool  # nothing more can be paid on this page
+    pending: frozenset[str] = frozenset()
+    declined: frozenset[str] = frozenset()
+    paid_in_full: bool = False
+
+
+RECONCILE = 'Do not pay again. Refresh the billing account or contact billing to confirm the previous payment.'
+
+
+class ProviderProblem(Problem):
+    """Only an individual provider lookup can be deferred while other pages are checked."""
+
+
+class UnconfirmedPayment(ProviderProblem):
+    """A reported settlement needs a corrected answer identifying the same transaction."""
+
+    def __init__(self, references, pending=(), *, missing_total=False, code='PAYMENT_PROVIDER_UNAVAILABLE'):
+        super().__init__(502, code, RECONCILE)
+        self.references = references
+        self.pending = pending
+        self.missing_total = missing_total
 
 
 def unavailable():
-    return Problem(502, 'PAYMENT_PROVIDER_UNAVAILABLE', 'The payment provider did not answer. Nothing was charged here; try again.')
+    return ProviderProblem(502, 'PAYMENT_PROVIDER_UNAVAILABLE', 'The provider did not confirm the payment page. ' + RECONCILE)
 
 
 class Moyasar:
@@ -77,9 +98,9 @@ class Moyasar:
         except (httpx.HTTPError, ValueError):
             raise unavailable() from None
         if reply.status_code in {401, 403}:
-            raise Problem(409, 'PAYMENT_PROVIDER_KEY', 'The payment provider refused the saved key. Ask a Developer to check it.')
+            raise ProviderProblem(409, 'PAYMENT_PROVIDER_KEY', 'The payment provider refused the saved key. Ask a Developer to check it.')
         if 400 <= reply.status_code < 500 and reply.status_code != 429:
-            raise Problem(409, 'PAYMENT_PROVIDER_REFUSED', 'The payment provider refused this amount or currency.')
+            raise ProviderProblem(409, 'PAYMENT_PROVIDER_REFUSED', 'The payment provider refused this amount or currency.')
         if not isinstance(data, dict):
             raise unavailable()
         return data
@@ -95,20 +116,21 @@ class Moyasar:
             parsed = urlsplit(url)
         except ValueError:
             raise unavailable() from None
+        invoice = Invoice(reference, url, page.amount_minor, page.currency, urlsplit(page.notice_url).path, True)
         if (parsed.scheme != 'https' or not parsed.hostname or data.get('callback_url') not in (None, page.notice_url)
-                or not self._matches(data, Invoice(reference, url, page.amount_minor, page.currency,
-                                                   urlsplit(page.notice_url).path, True))):
+                or not self._identifies(data, invoice) or not self._terms_match(data, invoice)):
             raise unavailable()
         return Page(reference, url)
 
     @staticmethod
-    def _matches(data, invoice):
-        if data.get('id') != invoice.reference:
-            return False
+    def _terms_match(data, invoice):
         amount = data.get('amount')
-        if (amount is not None and (type(amount) is not int or amount != invoice.amount_minor)
-                or data.get('currency') not in (None, invoice.currency)
-                or data.get('url') not in (None, invoice.url)):
+        return ((amount is None or type(amount) is int and amount == invoice.amount_minor)
+                and data.get('currency') in (None, invoice.currency) and data.get('url') in (None, invoice.url))
+
+    @staticmethod
+    def _identifies(data, invoice):
+        if data.get('id') != invoice.reference:
             return False
         # Only the top-level invoice callback identifies this page. Its origin may have moved.
         callback = data.get('callback_url')
@@ -126,28 +148,79 @@ class Moyasar:
         # Older invoices may omit the callback. Require the complete original hosted invoice
         # from this authenticated lookup before accepting a payment or a terminal status.
         try:
-            return (str(UUID(invoice.reference)) == invoice.reference and amount == invoice.amount_minor
+            return (str(UUID(invoice.reference)) == invoice.reference
+                    and type(data.get('amount')) is int and data['amount'] == invoice.amount_minor
                     and data.get('currency') == invoice.currency and data.get('url') == invoice.url
                     and invoice.url.startswith('https://') and bool(urlsplit(invoice.url).hostname))
         except ValueError:
             return False
 
+    @staticmethod
+    def settled_amount(payment: dict) -> int:
+        """A direct sale can report captured=0. A capture can settle less than the authorization."""
+        amount = payment['amount']
+        captured = payment.get('captured', 0)
+        if type(amount) is not int or not 0 < amount <= SIGNED_BIGINT_MAX or type(captured) is not int:
+            raise ValueError('Invalid payment amount')
+        if payment['status'] == 'paid' and captured in (0, amount):
+            return amount
+        if payment['status'] == 'captured' and 0 < captured <= amount:
+            return captured
+        raise ValueError('Unconfirmed capture amount')
+
     def look_up(self, invoice: Invoice) -> Outcome:
         data = self._call('GET', f'/invoices/{invoice.reference}')
-        attempts = data.get('payments', [])
-        # Check every attempt before selecting payments or accepting a terminal invoice status.
-        if (not self._matches(data, invoice) or not isinstance(attempts, list)
-                or any(not isinstance(row, dict) or row.get('invoice_id', invoice.reference) != invoice.reference
-                       for row in attempts)):
-            raise Problem(502, 'PAYMENT_PAGE_UNCONFIRMED', 'The provider could not confirm this payment page. Try again later.')
-        try:
-            payments = tuple(Received(str(row['id']), int(row['amount']), str(row['currency']))
-                             for row in attempts if row['status'] in self.PAID)
-        except (KeyError, TypeError, ValueError):
-            raise unavailable() from None
-        if data.get('status') == 'paid' and not payments:  # not the whole answer yet: asked again later
-            raise unavailable()
-        return Outcome(payments, data.get('status') in self.CLOSED)
+        identified = self._identifies(data, invoice)
+        if not identified and not invoice.current_generation:
+            # A different merchant's invoice is not evidence about this page.
+            raise ProviderProblem(502, 'PAYMENT_PAGE_UNCONFIRMED', RECONCILE)
+        attempts, state = data.get('payments'), data.get('status')
+        # A settings save can change the generation without changing the merchant. Keep the
+        # identified page's attempts even when contradictory terms prevent settlement.
+        complete = (identified and self._terms_match(data, invoice) and isinstance(attempts, list) and isinstance(state, str)
+                    and (state in self.CLOSED or state in {'initiated', 'failed'}))
+        payments: dict[str, Received] = {}
+        pending, declined, invalid = set(), set(), set()
+        if not isinstance(attempts, list):
+            if attempts:  # A malformed collection may hide an attempt we cannot identify.
+                invalid.add(None)
+            attempts = []
+        # Even a rejected response may identify other payments that must be accounted for.
+        for row in attempts:
+            if not isinstance(row, dict):
+                complete = False
+                invalid.add(None)
+                continue
+            if row.get('invoice_id', invoice.reference) != invoice.reference:
+                complete = False
+            reference, status = row.get('id'), row.get('status')
+            if (not isinstance(reference, str) or not 0 < len(reference) <= INVOICE_LIMITS['reference']
+                    or reference != reference.strip() or not reference.isprintable()):
+                invalid.add(None)
+                continue
+            if not isinstance(status, str):
+                invalid.add(reference)
+            elif status in self.PAID:
+                try:
+                    paid = Received(reference, self.settled_amount(row), row['currency'])
+                except (KeyError, ValueError):
+                    invalid.add(reference)
+                    continue
+                if payments.setdefault(reference, paid) != paid:
+                    invalid.add(reference)
+            elif status in {'failed', 'voided', 'canceled', 'expired'}:
+                declined.add(reference)
+            else:
+                pending.add(reference)
+        invalid.update(payments.keys() & (pending | declined))
+        missing_total = state == 'paid' and not payments and not invalid
+        if not complete or invalid or missing_total or pending & declined:
+            code = 'PAYMENT_PROVIDER_UNAVAILABLE' if complete else 'PAYMENT_PAGE_UNCONFIRMED'
+            raise UnconfirmedPayment(invalid | payments.keys(), pending, missing_total=missing_total, code=code)
+        # A paid invoice summary with no attempts needs an itemized confirmation of the whole bill.
+        full = (state == 'paid' and data.get('amount') == invoice.amount_minor and data.get('currency') == invoice.currency
+                and sum(p.amount_minor for p in payments.values()) == invoice.amount_minor)
+        return Outcome(tuple(payments.values()), state in self.CLOSED, frozenset(pending), frozenset(declined), full)
 
 
 PROVIDERS = {'moyasar': Moyasar}

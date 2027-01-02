@@ -11,6 +11,7 @@ from apps.api import models as m
 from apps.api.db import transaction
 from apps.api.services import checkouts, payment_providers
 from apps.worker import main as worker
+from packages.contracts.schemas import MAX_DB_INT
 from .api_command_cases import DATA_KEY_ATTR
 from .test_billing_invoices import REASON, account, pay, run_worker, set_up
 from .test_billing_plans import SELLER, choose, save_plan
@@ -100,6 +101,255 @@ def test_a_balance_is_paid_on_the_providers_page_and_recorded_once(h, provider):
     assert seen["balance_minor"] == 0 and len(seen["payments"]) == 1 and not seen["checkout_open"]
     assert seen["invoices"][0]["status"] == "paid"
     assert open_page(h, 409)["error"]["code"] == "NOTHING_TO_PAY"
+
+
+def test_hosted_payment_above_manual_limit_is_reused_and_settled_once(h, provider):
+    set_up(h, tax_rate_bp=10_000)
+    choose(h, save_plan(h, price_minor=MAX_DB_INT // 2 + 1, person_price_minor=0))
+    connect(h)
+    assert account(h)["balance_minor"] == MAX_DB_INT + 1
+    url = open_page(h)["url"]
+    assert open_page(h)["url"] == url
+    page, = provider.pages.values()
+    assert page["amount"] == MAX_DB_INT + 1
+    provider.pay(page)
+    assert [notify(h, page).status_code for _ in range(2)] == [204, 204]
+    seen = account(h)
+    assert seen["balance_minor"] == 0 and seen["invoices"][0]["status"] == "paid"
+    assert [p["amount_minor"] for p in seen["payments"]] == [MAX_DB_INT + 1]
+
+
+def test_aggregate_larger_than_bigint_stops_checkout_before_provider_io(h, provider):
+    owed = owing(h)
+    connect(h)
+    with transaction(h.app.state.engine, write=True) as db:
+        for i in range(2):
+            db.add(m.BillingPayment(organisation_id=h.seed["organisation_id"], received_on=m.now().date(),
+                source="recorded", reference=f"correction-{i}", amount_minor=-(2**62 + 1)))
+    seen = account(h)
+    assert seen["balance_minor"] == owed + 2**63 + 2 and seen["pay_online"] is None
+    error = open_page(h, 409)["error"]
+    assert error["code"] == "CHECKOUT_AMOUNT_LIMIT" and "partial payment" in error["message"]
+    assert not provider.asked
+
+
+def test_oversized_payment_leaves_only_its_page_unsettled(h, provider):
+    owed = owing(h)
+    connect(h)
+    open_page(h)
+    pay(h, 1)
+    open_page(h)
+    first, second = provider.pages.values()
+    provider.pay(first)
+    first["payments"][0]["amount"] = 2**63
+    provider.pay(second)
+
+    reply = h.client("billing").post("/api/billing/checkout/refresh")
+    assert reply.status_code == 502 and reply.json()["error"]["code"] == "PAYMENT_PROVIDER_UNAVAILABLE"
+    seen = account(h)
+    assert seen["checkout_open"] and seen["balance_minor"] == 0
+    assert sorted(p["amount_minor"] for p in seen["payments"]) == [1, owed - 1]
+    with transaction(h.app.state.engine) as db:
+        assert db.scalars(select(m.BillingCheckout.reference).where(m.BillingCheckout.closed.is_(False))).one() == first["id"]
+
+
+@pytest.mark.parametrize("captured,owed,status", [(300, 200, "open"), (500, 0, "paid")])
+def test_notice_records_only_the_capture_and_refresh_does_not_repeat_it(h, provider, captured, owed, status):
+    set_up(h, tax_rate_bp=0)
+    choose(h, save_plan(h, price_minor=500, person_price_minor=0))
+    connect(h)
+    open_page(h)
+    page, = provider.pages.values()
+    assert page["amount"] == 500
+    provider.pay(page, "authorized")
+    attempt, = page["payments"]
+    assert notify(h, page).status_code == 204
+    assert account(h)["payments"] == []
+
+    attempt.update(status="captured", captured=captured)
+    assert notify(h, page).status_code == 204
+    seen = account(h)
+    assert seen["checkout_open"] and seen["balance_minor"] == owed
+    # Replay the same reference while the page can still be queried, then close it.
+    assert h.client("billing").post("/api/billing/checkout/refresh").json() == {"received": 0}
+    page["status"] = "paid"
+    assert notify(h, page).status_code == 204
+    seen = account(h)
+    payment, = seen["payments"]
+    invoice, = seen["invoices"]
+    assert (payment["source"], payment["reference"], payment["amount_minor"]) == ("moyasar", attempt["id"], captured)
+    assert (invoice["paid_minor"], invoice["status"], seen["balance_minor"]) == (captured, status, owed)
+    assert not seen["checkout_open"]
+
+
+def assert_payment_held(h, provider):
+    asked = list(provider.asked)
+    error = open_page(h, 409)["error"]
+    assert error["code"] == "CHECKOUT_RECONCILIATION" and "Do not pay again" in error["message"]
+    assert account(h)["pay_online"] is None and provider.asked == asked
+
+
+@pytest.mark.parametrize("scenario", ["conflict_first", "conflict_last", "revised", "revised_after_hold"])
+def test_conflicting_capture_rolls_back_only_its_page(h, provider, scenario):
+    set_up(h, tax_rate_bp=0)
+    choose(h, save_plan(h, price_minor=500, person_price_minor=0))
+    saved = connect(h)["record"]
+    open_page(h)
+    page, = provider.pages.values()
+    provider.pay(page, "captured")
+    attempt, = page["payments"]
+    attempt["captured"] = 300
+    assert notify(h, page).status_code == 204
+    original = account(h)["payments"]
+
+    # A sibling can be rolled back with the audit or never reached at all.
+    page["status"] = "paid"
+    attempt["captured"] = 500
+    if scenario == "revised_after_hold":
+        assert notify(h, page).status_code == 502
+        assert_payment_held(h, provider)
+    expected = "PAYMENT_AMOUNT_MISMATCH"
+    if scenario in {"revised", "revised_after_hold"}:
+        unchanged = connect(h, saved["revision"], secret_key=None)["record"]
+        assert unchanged["revision"] == saved["revision"] + 1
+        page["amount"] = 499
+        expected = "PAYMENT_PAGE_UNCONFIRMED"
+    another = {**attempt, "id": "another", "captured": 100}
+    page["payments"].insert(1 if scenario == "conflict_first" else 0, another)
+    reply = h.client("billing").post("/api/billing/checkout/refresh")
+    assert reply.status_code == 502 and reply.json()["error"]["code"] == expected
+    seen = account(h)
+    assert seen["checkout_open"] and seen["balance_minor"] == 200 and seen["payments"] == original
+    with transaction(h.app.state.engine) as db:
+        db.scalars(select(m.AuditEvent).where(m.AuditEvent.action == "organisation.payment.record")).one()
+        hold = db.scalars(select(m.BillingCheckout)).one().reconciliation
+        assert len(hold["settlements"]) == 2 and all(ref not in json.dumps(seen) for ref in hold["settlements"])
+
+    h.clients.pop("billing").close()
+    assert_payment_held(h, provider)
+    page["amount"] = 500
+    page["payments"] = [{**attempt, "captured": 300}]
+    assert notify(h, page).status_code == 502
+    h.clients.pop("billing").close()
+    assert_payment_held(h, provider)
+    assert account(h)["payments"] == original
+    with transaction(h.app.state.engine) as db:
+        db.scalars(select(m.AuditEvent).where(m.AuditEvent.action == "organisation.payment.record")).one()
+
+    page["payments"].append(another)
+    assert h.client("billing").post("/api/billing/checkout/refresh").json() == {"received": 1}
+    assert notify(h, page).status_code == 204
+    seen = account(h)
+    assert seen["balance_minor"] == 100 and sorted(p["amount_minor"] for p in seen["payments"]) == [100, 300]
+    with transaction(h.app.state.engine) as db:
+        assert len(list(db.scalars(select(m.AuditEvent).where(m.AuditEvent.action == "organisation.payment.record")))) == 2
+    open_page(h)
+    _, remaining = provider.pages.values()
+    assert remaining["amount"] == 100
+    provider.pay(remaining)
+    assert h.client("billing").post("/api/billing/checkout/refresh").json() == {"received": 1}
+    seen = account(h)
+    assert seen["balance_minor"] == 0 and not seen["checkout_open"]
+    assert sorted(p["amount_minor"] for p in seen["payments"]) == [100, 100, 300]
+
+
+def test_missing_capture_keeps_the_page_open_for_sync(h, provider):
+    owed = owing(h)
+    connect(h)
+    open_page(h)
+    page, = provider.pages.values()
+    provider.pay(page, "captured")
+    page["status"] = "paid"
+    assert notify(h, page).status_code == 502
+    seen = account(h)
+    assert seen["checkout_open"] and seen["balance_minor"] == owed and seen["payments"] == []
+
+    assert_payment_held(h, provider)
+    page["payments"][0]["captured"] = 300
+    assert h.client("billing").post("/api/billing/checkout/refresh").json() == {"received": 1}
+    assert notify(h, page).status_code == 204
+    seen = account(h)
+    assert [payment["amount_minor"] for payment in seen["payments"]] == [300]
+    assert seen["balance_minor"] == owed - 300 and not seen["checkout_open"]
+
+
+def test_dispute_survives_expiry_and_rotation_and_blocks_a_different_matching_page(h, provider):
+    owed = owing(h)
+    saved = connect(h)["record"]
+    open_page(h)
+    first, = provider.pages.values()
+    pay(h, 1)
+    second = open_page(h)["url"]
+    provider.pay(first, "captured")
+    first["status"] = "paid"
+    assert notify(h, first).status_code == 502
+    assert_payment_held(h, provider)
+    with transaction(h.app.state.engine, write=True) as db:
+        held = db.scalar(select(m.BillingCheckout).where(m.BillingCheckout.reference == first["id"]))
+        assert first["payments"][0]["id"] not in json.dumps(held.reconciliation)
+        held.expires_at = m.now() - checkouts.LATE - timedelta(days=1)
+
+    for key in (OTHER_KEY, LIVE_KEY, KEY):
+        saved = connect(h, saved["revision"], secret_key=key)["record"]
+        provider.key = key
+        assert_payment_held(h, provider)
+    attempt, = first["payments"]
+    first.update(status="expired", payments=[])
+    assert notify(h, first).status_code == 502
+    assert_payment_held(h, provider)
+    first.update(status="paid", payments=[{**attempt, "captured": 300}])
+    assert notify(h, first).status_code == 204
+    assert account(h)["balance_minor"] == owed - 301
+    assert open_page(h)["url"] != second
+    assert list(provider.pages.values())[-1]["amount"] == owed - 301
+
+
+def test_dispute_during_page_creation_prevents_returning_or_storing_the_url(h, provider):
+    owing(h)
+    connect(h)
+    open_page(h)
+    first, = provider.pages.values()
+    pay(h, 1)
+    provider.pay(first, "paid")
+    first["payments"][0]["captured"] = 300
+
+    def dispute():
+        assert notify(h, first).status_code == 502
+
+    provider.during_open = dispute
+    assert open_page(h, 409)["error"]["code"] == "CHECKOUT_RECONCILIATION"
+    assert len(provider.pages) == 2
+    with transaction(h.app.state.engine) as db:
+        assert db.scalars(select(m.BillingCheckout.reference)).one() == first["id"]
+    assert_payment_held(h, provider)
+
+
+def test_pending_authorization_requires_a_matching_decline_before_reuse(h, provider):
+    owing(h)
+    connect(h)
+    url = open_page(h)["url"]
+    page, = provider.pages.values()
+    provider.pay(page, "authorized")
+    assert notify(h, page).status_code == 204
+    assert_payment_held(h, provider)
+    attempt, = page["payments"]
+    page.update(status="failed", payments=[{**attempt, "status": "failed", "id": "other"}])
+    assert notify(h, page).status_code == 502
+    assert_payment_held(h, provider)
+    page["payments"][0]["id"] = attempt["id"]
+    assert notify(h, page).status_code == 204
+    assert open_page(h)["url"] == url and len(provider.pages) == 1
+
+
+def test_reconciliation_is_scoped_to_the_owning_organisation(tenants):  # noqa: F811
+    h, owner, other, _ = tenants
+    with transaction(owner, write=True) as db:
+        db.add(m.BillingCheckout(organisation_id=h.seed["organisation_id"], provider="moyasar", live=False,
+            token="synthetic", reference="first", url="https://pay.example.test/first", amount_minor=500,
+            currency="SAR", expires_at=m.now(), opened_by=h.seed["identities"]["admin"], reconciliation={}))
+    with transaction(owner) as db:
+        assert checkouts.reconciliation_pending(db, h.seed["organisation_id"])
+        assert not checkouts.reconciliation_pending(db, other["organisation_id"])
 
 
 def test_a_notice_is_never_believed(h, provider):
@@ -322,8 +572,10 @@ def test_new_settings_open_their_own_page_and_restored_settings_find_late_paymen
     replacement = {**original, "callback_url": original["callback_url"] + "x", "payments": []}
     provider.pages[original["id"]] = replacement
     provider.pay(replacement)
+    replacement["payments"][0]["callback_url"] = original["callback_url"]
     assert notify(h, original).status_code == 502
     assert account(h)["balance_minor"] == owed
+    assert open_page(h)["url"] == second
     connect(h, changed["revision"], secret_key=KEY)
     provider.key = KEY
     provider.pages[original["id"]] = original

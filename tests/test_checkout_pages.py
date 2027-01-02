@@ -1,5 +1,6 @@
 """Hosted checkout decisions with a fixed account and synthetic invoice responses."""
 from contextlib import contextmanager, nullcontext
+from copy import copy
 from dataclasses import replace
 from datetime import timedelta
 from types import SimpleNamespace
@@ -13,6 +14,7 @@ from apps.api.auth import Actor
 from apps.api.errors import Problem
 from apps.api.services import checkouts, payment_providers as providers
 from apps.api.settings import Settings
+from packages.contracts.schemas import INVOICE_LIMITS, MAX_DB_INT
 from .api_command_cases import DATA_KEY_ATTR
 from .clock_support import freeze_clock
 
@@ -21,6 +23,8 @@ URL = "https://pay.example.test/invoice"
 PATH = "/api/billing/notices/organisation/synthetic"
 KEY = "sk_test_synthetic_same"
 OTHER = "sk_test_other_same"
+BIGINT_MAX = 2**63 - 1
+OVERSIZED = (2**63, 2**64)
 
 
 @pytest.fixture
@@ -38,6 +42,9 @@ def checkout(monkeypatch):
     monkeypatch.setattr(checkouts, "transaction", lambda engine: nullcontext(db))
     db.get.return_value = SimpleNamespace(name="Synthetic")
     db.scalar.return_value = "SAR"
+    db.begin_nested.side_effect = nullcontext
+    monkeypatch.setattr(checkouts, "reconciliation_pending", lambda db, org: any(
+        p.reconciliation is not None and p.organisation_id == org for p in account.pages))
     db.add.side_effect = account.pages.append
     monkeypatch.setattr(checkouts, "_subscription", lambda *args, **kwargs: object())
     monkeypatch.setattr(checkouts, "_provider", lambda *args, **kwargs: row)
@@ -83,9 +90,10 @@ def lookup(checkout, monkeypatch):
     checkouts.keep(db, actor, prepared, providers.Page(REFERENCE, URL), settings)
     db.scalar.reset_mock()
     first, = account.pages
-    first.id, first.closed = "first", False
-    account.pages.append(SimpleNamespace(id="second", reference="second", url=URL, amount_minor=500,
-                                         currency="SAR", token="other", closed=False))
+    first.id, first.closed, first.revision = "first", False, 1
+    account.pages.append(m.BillingCheckout(id="second", organisation_id=actor.organisation_id, provider="moyasar",
+                                           reference="second", url=URL, amount_minor=500, currency="SAR",
+                                           token="other", closed=False, revision=1))
     account.active = False
 
     @contextmanager
@@ -108,7 +116,8 @@ def lookup(checkout, monkeypatch):
     monkeypatch.setattr(checkouts, "transaction", transaction)
     monkeypatch.setattr(checkouts, "retry_write", write)
     monkeypatch.setattr(checkouts, "bind_organisation", lambda *_: None)
-    monkeypatch.setattr(checkouts, "add_payment", Mock(return_value=(None, True)))
+    monkeypatch.setattr(checkouts, "add_payment", Mock(side_effect=lambda db, org, source, reference, amount, day: (
+        m.BillingPayment(reference=reference, amount_minor=amount), True)))
     monkeypatch.setattr(checkouts, "_audit", Mock())
     account.after_write = Mock()
     provider = Mock()
@@ -142,9 +151,29 @@ def test_schema_refusal_stops_lookup_and_all_later_pages(lookup, phase):
     if phase == "notice":
         db.scalar.assert_not_called()
     assert provider.look_up.call_count == (0 if phase in ("notice", "refresh") else 1)
-    assert not any(page.closed for page in account.pages)
+    assert not any(page.closed or page.reconciliation for page in account.pages)
     checkouts.add_payment.assert_not_called()
     checkouts._audit.assert_not_called()
+
+
+@pytest.mark.parametrize("evidence", ["paid", "closed", "pending", "failed"])
+def test_schema_change_while_recording_evidence_refuses_the_commit(lookup, evidence):
+    """The final check raises inside the write, so the payment, closure or hold rolls back with its transaction."""
+    db, settings, account, provider = lookup
+    paid = (providers.Received("paid", 300, "SAR"),) if evidence == "paid" else ()
+    pending = frozenset({"attempt"}) if evidence == "pending" else frozenset()
+    provider.look_up.side_effect = ([providers.UnconfirmedPayment({"attempt"})] if evidence == "failed"
+                                    else [providers.Outcome(paid, evidence == "closed", pending)])
+
+    def changed():
+        db.scalars.return_value = []
+
+    db.flush.side_effect = changed
+    with pytest.raises(Problem) as error:
+        checkouts.sync(None, REFERENCE, settings)
+    assert error.value.code == "MIGRATION_REQUIRED"
+    provider.look_up.assert_called_once()
+    account.after_write.assert_not_called()
 
 
 def test_schema_change_between_pages_prevents_the_next_lookup(lookup):
@@ -166,10 +195,11 @@ def test_failed_lookup_still_allows_later_payment_on_compatible_schema(lookup):
     db, settings, account, provider = lookup
     provider.look_up.side_effect = [providers.unavailable(), providers.Outcome((providers.Received("paid", 500, "SAR"),), True)]
     with pytest.raises(Problem) as error:
-        checkouts.sync(None, REFERENCE, settings)
+        checkouts.sync(None, account.pages[0].organisation_id, settings)
     assert error.value.code == "PAYMENT_PROVIDER_UNAVAILABLE"
     assert [call.args[0].reference for call in provider.look_up.call_args_list] == [REFERENCE, "second"]
     assert [page.closed for page in account.pages] == [False, True]
+    assert [page.reconciliation is not None for page in account.pages] == [True, False]
     checkouts.add_payment.assert_called_once()
     checkouts._audit.assert_called_once_with(db, account.pages[1])
 
@@ -191,6 +221,26 @@ def test_page_reuse_requires_a_current_generation_and_valid_lifetime(checkout):
     page.token = prepared.token
     account.row.secret_ciphertext = checkouts.encrypt_secret(OTHER, checkouts.SECRET_CONTEXT, settings)
     assert isinstance(checkouts.prepare(db, actor, settings), checkouts.Prepared)
+
+
+@pytest.mark.parametrize("amount", OVERSIZED)
+def test_checkout_limit_applies_before_creation_and_reuse(checkout, amount):
+    db, actor, settings, account = checkout
+    account.owed = amount
+    with pytest.raises(Problem) as error:
+        checkouts.prepare(db, actor, settings)
+    assert (error.value.status, error.value.code) == (409, "CHECKOUT_AMOUNT_LIMIT")
+
+    account.owed = BIGINT_MAX
+    prepared = checkouts.prepare(db, actor, settings)
+    assert prepared.page.amount_minor == BIGINT_MAX
+    checkouts.keep(db, actor, prepared, providers.Page(REFERENCE, URL), settings)
+    assert checkouts.prepare(db, actor, settings) == URL
+    # A matching page issued before the limit must not be handed out again.
+    account.pages[0].amount_minor = account.owed = amount
+    with pytest.raises(Problem) as error:
+        checkouts.prepare(db, actor, settings)
+    assert error.value.code == "CHECKOUT_AMOUNT_LIMIT"
 
 
 @pytest.mark.parametrize("change", [
@@ -233,6 +283,7 @@ def test_page_is_saved_only_for_current_terms(checkout, change, code):
     {"callback_url": "https://past.example.test" + PATH.replace("organisation", "other")},
     {"callback_url": 1}, {"callback_url": ""}, {"callback_url": "https://["},
     {"amount": 499}, {"amount": "500"}, {"currency": "USD"}, {"id": "different"},
+    {"id": "different", "callback_url": "https://past.example.test" + PATH},
     {"url": URL + "-other"}, {"amount": None}, {"currency": None}, {"url": None},
 ])
 def test_unconfirmed_invoice_cannot_report_a_payment_or_closure(monkeypatch, changes):
@@ -245,6 +296,7 @@ def test_unconfirmed_invoice_cannot_report_a_payment_or_closure(monkeypatch, cha
     with pytest.raises(Problem) as error:
         provider.look_up(invoice)
     assert error.value.code == "PAYMENT_PAGE_UNCONFIRMED"
+    assert not isinstance(error.value, providers.UnconfirmedPayment)
     assert PATH not in str(error.value) and URL not in str(error.value)
 
 
@@ -255,7 +307,7 @@ def test_unconfirmed_invoice_cannot_report_a_payment_or_closure(monkeypatch, cha
 def test_authenticated_invoice_evidence(monkeypatch, current, fields):
     provider = providers.Moyasar(KEY)
     invoice = providers.Invoice(REFERENCE, URL, 500, "SAR", PATH, current)
-    response = {"id": REFERENCE, "status": "expired", **fields}
+    response = {"id": REFERENCE, "status": "expired", "payments": [], **fields}
     monkeypatch.setattr(provider, "_call", lambda *args: response)
     assert provider.look_up(invoice) == providers.Outcome((), True)
 
@@ -266,11 +318,13 @@ def test_each_payment_must_belong_to_the_invoice(monkeypatch, current, status):
     provider = providers.Moyasar(KEY)
     invoice = providers.Invoice(REFERENCE, URL, 500, "SAR", PATH, current)
     payment = {"id": "payment", "status": status, "amount": 500, "currency": "SAR",
+               "captured": 500 if status == "captured" else 0,
                "callback_url": "https://pay.example.test/payer-return"}
     response = {"id": REFERENCE, "url": URL, "amount": 500, "currency": "SAR", "status": "paid",
                 "payments": [{"id": "attempt", "status": "failed", "invoice_id": REFERENCE}, payment]}
     monkeypatch.setattr(provider, "_call", lambda *args: response)
-    expected = providers.Outcome((providers.Received("payment", 500, "SAR"),), True)
+    expected = providers.Outcome((providers.Received("payment", 500, "SAR"),), True,
+                                 declined=frozenset({"attempt"}), paid_in_full=True)
     assert provider.look_up(invoice) == expected
     payment["invoice_id"] = "00000000-0000-4000-8000-000000000002"
     with pytest.raises(Problem) as error:
@@ -278,6 +332,376 @@ def test_each_payment_must_belong_to_the_invoice(monkeypatch, current, status):
     assert error.value.code == "PAYMENT_PAGE_UNCONFIRMED"
     payment["invoice_id"] = REFERENCE
     assert provider.look_up(invoice) == expected
+
+
+@pytest.mark.parametrize("fields,expected", [
+    ({"status": "paid"}, 500), ({"status": "paid", "captured": 0}, 500), ({"status": "paid", "captured": 500}, 500),
+    ({"status": "captured", "captured": 500}, 500), ({"status": "captured", "captured": 300}, 300),
+    ({"status": "captured", "captured": 1}, 1), ({"status": "authorized", "captured": 0}, None),
+    ({"status": "paid", "amount": MAX_DB_INT}, MAX_DB_INT),
+    ({"status": "captured", "amount": MAX_DB_INT, "captured": MAX_DB_INT}, MAX_DB_INT),
+    ({"status": "captured", "amount": MAX_DB_INT, "captured": 300}, 300),
+    *(({"status": "paid", "amount": n}, n) for n in (MAX_DB_INT + 1, BIGINT_MAX)),
+    *(({"status": "captured", "amount": n, "captured": n}, n) for n in (MAX_DB_INT + 1, BIGINT_MAX)),
+    ({"status": "captured", "amount": BIGINT_MAX, "captured": 300}, 300),
+])
+def test_only_settled_amounts_are_received(monkeypatch, fields, expected):
+    provider = providers.Moyasar(KEY)
+    payment = {"id": "payment", "amount": 500, "currency": "SAR", **fields}
+    invoice = providers.Invoice(REFERENCE, URL, payment["amount"], "SAR", PATH, True)
+    response = {"id": REFERENCE, "status": "initiated", "payments": [payment]}
+    monkeypatch.setattr(provider, "_call", lambda *args: response)
+    payments = () if expected is None else (providers.Received("payment", expected, "SAR"),)
+    pending = frozenset() if expected else frozenset({"payment"})
+    assert provider.look_up(invoice) == providers.Outcome(payments, False, pending)
+
+
+INVALID_AMOUNTS = (None, "300", True, 300.0, 1.5, 0, -1, float("inf"), float("-inf"), float("nan"), *OVERSIZED)
+
+
+@pytest.mark.parametrize("fields", [
+    {"status": "captured", "amount": 500}, {"status": "captured", "captured": 300},
+    {"status": "captured", "amount": 500, "captured": 501},
+    *({"status": "captured", "amount": value, "captured": value} for value in OVERSIZED),
+    *({"status": "captured", "amount": 500, "captured": value} for value in INVALID_AMOUNTS),
+    *({"status": "captured", "amount": value, "captured": 1} for value in INVALID_AMOUNTS),
+    *({"status": "paid", "amount": value} for value in INVALID_AMOUNTS),
+    *({"status": "paid", "amount": 500, "captured": value}
+      for value in (None, "500", False, True, 0.0, 500.0, -1, 300, 501)),
+])
+def test_invalid_amount_prevents_payment_and_closure(monkeypatch, fields):
+    provider = providers.Moyasar(KEY)
+    invoice = providers.Invoice(REFERENCE, URL, 500, "SAR", PATH, True)
+    response = {"id": REFERENCE, "status": "paid", "payments": [
+        {"id": "sale", "status": "paid", "amount": 200, "currency": "SAR"},
+        {"id": "payment", "currency": "SAR", **fields},
+    ]}
+    monkeypatch.setattr(provider, "_call", lambda *args: response)
+    with pytest.raises(Problem) as error:
+        provider.look_up(invoice)
+    assert (error.value.status, error.value.code) == (502, "PAYMENT_PROVIDER_UNAVAILABLE")
+
+
+@pytest.mark.parametrize("status", ["paid", "captured", "failed"])
+@pytest.mark.parametrize("fields", [
+    {}, *({"id": value} for value in (None, "", "  ", " ref", "ref ", "ref\t", "a\x00b", False, 5, [], {},
+                                     "x" * (INVOICE_LIMITS["reference"] + 1))),
+])
+def test_transaction_reference_is_required_before_credit_or_closure(monkeypatch, status, fields):
+    provider = providers.Moyasar(KEY)
+    invoice = providers.Invoice(REFERENCE, URL, 500, "SAR", PATH, True)
+    attempt = {"status": status, "currency": "SAR", "amount": 500, "captured": 500, **fields}
+    response = {"id": REFERENCE, "status": "expired" if status == "failed" else "paid", "payments": [attempt]}
+    monkeypatch.setattr(provider, "_call", lambda *args: response)
+    with pytest.raises(Problem) as error:
+        provider.look_up(invoice)
+    assert (error.value.status, error.value.code) == (502, "PAYMENT_PROVIDER_UNAVAILABLE")
+
+
+def test_repeated_capture_must_agree_on_the_amount(monkeypatch):
+    provider = providers.Moyasar(KEY)
+    invoice = providers.Invoice(REFERENCE, URL, 500, "SAR", PATH, True)
+    reference = "x" * INVOICE_LIMITS["reference"]
+    payment = {"id": reference, "status": "captured", "amount": 500, "captured": 300, "currency": "SAR"}
+    response = {"id": REFERENCE, "status": "paid", "payments": [payment, payment.copy()]}
+    monkeypatch.setattr(provider, "_call", lambda *args: response)
+    assert provider.look_up(invoice) == providers.Outcome((providers.Received(reference, 300, "SAR"),), True)
+    response["payments"][1]["captured"] = 500
+    with pytest.raises(Problem) as error:
+        provider.look_up(invoice)
+    assert error.value.code == "PAYMENT_PROVIDER_UNAVAILABLE"
+
+
+@pytest.fixture
+def refresh(checkout, monkeypatch):
+    db, actor, settings, account = checkout
+    prepared = checkouts.prepare(db, actor, settings)
+    checkouts.keep(db, actor, prepared, providers.Page(REFERENCE, URL), settings)
+    page, = account.pages
+    page.id, page.closed, page.revision = "first", False, 1
+    db.get.side_effect = lambda model, key: page if model is m.BillingCheckout else SimpleNamespace(timezone="UTC", name="Test")
+    monkeypatch.setattr(checkouts, "open_checkouts", lambda *args: [copy(p) for p in account.pages])
+    monkeypatch.setattr(checkouts, "transaction", lambda engine: nullcontext(db))
+    monkeypatch.setattr(checkouts, "bind_organisation", lambda *args: None)
+    monkeypatch.setattr(checkouts, "retry_write", lambda engine, record: record(db))
+    stored = m.BillingPayment(reference="payment", amount_minor=300)
+
+    def recorded(db, organisation, provider, reference, amount, day):
+        if reference == stored.reference:
+            return stored, False
+        return m.BillingPayment(reference=reference, amount_minor=amount), False
+
+    monkeypatch.setattr(checkouts, "add_payment", recorded)
+    audit = Mock()
+    monkeypatch.setattr(checkouts, "_audit", audit)
+    attempt = {"id": stored.reference, "status": "captured", "amount": 500, "captured": 500, "currency": "SAR"}
+    response = {"id": REFERENCE, "status": "paid", "payments": [attempt]}
+    monkeypatch.setattr(providers.Moyasar, "_call", lambda *args: response)
+
+    return page, stored, audit, response
+
+
+def test_refresh_checks_a_previous_capture_before_closing(checkout, refresh):
+    db, actor, settings, account = checkout
+    page, stored, audit, response = refresh
+    account.owed = 200
+    prepared = checkouts.prepare(db, actor, settings)
+    with pytest.raises(Problem) as error:
+        checkouts.sync(None, actor.organisation_id, settings)
+    assert (error.value.status, error.value.code) == (502, "PAYMENT_AMOUNT_MISMATCH")
+    assert not page.closed and stored.amount_minor == 300
+    with pytest.raises(Problem, match="Do not pay again") as error:
+        checkouts.keep(db, actor, prepared, providers.Page("second", URL + "/2"), settings)
+    assert error.value.code == "CHECKOUT_RECONCILIATION" and account.pages == [page]
+    with pytest.raises(Problem, match="Do not pay again"):
+        checkouts.prepare(db, replace(actor, session_id="new"), settings)
+    response["payments"][0]["captured"] = 300
+    assert checkouts.sync(None, actor.organisation_id, settings) == 0
+    assert page.closed and stored.amount_minor == 300
+    audit.assert_not_called()
+    assert checkouts.prepare(db, actor, settings).page.amount_minor == 200
+
+
+@pytest.mark.parametrize("later", [
+    {"status": "expired"}, {"status": "expired", "payments": []}, {"status": "initiated", "payments": []},
+    {"status": "paid", "payments": [{"status": "paid", "id": "different", "amount": 300, "currency": "SAR"}]},
+])
+def test_omitted_capture_cannot_unlock_a_matching_page(checkout, refresh, later):
+    db, actor, settings, _ = checkout
+    page, _, audit, response = refresh
+    attempt = response["payments"][0]
+    del attempt["captured"]
+    for fields in (response.copy(), later):
+        response.clear()
+        response.update({"id": REFERENCE, **fields})
+        with pytest.raises(Problem, match="Do not pay again"):
+            checkouts.sync(None, actor.organisation_id, settings)
+        with pytest.raises(Problem, match="Do not pay again"):
+            checkouts.prepare(db, actor, settings)
+        assert not page.closed
+    audit.assert_not_called()
+    response.update(status="paid", payments=[{**attempt, "captured": 300}, *later.get("payments", [])])
+    assert checkouts.sync(None, actor.organisation_id, settings) == 0 and page.closed
+
+
+def assert_refresh_held(checkout):
+    db, actor, settings, _ = checkout
+    with pytest.raises(Problem, match="Do not pay again"):
+        checkouts.sync(None, actor.organisation_id, settings)
+    with pytest.raises(Problem, match="Do not pay again") as error:
+        checkouts.prepare(db, replace(actor, session_id="new"), settings)
+    assert error.value.code == "CHECKOUT_RECONCILIATION"
+
+
+@pytest.mark.parametrize("conflict_first", [False, True])
+@pytest.mark.parametrize("dispute", [{"captured": 500}, {"currency": "USD"}, {"captured": None},
+                                      {"invoice_id": "wrong"}])
+def test_disputed_report_requires_every_settlement(checkout, refresh, dispute, conflict_first):
+    _, actor, settings, _ = checkout
+    page, _, audit, response = refresh
+    corrected = {**response["payments"][0], "captured": 300}
+    another = {**corrected, "id": "another", "captured": 100}
+    response["payments"] = [{**corrected, **dispute}]
+    response["payments"].insert(1 if conflict_first else 0, another)
+    assert_refresh_held(checkout)
+    for incomplete in ([corrected], [another]):
+        response["payments"] = incomplete
+        assert_refresh_held(checkout)
+        assert not page.closed
+    response["payments"] = [corrected, another]
+    assert checkouts.sync(None, actor.organisation_id, settings) == 0 and page.closed
+    audit.assert_not_called()
+
+
+@pytest.mark.parametrize("prior_hold", [False, True])
+@pytest.mark.parametrize("wrong", [{"amount": 499}, {"currency": "USD"}, {"url": URL + "-other"}])
+def test_revised_settings_keep_attempts_from_identified_invoice_with_wrong_terms(
+        checkout, refresh, monkeypatch, wrong, prior_hold):
+    db, actor, settings, account = checkout
+    page, stored, audit, response = refresh
+    if prior_hold:
+        assert_refresh_held(checkout)
+    account.row.revision += 1
+    account.owed = 200
+    ledger = {stored.reference: stored}
+
+    def record(db, organisation, provider, reference, amount, day):
+        if reference in ledger:
+            return ledger[reference], False
+        account.owed -= amount
+        ledger[reference] = m.BillingPayment(reference=reference, amount_minor=amount)
+        return ledger[reference], True
+
+    monkeypatch.setattr(checkouts, "add_payment", record)
+    callback = settings.public_origin + checkouts._notice_path(actor.organisation_id, page.token)
+    paid = {**response["payments"][0], "captured": 300}
+    extra = {**paid, "id": "another", "captured": 100}
+    declined = {"id": "card", "status": "failed"}
+    response.update(callback_url=callback, payments=[paid, extra, {"id": "card", "status": "authorized"}], **wrong)
+    assert_refresh_held(checkout)
+    for incomplete in ([paid, declined], [paid, extra], [extra, declined]):
+        response.update(amount=500, currency="SAR", url=URL, payments=incomplete)
+        assert_refresh_held(checkout)
+        assert not page.closed and account.owed == 200
+    audit.assert_not_called()
+    response.update(payments=[paid, extra, declined])
+    assert checkouts.sync(None, actor.organisation_id, settings) == 1 and page.closed
+    assert checkouts.prepare(db, actor, settings).page.amount_minor == 100
+    audit.assert_called_once_with(db, page)
+
+
+@pytest.mark.parametrize("invalid", [False, True])
+def test_new_evidence_from_a_partial_correction_survives_omission(checkout, refresh, invalid):
+    _, actor, settings, _ = checkout
+    page, _, audit, response = refresh
+    old = {**response["payments"][0], "captured": 300}
+    assert_refresh_held(checkout)
+    new = {**old, "id": "new", "captured": 100}
+    if invalid:
+        response["payments"] = [{**old, "captured": None}, new, {"id": "card", "status": "authorized"}]
+    else:
+        response["payments"] = [new]
+    assert_refresh_held(checkout)
+    response["payments"] = [old]
+    assert_refresh_held(checkout)
+    response["payments"].append(new)
+    if invalid:
+        assert_refresh_held(checkout)
+        response["payments"].append({"id": "card", "status": "failed"})
+    assert checkouts.sync(None, actor.organisation_id, settings) == 0 and page.closed
+    audit.assert_not_called()
+
+
+@pytest.mark.parametrize("fields", [{"status": "initiated"}, {"status": "expired"},
+                                    {"status": "unexpected", "payments": []}, {"payments": []}])
+def test_incomplete_first_report_requires_verified_unpaid_page(checkout, refresh, fields):
+    db, actor, settings, _ = checkout
+    page, _, audit, response = refresh
+    response.clear()
+    response.update(id=REFERENCE, **fields)
+    assert_refresh_held(checkout)
+    assert not page.closed
+    response.update(status="initiated", payments=[])
+    assert checkouts.sync(None, actor.organisation_id, settings) == 0
+    assert checkouts.prepare(db, actor, settings) == URL
+    audit.assert_not_called()
+
+
+@pytest.mark.parametrize("state", [None, "unknown"])
+def test_invalid_invoice_status_preserves_identified_attempts(checkout, refresh, state):
+    _, actor, settings, _ = checkout
+    page, _, audit, response = refresh
+    paid = {**response["payments"][0], "captured": 300}
+    response["payments"] = [paid, {"id": "card", "status": "authorized"}]
+    if state is None:
+        del response["status"]
+    else:
+        response["status"] = state
+    assert_refresh_held(checkout)
+    declined = {"id": "card", "status": "failed"}
+    for incomplete in ([paid], [declined]):
+        response.update(status="initiated", payments=incomplete)
+        assert_refresh_held(checkout)
+    response.update(status="paid", payments=[paid, declined])
+    assert checkouts.sync(None, actor.organisation_id, settings) == 0 and page.closed
+    audit.assert_not_called()
+
+
+@pytest.mark.parametrize("missing", [[], None, {"status": "paid"},
+                                     [{"id": "", "status": "paid", "amount": 300, "currency": "SAR"}]])
+def test_unidentified_settlement_is_not_explained_by_another_payment(checkout, refresh, missing):
+    _, actor, settings, _ = checkout
+    page, _, audit, response = refresh
+    other = {**response["payments"][0], "id": "different", "captured": 300}
+    if missing is None:
+        del response["payments"]
+    else:
+        response["payments"] = missing
+    assert_refresh_held(checkout)
+    response.update(amount=500, currency="SAR", payments=[other])
+    assert_refresh_held(checkout)
+    assert not page.closed
+    response["payments"].append({**other, "id": "remainder", "captured": 200})
+    if missing:
+        # Even an itemized full bill cannot identify an attempt with a malformed ID.
+        assert_refresh_held(checkout)
+    else:
+        assert checkouts.sync(None, actor.organisation_id, settings) == 0 and page.closed
+    audit.assert_not_called()
+
+
+def test_conflicting_pending_and_decline_need_an_unambiguous_answer(checkout, refresh):
+    db, actor, settings, _ = checkout
+    _, _, audit, response = refresh
+    decline = {"id": "card", "status": "failed"}
+    response.update(status="failed", payments=[decline, {**decline, "status": "authorized"}])
+    assert_refresh_held(checkout)
+    response["payments"] = []
+    assert_refresh_held(checkout)
+    response["payments"] = [decline]
+    assert checkouts.sync(None, actor.organisation_id, settings) == 0
+    assert checkouts.prepare(db, actor, settings) == URL
+    audit.assert_not_called()
+
+
+@pytest.mark.parametrize("conflict_first", [False, True])
+def test_overlapping_refresh_keeps_the_conflict_until_a_fresh_correction(checkout, refresh, monkeypatch, conflict_first):
+    db, actor, settings, _ = checkout
+    page, _, audit, response = refresh
+    attempt = response["payments"][0]
+    correct = {**response, "payments": [{**attempt, "captured": 300}]}
+    sibling = {**attempt, "id": "sibling", "captured": 100}
+
+    def interleave(*args):
+        monkeypatch.setattr(providers.Moyasar, "_call", lambda *args: response if conflict_first else correct)
+        if conflict_first:
+            with pytest.raises(Problem, match="Do not pay again"):
+                checkouts.sync(None, actor.organisation_id, settings)
+        else:
+            assert checkouts.sync(None, actor.organisation_id, settings) == 0 and page.closed
+        stale = correct if conflict_first else response
+        return {**stale, "payments": [*stale["payments"], sibling]}
+
+    monkeypatch.setattr(providers.Moyasar, "_call", interleave)
+    with pytest.raises(Problem, match="Do not pay again"):
+        checkouts.sync(None, actor.organisation_id, settings)
+    with pytest.raises(Problem, match="Do not pay again"):
+        checkouts.prepare(db, actor, settings)
+    monkeypatch.setattr(providers.Moyasar, "_call", lambda *args: correct)
+    assert_refresh_held(checkout)
+    correct["payments"].append(sibling)
+    assert checkouts.sync(None, actor.organisation_id, settings) == 0
+    assert page.reconciliation is None and page.closed
+    audit.assert_not_called()
+
+
+@pytest.mark.parametrize("code", ["DATABASE_NOT_READY", "MIGRATION_REQUIRED", "UNEXPECTED_FAILURE"])
+def test_shared_failure_aborts_after_a_deferred_provider_error(checkout, refresh, monkeypatch, code):
+    db, actor, settings, account = checkout
+    page, _, audit, _ = refresh
+    others = [m.BillingCheckout(id=ref, organisation_id=actor.organisation_id, reference=ref, revision=1,
+                               token=page.token, url=URL, amount_minor=500, currency="SAR") for ref in ("second", "third")]
+    account.pages.extend(others)
+    seen = []
+
+    def lookup(self, invoice):
+        seen.append(invoice.reference)
+        if invoice.reference == REFERENCE:
+            raise providers.UnconfirmedPayment({"attempt"})
+        return providers.Outcome((providers.Received("paid", 500, "SAR"),), True)
+
+    def refuse(*args):
+        raise Problem(503, code, "Unavailable")
+
+    monkeypatch.setattr(providers.Moyasar, "look_up", lookup)
+    monkeypatch.setattr(checkouts, "add_payment", refuse)
+    pages = {p.id: p for p in account.pages}
+    db.get.side_effect = lambda model, key: pages[key] if model is m.BillingCheckout else SimpleNamespace(timezone="UTC")
+    with pytest.raises(Problem) as error:
+        checkouts.sync(None, actor.organisation_id, settings)
+    assert error.value.code == code and seen == [REFERENCE, "second"]
+    assert page.reconciliation is not None and others[0].reconciliation is None
+    audit.assert_not_called()
 
 
 @pytest.mark.parametrize("payments", [

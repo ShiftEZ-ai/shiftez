@@ -123,7 +123,7 @@ TABLES = {
     "availability": Table(DEPARTMENT),
     "availability_patterns": Table(DEPARTMENT, "weekdays"),
     "benchmark_results": Table(DEPARTMENT, "workspace_ids report"),
-    "billing_checkouts": Table(DIRECT),
+    "billing_checkouts": Table(DIRECT, "reconciliation"),
     "billing_details": Table(DIRECT),
     "billing_invoices": Table(DIRECT, "lines taxes seller buyer"),
     "billing_payments": Table(DIRECT),

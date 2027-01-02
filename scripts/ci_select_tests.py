@@ -506,7 +506,7 @@ def reverse_importer_escalation(changed, repository, history, budget):
     importers = repository.test_importers(changed)
     if not importers:
         return None
-    cost = durations(history)
+    cost = durations(history, read=repository.text.__getitem__)
     importer_seconds = sum(cost(path, "full") for path in importers)
     if importer_seconds <= budget:
         return None
@@ -544,7 +544,7 @@ def select(changed, repository, history, budget, edited="", python_budget=None, 
     chosen.update((path, "full") for path in changed if path in repository.tests)
     chosen.update((path, "full") for path in guards_of(changed, repository, PERF_COUNTER_GUARDS))
 
-    cost = durations(history)  # What plan_shards() packs, or a plan would take longer than its budget says.
+    cost = durations(history, read=repository.text.__getitem__)  # What plan_shards() packs, or a plan would take longer than its budget says.
     if force_test_importers:
         importers = repository.test_importers(changed)
         if importers and budget > 0 and sum(cost(path, "full") for path in importers) > budget:

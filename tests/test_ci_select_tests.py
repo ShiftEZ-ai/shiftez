@@ -97,7 +97,7 @@ def test_indirect_callers_are_selected_within_the_budget(repository, seed, chang
     chosen = select([changed], repository, seed, BUDGET, edited=repository.text[changed])
     assert chosen[caller] == "full"
     # A test without a record costs what the selection takes it for, or every new test file would move the sum.
-    cost = durations(seed)
+    cost = durations(seed, read=repository.text.__getitem__)
     spent = sum(cost(path, depth) for path, depth in chosen.items())
     assert spent < 1.1 * BUDGET
     assert 0 < sum(map(cost, browser_tests(chosen))) <= 1.1 * BUDGET * ci_select_tests.BROWSER_FLOOR
@@ -275,7 +275,7 @@ def test_real_test_helper_edit_force_includes_direct_and_transitive_callers(repo
 def test_widely_imported_test_module_auto_escalates_to_full_run(planned, repository, seed, tmp_path, capsys):
     target = "tests/test_events.py"
     importers = repository.test_importers([target])
-    cost = durations(seed)
+    cost = durations(seed, read=repository.text.__getitem__)
     forced_work = sum(cost(path, "full") for path in importers)
     assert len(importers) > 500 and forced_work > BUDGET
 
@@ -333,7 +333,7 @@ def test_widely_imported_test_module_auto_escalates_to_full_run(planned, reposit
 def test_small_reverse_importer_set_stays_on_ordinary_pr_workers(planned, repository, seed, tmp_path):
     target = "tests/test_person_workload.py"
     importers = repository.test_importers([target])
-    cost = durations(seed)
+    cost = durations(seed, read=repository.text.__getitem__)
     assert importers and sum(cost(path, "full") for path in importers) <= BUDGET
 
     output = tmp_path / "output"
@@ -924,7 +924,7 @@ def test_an_escalated_plan_fills_its_static_worker_limit(planned, tmp_path, caps
 
 
 # What ci.yml gives the plan of a pull request with the full-ci label.
-FULL_CI = {"EVENT_NAME": "pull_request", "FULL_CI": "true", "CI_MAX_WORKERS": "256", "CI_TARGET_SHARD_SECONDS": "600"}
+FULL_CI = {"EVENT_NAME": "pull_request", "FULL_CI": "true", "CI_MAX_WORKERS": "256", "CI_TARGET_SHARD_SECONDS": "360"}
 
 
 @pytest.mark.parametrize("source", ["README.md", "apps/api/commands.py", *web("src/week.ts", "src/app.ts")])
@@ -957,12 +957,12 @@ def test_without_the_label_a_pull_request_still_gets_its_selection(planned, repo
 
 def test_paths_given_by_hand_are_planned_whatever_the_label_says(planned, tmp_path):
     _, _, labelled = planned(tmp_path, ["apps/api/services/planning.py"], **{**FULL_CI, "CI_MAX_WORKERS": "16"})
-    _, _, plain = planned(tmp_path, ["apps/api/services/planning.py"], CI_TARGET_SHARD_SECONDS="600")
+    _, _, plain = planned(tmp_path, ["apps/api/services/planning.py"], CI_TARGET_SHARD_SECONDS="360")
     assert labelled == plain and labelled["changed"] == ["apps/api/services/planning.py"]
 
 
 # What ci.yml gives the plan of a pull request without the label.
-UNLABELLED = {"EVENT_NAME": "pull_request", "FULL_CI": "false", "CI_MAIN_MAX_WORKERS": "256", "CI_MAIN_TARGET_SHARD_SECONDS": "600"}
+UNLABELLED = {"EVENT_NAME": "pull_request", "FULL_CI": "false", "CI_MAIN_MAX_WORKERS": "256", "CI_MAIN_TARGET_SHARD_SECONDS": "360"}
 
 
 def outputs(path):
@@ -1316,7 +1316,7 @@ def test_backend_only_critical_pr_saves_browser_shards_and_work_on_real_duration
 
 
 @pytest.mark.parametrize("variables,workers,target", [
-    ({}, 256, 600), ({"CI_MAIN_MAX_WORKERS": "", "CI_MAIN_TARGET_SHARD_SECONDS": ""}, 256, 600),
+    ({}, 256, 360), ({"CI_MAIN_MAX_WORKERS": "", "CI_MAIN_TARGET_SHARD_SECONDS": ""}, 256, 360),
     ({"CI_MAIN_MAX_WORKERS": "99", "CI_MAIN_TARGET_SHARD_SECONDS": "70"}, 99, 70),
 ])
 def test_an_escalated_pull_request_is_sized_by_the_full_run_variables(
@@ -1338,7 +1338,7 @@ def test_an_unusable_full_run_variable_falls_back_to_its_default(
     seen = {}
     monkeypatch.setattr(ci_select_tests, "plan_shards", lambda *args, **options: seen.update(options) or plan_shards(*args, **options))
     planned(tmp_path, ["apps/worker/main.py"], recorded, given=False, **{**UNLABELLED, name: value})
-    assert (seen["max_workers"], seen["target"]) == (256, 600 - ci_select_tests.STARTUP_SECONDS)
+    assert (seen["max_workers"], seen["target"]) == (256, 360 - ci_select_tests.STARTUP_SECONDS)
     printed = capsys.readouterr().out
     assert printed.count("::warning::") == 1 and f"::warning::{name} must be a number" in printed
     # An ordinary pull request does not use them, so it does not warn either.
@@ -1432,7 +1432,7 @@ def test_a_malformed_size_gives_a_full_run_its_own_defaults(planned, recorded, t
     for variables in (FULL_CI, {**FULL_CI, "EVENT_NAME": "push", "FULL_CI": "false"}):
         planned(tmp_path, ["README.md"], recorded, given=False,
                 **{**variables, "CI_MAX_WORKERS": value, "CI_TARGET_SHARD_SECONDS": value})
-        assert (seen["max_workers"], seen["target"]) == (256, 600 - ci_select_tests.STARTUP_SECONDS)
+        assert (seen["max_workers"], seen["target"]) == (256, 360 - ci_select_tests.STARTUP_SECONDS)
         assert capsys.readouterr().out.count("::warning::") == 2
 
 
@@ -1459,10 +1459,10 @@ def test_the_work_alone_sizes_a_full_run(planned, recorded, tmp_path, event):
         assert files_of(plan["tests"]) | files_of(plan["browser"]) == {(path, "full") for path in recorded.tests}
         return len(plan["tests"]) + len(plan["browser"])
 
-    # 540 seconds on each of 4 cores fill a shard. Each group of services may round up to one more.
+    # 300 seconds on each of 4 cores fill a shard. Each group of services may round up to one more.
     add(recorded, {f"tests/test_full_{number}.py": "" for number in range(400)})
     for work in (60, 120, 240):
-        needed = math.ceil(len(recorded.tests) * work / (540 * 4))
+        needed = math.ceil(len(recorded.tests) * work / (300 * 4))
         assert 10 < needed <= shards(work) <= needed + 2
     assert shards(3000) == 256 and shards(240, CI_MAX_WORKERS="20") == 20 and shards(3000, CI_MAX_WORKERS="900") == 256
     # A limit on concurrent jobs, known or not, changes nothing.
@@ -1514,7 +1514,7 @@ def test_the_workflow_fetches_the_web_client_only_where_needed_and_reads_jobs_on
         "${{ github.event_name == 'pull_request' && (github.event.pull_request.draft"
         " || !contains(github.event.pull_request.labels.*.name, 'full-ci'))"
         " && (vars.CI_PR_TARGET_SHARD_SECONDS || vars.CI_TARGET_SHARD_SECONDS || '60')"
-        " || (vars.CI_MAIN_TARGET_SHARD_SECONDS || vars.CI_TARGET_SHARD_SECONDS || '600') }}")
+        " || (vars.CI_MAIN_TARGET_SHARD_SECONDS || vars.CI_TARGET_SHARD_SECONDS || '360') }}")
     # The gate reads this run's job times and checks out no code.
     assert jobs["plan"]["permissions"] == jobs["ci-gate"]["permissions"] == {"contents": "read", "actions": "read"}
     assert not [step for step in jobs["ci-gate"]["steps"] if "uses" in step]
@@ -1850,8 +1850,8 @@ def test_a_draft_never_reports_the_required_check():
 @pytest.mark.parametrize("event,labels,full,workers,seconds", [
     ("pull_request", (), False, "16", "60"),
     ("pull_request", ("needs-review", "not-full-ci", "full-ci-later"), False, "16", "60"),
-    ("pull_request", ("needs-review", "full-ci"), True, "256", "600"),
-    *((event, (), False, "256", "600") for event in ("merge_group", "push", "schedule", "workflow_dispatch")),
+    ("pull_request", ("needs-review", "full-ci"), True, "256", "360"),
+    *((event, (), False, "256", "360") for event in ("merge_group", "push", "schedule", "workflow_dispatch")),
 ])
 def test_the_full_ci_label_sizes_the_plan_like_a_full_run(event, labels, full, workers, seconds):
     workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))

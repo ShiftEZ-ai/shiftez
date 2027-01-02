@@ -207,6 +207,91 @@ def test_dyn(x): pass
     assert estimate_unrecorded("def test_add():\n    assert 1 + 1 == 2\n", 44.0, 5.5)["seconds"] == pytest.approx(5.5)
 
 
+def test_estimate_unrecorded_handles_huge_range_dynamic_composites_and_nonpositive_repeats():
+    huge_range_source = """import pytest
+@pytest.mark.parametrize('x', range(10_000_000_000_000_000_000))
+def test_huge_literal_range(x): pass
+@pytest.mark.parametrize('x', range(10_000_000_000_000_000_000, 0, -1))
+def test_huge_negative_step(x): pass
+@pytest.mark.parametrize('x', range(10_000_000_000_000_000_000, 10_000_000_000_000_000_005))
+def test_huge_shifted_range(x): pass
+@pytest.mark.parametrize('x', range(10**19))
+def test_huge_pow_range(x): pass
+"""
+    huge_est = estimate_unrecorded(huge_range_source, 44.0, 5.5)
+    assert huge_est["cases"] == {
+        "test_huge_literal_range": ci_shard_tests._MAX_STATIC_CASES,
+        "test_huge_negative_step": ci_shard_tests._MAX_STATIC_CASES,
+        "test_huge_shifted_range": 5,
+        "test_huge_pow_range": 1,
+    }
+    assert huge_est["items"]["test_huge_pow_range"] >= max(44.0 * 2.0, 20 * 5.5)
+
+    dynamic_source = """import pytest
+@pytest.mark.parametrize('x', a + b)
+def test_dyn_add(x): pass
+@pytest.mark.parametrize('x', [*a, *b])
+def test_dyn_star_pair(x): pass
+@pytest.mark.parametrize('x', [1, *a])
+def test_dyn_star_mixed(x): pass
+@pytest.mark.parametrize('x', {**a, **b})
+def test_dyn_dict_unpack(x): pass
+@pytest.mark.parametrize('x', a * 3)
+def test_dyn_mul(x): pass
+@pytest.mark.parametrize('x', [1, 2, 3])
+@pytest.mark.parametrize('y', build_cases())
+def test_dyn_stacked(x, y): pass
+"""
+    dyn_est = estimate_unrecorded(dynamic_source, 44.0, 5.5)
+    assert dyn_est["cases"] == {
+        "test_dyn_add": 1,
+        "test_dyn_star_pair": 1,
+        "test_dyn_star_mixed": 1,
+        "test_dyn_dict_unpack": 1,
+        "test_dyn_mul": 1,
+        "test_dyn_stacked": 1,
+    }
+    for name, seconds in dyn_est["items"].items():
+        assert seconds >= max(44.0 * 2.0, 20 * 5.5), name
+    # Planning must never create bogus @1/2 slices for dynamic expressions.
+    dyn_plan = plan(
+        {"tests/test_dyn_composites.py": "full"},
+        {},
+        sources={"tests/test_dyn_composites.py": dynamic_source},
+        max_workers=8,
+        target=10,
+        cores=1,
+    )
+    dyn_args = [arg for shard in dyn_plan["tests"] for arg in shard["full"]]
+    assert not any("@" in arg for arg in dyn_args), dyn_args
+
+    repeat_source = """import pytest
+@pytest.mark.parametrize('x', [1, 2, 3] * 0)
+def test_mul_zero(x): pass
+@pytest.mark.parametrize('x', [1, 2, 3] * -1)
+def test_mul_neg_one(x): pass
+@pytest.mark.parametrize('x', -5 * [1, 2, 3])
+def test_neg_five_mul(x): pass
+@pytest.mark.parametrize('x', ([1, 2, 3] * 0) + [4, 5])
+def test_mul_zero_plus_two(x): pass
+@pytest.mark.parametrize('x', [] + [])
+def test_empty_plus_empty(x): pass
+"""
+    repeat_est = estimate_unrecorded(repeat_source, 44.0, 5.5)
+    assert repeat_est["cases"] == {
+        "test_mul_zero": 1,
+        "test_mul_neg_one": 1,
+        "test_neg_five_mul": 1,
+        "test_mul_zero_plus_two": 2,
+        "test_empty_plus_empty": 1,
+    }
+    assert repeat_est["items"]["test_mul_zero"] == pytest.approx(5.5)
+    assert repeat_est["items"]["test_mul_neg_one"] == pytest.approx(5.5)
+    assert repeat_est["items"]["test_neg_five_mul"] == pytest.approx(5.5)
+    assert repeat_est["items"]["test_mul_zero_plus_two"] == pytest.approx(11.0)
+    assert repeat_est["items"]["test_empty_plus_empty"] == pytest.approx(5.5)
+
+
 def test_new_huge_unrecorded_test_is_not_packed_onto_full_shard():
     history = {
         f"tests/test_existing_{index}.py": {"seconds": 95.0, "items": {f"test_{index}": 95.0}, "cases": {f"test_{index}": 10}}
@@ -235,6 +320,16 @@ def test_new_huge_unrecorded_test_is_not_packed_onto_full_shard():
     # Static list(range(50)) splits cleanly across shards using its proven 50 cases.
     range_args = [arg for shard in shards for arg in shard["full"] if arg.startswith(range_path)]
     assert len(range_args) > 1 and all("@" in arg for arg in range_args)
+    # Selection-side durations(history, read=...) agrees with plan_shards() on unrecorded files.
+    cost = durations({"files": history, "sources": {}}, read=sources.__getitem__)
+    assert cost(dyn_path, "full") == pytest.approx(dyn_shards[0]["full_seconds"], abs=0.1)
+    assert cost(range_path, "full") == pytest.approx(
+        sum(shard["full_seconds"] for shard in shards if any(arg.startswith(range_path) for arg in shard["full"]))
+        - sum(95.0 for shard in shards
+              for arg in shard["full"]
+              if arg.startswith("tests/test_existing_") and any(a.startswith(range_path) for a in shard["full"])),
+        abs=0.5,
+    )
 
 
 def test_pg_browser_shards_backfill_with_compatible_non_pg_units():

@@ -644,8 +644,12 @@ def percentile_75(values, default=5.0):
     return values[math.ceil(0.75 * len(values)) - 1] if values else default
 
 
-def durations(history):
-    """Return whole-file and per-case estimates for each test bucket."""
+def durations(history, *, read=None):
+    """Return whole-file and per-case estimates for each test bucket.
+
+    When ``read`` is provided, unrecorded full-depth test files use the same AST-based estimate as ``plan_shards``
+    so test selection and shard packing agree on every file's duration.
+    """
     records = history["files"]
     defaults = {browser: percentile_75([record["seconds"] for path, record in records.items()
                                         if is_browser(path) == browser]) for browser in (False, True)}
@@ -672,15 +676,37 @@ def durations(history):
             if count:
                 rates.append(record.get("seconds", defaults[browser]) / count)
         per_case[browser] = percentile_75(rates, defaults[browser])
-
-    def seconds(path, depth="full"):
-        record = records.get(path, {})
-        full = record.get("seconds", defaults[is_browser(path)])
-        return record.get("unit", full) if depth == "unit" else full
+    estimated_cache = {}
+    pg_cache = _make_postgres_audit_cache(read) if read is not None else None
 
     def typical(path, postgres=False):
         browser = is_browser(path)
         return pg_defaults[browser] if postgres else defaults[browser]
+
+    def seconds(path, depth="full"):
+        record = records.get(path, {})
+        if record:
+            full = record.get("seconds", defaults[is_browser(path)])
+            return record.get("unit", full) if depth == "unit" else full
+        if depth == "unit" or read is None:
+            return defaults[is_browser(path)]
+        if path not in estimated_cache:
+            browser = is_browser(path)
+            source = pg_cache["read"](path)
+            if source is None:
+                estimated_cache[path] = pg_defaults[browser]
+            else:
+                postgres = (
+                    source_needs_postgres(source, path=path, read=read, _cache=pg_cache, _fast=not browser)
+                    if source else False
+                )
+                base = typical(path, postgres=postgres)
+                estimated = (
+                    estimate_unrecorded(source, base, per_case[browser], postgres=postgres, browser=browser)
+                    if source else None
+                )
+                estimated_cache[path] = estimated["seconds"] if estimated else base
+        return estimated_cache[path]
 
     def case_seconds(path):
         return per_case[is_browser(path)]
@@ -746,55 +772,76 @@ def _static_int(node, constants, seen=frozenset()):
     return None
 
 
-def _parametrize_count(node, constants, seen=frozenset()):
-    """Return ``(proven_case_count, is_dynamic)`` for a parametrize values expression."""
+def _range_length(bounds):
+    """Exact length of ``range(*bounds)`` using unbounded Python integer arithmetic."""
+    if len(bounds) == 1:
+        start, stop, step = 0, bounds[0], 1
+    elif len(bounds) == 2:
+        start, stop, step = bounds[0], bounds[1], 1
+    else:
+        start, stop, step = bounds
+    if step > 0:
+        return max(0, (stop - start + step - 1) // step)
+    return max(0, (start - stop - step - 1) // (-step))
+
+
+def _raw_parametrize_count(node, constants, seen=frozenset()):
+    """Return ``(exact_element_count, is_dynamic)`` before clamping to ``[1, _MAX_STATIC_CASES]``."""
     if isinstance(node, ast.Name):
         if node.id in constants and node.id not in seen:
-            return _parametrize_count(constants[node.id], constants, seen | {node.id})
-        return 1, True
+            return _raw_parametrize_count(constants[node.id], constants, seen | {node.id})
+        return 0, True
     if isinstance(node, (ast.List, ast.Tuple, ast.Set)):
         total, dynamic = 0, False
         for element in node.elts:
             if isinstance(element, ast.Starred):
-                count, star_dynamic = _parametrize_count(element.value, constants, seen)
+                count, star_dynamic = _raw_parametrize_count(element.value, constants, seen)
                 total += count
                 dynamic = dynamic or star_dynamic
             else:
                 total += 1
-        return max(1, min(total, _MAX_STATIC_CASES)), dynamic
+        return min(total, _MAX_STATIC_CASES), dynamic
     if isinstance(node, ast.Dict):
         total, dynamic = 0, False
-        for key, value in zip(node.keys, node.values):
+        for key, value in zip(node.keys, node.values, strict=True):
             if key is None:
-                count, star_dynamic = _parametrize_count(value, constants, seen)
+                count, star_dynamic = _raw_parametrize_count(value, constants, seen)
                 total += count
                 dynamic = dynamic or star_dynamic
             else:
                 total += 1
-        return max(1, min(total, _MAX_STATIC_CASES)), dynamic
+        return min(total, _MAX_STATIC_CASES), dynamic
     if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and not node.keywords:
         if node.func.id == "range" and 1 <= len(node.args) <= 3:
             bounds = [_static_int(arg, constants, seen) for arg in node.args]
             if all(value is not None for value in bounds) and (len(bounds) < 3 or bounds[2] != 0):
-                return max(1, min(len(range(*bounds)), _MAX_STATIC_CASES)), False
-            return 1, True
+                return min(_range_length(bounds), _MAX_STATIC_CASES), False
+            return 0, True
         if node.func.id in _SEQUENCE_WRAPPERS and len(node.args) == 1:
-            return _parametrize_count(node.args[0], constants, seen)
+            return _raw_parametrize_count(node.args[0], constants, seen)
     if isinstance(node, ast.BinOp):
         if isinstance(node.op, ast.Add):
-            left_count, left_dynamic = _parametrize_count(node.left, constants, seen)
-            right_count, right_dynamic = _parametrize_count(node.right, constants, seen)
-            return max(1, min(left_count + right_count, _MAX_STATIC_CASES)), left_dynamic or right_dynamic
+            left_count, left_dynamic = _raw_parametrize_count(node.left, constants, seen)
+            right_count, right_dynamic = _raw_parametrize_count(node.right, constants, seen)
+            return min(left_count + right_count, _MAX_STATIC_CASES), left_dynamic or right_dynamic
         if isinstance(node.op, ast.Mult):
             left_int = _static_int(node.left, constants, seen)
             right_int = _static_int(node.right, constants, seen)
             if left_int is not None and right_int is None:
-                count, dynamic = _parametrize_count(node.right, constants, seen)
-                return max(1, min(count * max(left_int, 1), _MAX_STATIC_CASES)), dynamic
+                count, dynamic = _raw_parametrize_count(node.right, constants, seen)
+                return min(count * max(left_int, 0), _MAX_STATIC_CASES), dynamic
             if right_int is not None and left_int is None:
-                count, dynamic = _parametrize_count(node.left, constants, seen)
-                return max(1, min(count * max(right_int, 1), _MAX_STATIC_CASES)), dynamic
-    return 1, True
+                count, dynamic = _raw_parametrize_count(node.left, constants, seen)
+                return min(count * max(right_int, 0), _MAX_STATIC_CASES), dynamic
+    return 0, True
+
+
+def _parametrize_count(node, constants, seen=frozenset()):
+    """Return ``(proven_case_count, is_dynamic)`` for a parametrize values expression."""
+    count, dynamic = _raw_parametrize_count(node, constants, seen)
+    if dynamic:
+        return 1, True
+    return max(1, min(count, _MAX_STATIC_CASES)), False
 
 
 def _parametrize_cases(node, constants):
@@ -836,7 +883,7 @@ def _estimated_items(source):
                 cases, is_dynamic = _parametrize_count(decorator.args[1], constants)
                 count = min(count * cases, _MAX_STATIC_CASES)
                 dynamic = dynamic or is_dynamic
-        return count, dynamic
+        return (1, True) if dynamic else (count, False)
 
     found = []
     for node in tree.body:
@@ -850,8 +897,8 @@ def _estimated_items(source):
                 if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)) and child.name.startswith("test")
             ]
             if methods:
-                total_cases = min(class_cases * sum(cases for _, cases, _ in methods), _MAX_STATIC_CASES)
                 any_dynamic = class_dynamic or any(is_dynamic for _, _, is_dynamic in methods)
+                total_cases = 1 if any_dynamic else min(class_cases * sum(cases for _, cases, _ in methods), _MAX_STATIC_CASES)
                 any_heavy = any(_item_is_heavy(child) for child, _, _ in methods)
                 found.append((node.name, total_cases, any_dynamic, any_heavy))
     return found or None
@@ -1001,7 +1048,7 @@ def shard_bucket(units, count, spare=0, capacity=math.inf):
         started), while excess non-PG units may fill idle headroom on already-allocated PG shards when doing
         so strictly lowers peak load or eliminates an over-capacity shard without adding web setup.
         """
-        packed = {key: pack(candidate_groups[key], share) for key, share in zip(candidate_keys, candidate_shares)}
+        packed = {key: pack(candidate_groups[key], share) for key, share in zip(candidate_keys, candidate_shares, strict=True)}
         pg_keys = [key for key in candidate_keys if key[0]]
         if not pg_keys:
             return [shard for key in candidate_keys for shard in packed[key] if shard]

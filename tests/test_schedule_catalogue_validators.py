@@ -157,7 +157,7 @@ def test_expired_counts_match_only_wildcard_without_a_validator(client, reader, 
     first = client.get(COUNTS)
     cache, key = stall_category_rebuild(client, reader, monkeypatch)
     # Expire only the TTL, leaving the revision and the available rows unchanged.
-    monkeypatch.setitem(cache, key, (float("-inf"), *cache[key][1:]))
+    monkeypatch.setitem(cache, key, cache[key]._replace(built_at=float("-inf")))
     stale = client.get(COUNTS, headers={"If-None-Match": first.headers["etag"]})
     assert stale.status_code == 200 and stale.content == first.content
     projections = reader.projections

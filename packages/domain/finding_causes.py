@@ -16,7 +16,7 @@ from .conditions import EvaluationSnapshot, _session_answer, cover_trigger_ids, 
 from .time import aware, duration_hours, local_midnight, overlaps, union_hours, week_start_of, zone_info
 from .participation import presence_intervals
 from .date_sets import DateSetRangeError
-from .recurrence import (SeriesResourceUnknown, expand_dated, inactive, occurrence_participants,
+from .recurrence import (SeriesResourceUnknown, expand_dated, inactive, occurrence_participants, occurrence_snapshot,
                          stored_series_definition, template_bookings, usable_occurrences, usual_assignee_ids)
 from . import leadership
 
@@ -300,6 +300,10 @@ def quota_shortfalls(data):
     return rows
 
 DIAGNOSTIC_VERSION = 'finding-causes-v7'
+
+# Who may supervise whom on a duty: the words for these say nothing about anybody's time and name nobody.
+SUPERVISION_CODES = {"SUPERVISION_GAP", "SUPERVISION_PAIRING", "SUPERVISION_RANK", "ATTACHMENT_PAIRING",
+                     "SUPERVISOR_CAPACITY", "SUPERVISOR_SCOPED_CAPACITY", "SUPERVISION_LEVEL"}
 
 COVERAGE_CODES = frozenset({'COVERAGE_GAP', 'OPEN_EXTRA_COVER', 'COVERAGE_TARGET',
                            'SCOPED_COVERAGE_GAP', 'CAPABILITY_GAP', 'DISTINCT_PERSON_GAP',
@@ -608,8 +612,11 @@ class FindingCauses:
         definition = stored_series_definition(series['definition'])
         # Hints use only resolved dates. A real expansion must still report every unresolved choice.
         issues = []
-        rows = expand_dated(definition, date.fromisoformat(first), date.fromisoformat(last), issues,
-                            invalid_choice_dates=set())
+        try:
+            rows = expand_dated(definition, date.fromisoformat(first), date.fromisoformat(last), issues,
+                                invalid_choice_dates=set(), data=data)
+        except DateSetRangeError:
+            return
         if not rows:
             return
         if extension:
@@ -657,7 +664,7 @@ class FindingCauses:
                     participants.append(p.model_dump(mode='json'))
             yield {'id': sid, 'workspace_id': workspace['id'], 'assignment_type_id': type_id,
                    'service_ids': definition.service_ids, 'location_id': series['location_id'],
-                   'series_id': series['id'], 'series_snapshot': series, 'occurrence_on': day,
+                   'series_id': series['id'], 'series_snapshot': occurrence_snapshot(series, row), 'occurrence_on': day,
                    'type_snapshot': typ, 'type_revision': typ['revision'], 'participants': participants,
                    'start': row['start'].isoformat(), 'end': row['end'].isoformat(), 'locked': False,
                    'attributes': definition.attributes}
@@ -1597,6 +1604,11 @@ class FindingCauses:
 
         checked_pair = {}
 
+        @cache
+        def _occupied_days(pid):
+            from .validation import workload_day_groups
+            return frozenset(day.toordinal() for day in workload_day_groups(duties[pid], zone))
+
         categories_map = fast_dict.get('categories') or {}
         duty_categories_map = fast_dict.get('_duty_categories') if '_duty_categories' in fast_dict else None
 
@@ -1700,16 +1712,20 @@ class FindingCauses:
                             if sum(duration_hours(a, b) for _, _, a, b in mine if a < wb and wa < b) + shift_hrs > cap - 1e-9:
                                 return False
             if min_max_consec_days is not None:
-                if (e_day - s_day).days + 1 > min_max_consec_days:
+                span = (e_day - s_day).days + 1
+                if not 1 <= span <= min_max_consec_days:
                     return False
                 if mine:
-                    lo_day, hi_day = s_day - timedelta(days=1), e_day + timedelta(days=1)
-                    if any(
-                        a.astimezone(zone).date() <= hi_day
-                        and (b - timedelta(microseconds=1)).astimezone(zone).date() >= lo_day
-                        for _, _, a, b in mine
-                    ):
-                        return False
+                    # Count every duty, including overtime, against the strictest cap.
+                    # A scoped run can only be shorter. A new duty may join runs on both sides.
+                    occupied = _occupied_days(pid)
+                    for edge, step in ((s_day, -1), (e_day, 1)):
+                        day = edge.toordinal() + step
+                        while day in occupied:
+                            span += 1
+                            if span > min_max_consec_days:
+                                return False
+                            day += step
             if min_max_consec_weekends is not None:
                 if min_max_consec_weekends < 1 or (e_day - s_day).days >= 4:
                     return False
@@ -1760,6 +1776,87 @@ class FindingCauses:
                 if full_present >= maximum:
                     return True
             return False
+
+        personal_blocks = {}
+        personal_codes = {'MIN_REST', 'MAX_DUTIES', 'MAX_HOURS', 'CONSECUTIVE_DAYS'}
+
+        @cache
+        def _plain_personal_trials():
+            from itertools import pairwise
+
+            from .conditions import is_universal_scope
+            from .validation import valid_dates
+
+            workspace = data.get('workspace') or {}
+            if (not quota_fast_eligible or external_commitment_people or baseline_global
+                    or len(live_order) != len(live) or live_order.keys() != data_focus_set
+                    or raw_policies != active_policies or fast_dict['_counted_policies'] != active_policies
+                    or any(k in data for k in ('_partial', '_check_budget', 'person_rule_subjects'))
+                    or any(data.get(k) for k in ('operational', 'exceptions', 'scheduling_facts', 'resource_pools'))
+                    or workspace.get('status') != 'draft' or workspace.get('rule_adjustments')
+                    or workspace.get('target_overrides')):
+                return False
+            first = min(a for a, _ in live_times.values())
+            last = max(b for _, b in live_times.values())
+            for pol in active_policies:
+                spec = pol['definition']
+                rule = spec['rule']
+                if (rule['kind'] not in {'min_rest', 'max_hours', 'max_duties', 'max_consecutive_days'}
+                        or rule.get('group_by', 'all') != 'all' or rule.get('from_where') or rule.get('to_where')
+                        or rule.get('overtime_extension_days') or not is_universal_scope(spec['scope'])
+                        or not valid_dates(pol, first, last, zone_name) or pol.get('department_id') != workspace_dept_id
+                        or any(spec.get(k) for k in ('per_person', 'overrides', 'role_equivalence_policies'))
+                        or any(k in pol for k in ('template_line', '_older_version', '_fact_source', '_count_scope',
+                                                  '_live_zero', 'count_bucket'))):
+                    return False
+            for row in live:
+                spec = _effective_type_definition_view(fast, row)
+                a, b = live_times[row['id']]
+                if (a >= b or row.get('workspace_id') != workspace.get('id')
+                        or row.get('series_id') or row.get('series_snapshot') or row.get('overtime')
+                        or spec != row['type_snapshot']['definition']
+                        or any(spec.get(k) for k in ('supervision', 'lead', 'extra_cover', 'resources'))):
+                    return False
+                for part in row['participants']:
+                    if (part.get('participation') != 'staff' or part['start'] != row['start'] or part['end'] != row['end']
+                            or any(part.get(k) for k in ('overtime', 'override_reason', 'segments', 'team_lead',
+                                                         'supervisor_person_id'))):
+                        return False
+            return all(left[3] <= right[2] for rows in duties.values() for left, right in pairwise(rows))
+
+        @cache
+        def _personal_setup(sid):
+            from .conditions import freeze_key
+            from .validation import _cached_qualification_failures, attendance_blockers
+
+            # With coverage off, existing staff contribute only their own attendance errors.
+            # Require the same full-duty answers already present on this specific session.
+            row = self.shifts[sid]
+            a, b = live_times[sid]
+            spec = _effective_type_definition_view(fast, row)
+            existing = {}
+            for obs in baseline_by_shift.get(sid, ()):
+                if obs['code'] in ('COVERAGE_GAP', 'COVERAGE_TARGET'):
+                    continue
+                if (obs['code'] != 'NOT_ELIGIBLE' or obs['severity'] != 'error' or obs.get('shift_id') != sid
+                        or obs['start'] != a.isoformat() or obs['end'] != b.isoformat()
+                        or obs.get('rule_id') or obs['person_id'] in existing):
+                    return None
+                existing[obs['person_id']] = obs['detail']
+            staff = []
+            for part in row['participants']:
+                person = part['person_id']
+                codes = [code for code, *_ in attendance_blockers(fast, row, spec, person, a, b)]
+                if codes != (['NOT_ELIGIBLE'] if person in existing else []):
+                    return None
+                if codes:
+                    failures = _cached_qualification_failures(fast, person, row, spec, a, b)
+                    if len(failures) != 1 or existing[person] != {'qualification_failures': [failures[0]['code']]}:
+                        return None
+                staff.append(existing.pop(person, None))
+            if existing:
+                return None
+            return freeze_key(({k: v for k, v in row.items() if k not in ('id', 'participants')}, staff))
 
         def _check_candidate(shift, pid):
             sid = shift['id']
@@ -1910,6 +2007,18 @@ class FindingCauses:
                     ]
                 return errors
 
+            reuse = None
+            if (base_check is not None and not needs_session_check and not quotas and not candidate['overtime']
+                    and len(near) > 1 and _plain_personal_trials()
+                    and not any(a < end and start < b for _, _, a, b in mine)
+                    and (setup := _personal_setup(sid)) is not None
+                    and candidate_evidence(fast, pid, shift, definition=definition)['eligible_and_available']):
+                # The person's ordered duties and baseline are fixed for this call. Inserting
+                # between the same neighbours changes only the new duty ID, never a limit key.
+                reuse = (pid, setup, tuple(before), tuple(after), frozenset(trial_keep_ids))
+                if reuse in personal_blocks:
+                    checked_pair[key] = personal_blocks[reuse]
+                    return checked_pair[key]
             errors = _run_trial(candidate)
             if (errors and definition.get('supervision')
                     and all(row['code'] in {'SUPERVISION_PAIRING', 'ATTACHMENT_PAIRING'}
@@ -1926,6 +2035,8 @@ class FindingCauses:
                 checked_pair[key] = None
                 return None
             keys = frozenset(_limit_key(row) for row in errors)
+            if reuse is not None and all(row.get('person_id') == pid and row['code'] in personal_codes for row in errors):
+                personal_blocks[reuse] = keys
             checked_pair[key] = keys
             return keys
 

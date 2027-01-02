@@ -558,7 +558,10 @@ def test_the_page_is_covered_again_when_the_session_stays_in_doubt(browser, live
         again()
         asks = re.compile('/auth/session$')
         page.route(asks, question)
-        expect(shade).to_have_count(0, timeout=90_000)  # a question without an answer ends after a minute
+        if answer == 'silence':
+            wait_until(page, lambda: held, 'the session was not asked about again')
+            page.clock.fast_forward(61_000)  # a question without an answer ends after a minute
+        expect(shade).to_have_count(0, timeout=30_000)
         assert asked[-1]  # that question was asked, and nobody answered
         reads = refuse_reads(page, lambda: renewed(page))
         if session == 'ended':

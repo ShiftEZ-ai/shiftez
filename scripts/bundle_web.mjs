@@ -20,7 +20,9 @@ const moduleFiles = process.argv.includes('--module-files');
 const assets = path.join(dist, 'assets');
 // The page's script, and the app it opens.
 const entries = ['start.js', 'app.js'];
-const common = {bundle: true, minify: true, logLevel: 'warning', absWorkingDir: compiled, outdir: assets};
+// Keep the Lucide notice inline in the saved page and through both passes of app chunk bundling.
+const bundleOptions = {bundle: true, minify: true, legalComments: 'inline', logLevel: 'warning'};
+const common = {...bundleOptions, absWorkingDir: compiled, outdir: assets};
 const SHARED_CHUNK = /^chunk-[0-9A-Z]{8}\.js$/;
 const MAX_REST_CHUNKS_PER_ENTRY = 2;
 const MAX_TINY_COALESCE_WASTE = 16 * 1024;
@@ -269,11 +271,9 @@ async function coalesceBundle(outputFiles, metafile, ignoreEntries, withMaps) {
     }).join('\n');
     const virtualEntry = '__coalesce_entry__.js';
     const res = await build({
-      bundle: true,
-      minify: true,
+      ...bundleOptions,
       format: 'esm',
       write: false,
-      logLevel: 'warning',
       sourcemap: withMaps ? 'external' : false,
       sourcesContent: false,
       entryPoints: [virtualEntry],

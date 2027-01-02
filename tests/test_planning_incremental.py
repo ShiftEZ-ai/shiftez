@@ -164,6 +164,62 @@ def test_assignment_removal_updates_overlap_flags_on_the_unchanged_peer(h):
     assert not [f for f in result['validation']['findings'] if f['code'] == 'TIME_OVERLAP']
 
 
+@pytest.mark.parametrize('full_absence', [False, True])
+def test_draft_overlap_flags_project_previous_reservations_once(monkeypatch, full_absence):
+    from packages.domain import recurrence
+    from packages.domain.overlap import per_session_overlaps
+    from packages.domain.time import aware
+    from tests.clock_support import freeze_clock
+
+    data = department()
+    fixed, touching, peer, neighbour = (data['shifts'][i] for i in (0, 1, 3, 6))
+    pid = fixed['participants'][0]['person_id']
+    freeze_clock(monkeypatch, aware(fixed['start']))
+    fixed.update(participants=[], series_snapshot={'definition': {
+        'usual_assignees_fixed': True, 'default_person_ids': [pid]}},
+        capacity_slots=[{'person_id': pid}], closed=not full_absence)
+    for row in (touching, peer, neighbour):
+        row['participants'] = [{**row['participants'][0], 'person_id': pid}]
+    neighbour['workspace_id'] = 'external'
+    before = {'shifts': [fixed, peer, touching]}
+    # Yesterday's derived closure is stale. Full leave closes the old place but not an added one.
+    # With only partial leave, the edit explicitly closes the previously open place.
+    edited = {**fixed, 'capacity_slots': ([{'person_id': pid}, 'extra'] if full_absence
+                                         else [{'person_id': pid, 'closed': True}])}
+    leave_end = fixed['end'] if full_absence else '2026-10-01T10:00:00+02:00'
+    data.update(shifts=[edited, peer, touching, neighbour], policies=[],
+                focus_ids=[row['id'] for row in before['shifts']],
+                availability=[{**data['availability'][0], 'person_id': pid, 'start': fixed['start'], 'end': leave_end}])
+    data['input_manifest'] = manifest(data)
+    focus = set(data['focus_ids'])
+    old = {**data, 'shifts': [*before['shifts'], neighbour]}
+    expected = per_session_overlaps(recurrence.with_series_state(old), focus_ids=focus)
+    assert per_session_overlaps(old, focus_ids=focus) == expected
+    current = per_session_overlaps(data, focus_ids=focus)
+    original = copy.deepcopy(before)
+    projections, project = [], recurrence.with_state
+
+    def counted(shift, state):
+        if shift.get('capacity_slots') is fixed['capacity_slots']:
+            projections.append(state['closed'])
+        return project(shift, state)
+
+    monkeypatch.setattr(recurrence, 'with_state', counted)
+    db = SimpleNamespace(info={}, flush=lambda: None)
+    workspace = SimpleNamespace(status='draft', validation=None, accepted_issues=[])
+    output, witness = {}, {}
+    planning.revalidate(db, workspace, store=False, acquired_data=data, _overlap_before=before,
+                        _overlap_output=output, _overlap_witness=witness)
+    assert output['flags'] == (current, expected)
+    opened, closed = output['flags'] if full_absence else reversed(output['flags'])
+    assert [r['other_shift_id'] for r in opened[fixed['id']]] == [peer['id'], neighbour['id'], None]
+    assert fixed['id'] not in closed
+    assert all(touching['id'] not in flags and neighbour['id'] not in flags for flags in output['flags'])
+    assert 'conflicts' not in witness
+    assert before == original
+    assert projections == [full_absence]
+
+
 def test_shared_allocation_match_caches_session_scopes_and_rejects_other_named_people(monkeypatch):
     from packages.domain import generation
     data = department()

@@ -44,7 +44,7 @@ def test_pair_create_replace_and_clear(browser, live_server, h):
         maximum = limits.get_by_label('Maximum', exact=True)
         maximum.fill('3')
         toggle = dialog.get_by_role('checkbox', name='Pair two windows')
-        date_set = dialog.get_by_label('Date set', exact=True)
+        date_set = dialog.get_by_label('Paired date set', exact=True)
         request = dialog.get_by_label('Approved request type', exact=True)
         expect(toggle).not_to_be_checked()
         expect(date_set).to_be_hidden()

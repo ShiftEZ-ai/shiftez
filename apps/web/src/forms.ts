@@ -2122,7 +2122,7 @@ export type RuleScope={cohort_id?:string;workspace_id?:string;starts_on?:string;
 export function pairedWindows(ctx:Context,saved?:PairedWindows|null){
   const toggle=check('Pair two windows',!!saved);
   const sets=options(all(ctx,'date_sets').filter(r=>r.active===true));
-  const dates=select('Date set',sets,sets.find(c=>c.value===saved?.date_set_id)?.value,true,undefined,false);
+  const dates=select('Paired date set',sets,sets.find(c=>c.value===saved?.date_set_id)?.value,true,undefined,false);
   attachEmptySetup(ctx,dates,'date_sets','',false);
   if(!sets.length)dates.wrap.append(el('small',{class:'hint'},'Add an active date set in Configuration.'));
   const leave=leaveTypePicker(undefined,saved||{});

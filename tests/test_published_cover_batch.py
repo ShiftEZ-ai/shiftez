@@ -1,5 +1,6 @@
 """Reviewed cover stages the same draft evidence and uses the same review gates as individual edits."""
 import json
+from unittest.mock import patch
 
 import pytest
 from sqlalchemy import event, select
@@ -128,6 +129,7 @@ def test_add_after_replace_keeps_the_same_overtime_and_stored_states(h, batch, m
         row = changes.change_list(db, pub)
         replaced, added = row.changes
         saved, = workspace_shifts(db, row.workspace_id)
+        assert saved['revision'] == replaced['before'][0]['revision'] + (1 if batch else 2)
         assert [(p['person_id'], p['overtime']) for p in saved['participants']] == sorted([
             (staying, False), (coming, True), (extra, False)])
         assert replaced['after'] == added['before']
@@ -352,7 +354,11 @@ def test_named_handover_and_roles_apply_to_the_right_people(h):
     with pytest.raises(Problem) as exc:
         stage(h, pub, [replacement(first, second), replacement(second, first, handover=False)])
     assert exc.value.code == 'HANDOVER_REQUIRED'
-    result = stage(h, pub, [replacement(first, second), replacement(second, first)])
+    with patch.object(planning, 'require_pairing_authority', wraps=planning.require_pairing_authority) as authority:
+        result = stage(h, pub, [replacement(first, second), replacement(second, first)])
+    authority.assert_called_once()
+    with transaction(h.app.state.engine) as db:
+        assert authority.call_args.args[3] == workspace_shifts(db, result['workspace']['id'])
     for people, other in zip(own_places(h, result['workspace']), (second, first), strict=True):
         coming = assignment(other, 'supervisor')['person_id']
         trainee = assignment(other, 'trainee')['person_id']
@@ -361,7 +367,6 @@ def test_named_handover_and_roles_apply_to_the_right_people(h):
 
 
 def test_batch_cost_is_not_per_proposal(h):
-    from unittest.mock import patch
     pub, shifts = _seed_published_rota(h, n_days=6)
     proposals = [cover(sh, h.seed['people'][2], absence_reason='other') for sh in shifts]
 

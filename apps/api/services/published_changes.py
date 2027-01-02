@@ -22,9 +22,11 @@ from apps.api.snapshots import (
     COVER_EVIDENCE_FIELDS,
     COVER_EVIDENCE_FORMAT,
     FAIRNESS_QUALIFICATION_KEYS,
+    _verified_baseline,
     domain_snapshot,
     issued_type_definition,
     project_series_shifts,
+    shift_records,
     snapshot_hash,
     workspace_content,
     workspace_shifts,
@@ -1160,6 +1162,9 @@ def new_workspace(db, actor, publication, *, saved_rows=None, edit_sources_out=N
         preparation['inputs']['prepared_baseline'] = prepared_baseline_out
     if edit_sources_out is not None and not baseline.omitted_sources:
         edit_sources_out['shared_inputs'] = baseline.canonical_payload
+        # A cancellation may take its first snapshot only after changed() advances the revision.
+        # Keep this pass's verified capture with the other inputs for the edit.
+        edit_sources_out['draft_inputs'] = _verified_baseline(db, workspace)
     if issued is None:
         issued = schedule.in_force_snapshot(db, publication)
     planning.copy_snapshot_into(db, actor, workspace, issued, saved_rows=saved_rows)
@@ -1185,9 +1190,13 @@ def participant(rows, assignment):
     return matches[0]
 
 
-def restore_rows(db, actor, workspace, rows):
+def restore_rows(db, actor, workspace, rows, *, read_ids=None):
     """Restore only owned draft rows, retaining their IDs and the existing shift writer's provenance."""
-    owned = planning.selected_shifts(db, workspace, [data['id'] for data in rows])
+    ids = {data['id'] for data in rows}
+    # Undo can request more sessions than it restores. Check before loading the owned rows
+    # because a shift already in the identity map can have stale columns.
+    reuse = read_ids == ids and not any(db.identity_key(m.Shift, sid) in db.identity_map for sid in ids)
+    owned = planning.selected_shifts(db, workspace, ids)
     planning.clear_shift_participants(db, owned)
     for data in rows:
         row = owned[data['id']]
@@ -1204,6 +1213,16 @@ def restore_rows(db, actor, workspace, rows):
                                 start=aware(p['start']), end=aware(p['end']), created_at=aware(p['created_at']),
                                 source_at=aware(p['source_at']) if p.get('source_at') else None))
     db.flush()
+    if reuse:
+        # The writer changes only shift fields and assignments. Read all links live, including
+        # services and capacity closures that may have changed since the saved snapshot.
+        return shift_records(db, sorted(owned.values(), key=lambda row: (aware(row.start), row.id)))
+    if read_ids is not None:
+        chunks = planning.chunks(sorted(read_ids))
+        saved = [sh for chunk in chunks for sh in workspace_shifts(db, workspace.id, shift_ids=chunk)]
+        if len(chunks) > 1:
+            saved.sort(key=lambda sh: (aware(sh['start']), sh['id']))
+        return saved
 
 
 def changed_sessions(db, change, kept, seats, data, origin):
@@ -1528,9 +1547,7 @@ def _stage(db, actor, draft, values):
                 or value.handover and value.handover.supervisors):
             pairing.update(sh['id'] for sh in change['after'])
 
-    restore_rows(db, actor, workspace, list(edited.values()))
-    saved_changed = [sh for chunk in planning.chunks(sorted(edited))
-                     for sh in workspace_shifts(db, workspace.id, shift_ids=chunk)]
+    saved_changed = restore_rows(db, actor, workspace, list(edited.values()), read_ids=set(edited))
     if pairing:
         planning.require_pairing_authority(db, actor, workspace, [sh for sh in saved_changed if sh['id'] in pairing],
                                            planning.saved_sessions(before))
@@ -1670,8 +1687,8 @@ def undo(db, actor, row, workspace, command, undone):
         index = changes.index(change)
         require(not any(active_change(c) and ids & {r['id'] for r in c['after']} for c in changes[index + 1:]),
                 'CHANGE_HAS_DEPENDENTS', 'Undo the later change to this session first', 409)
-        restore_rows(db, actor, workspace, change['before'])
-        saved_by_id = {r['id']: r for r in workspace_shifts(db, workspace.id, shift_ids=ids)}
+        saved = restore_rows(db, actor, workspace, change['before'], read_ids=ids)
+        saved_by_id = {r['id']: r for r in saved}
         after_rows = [saved_by_id.get(r['id'], r) for r in rows]
         for aid in change['availability_ids']:
             absence = db.get(m.Availability, aid)

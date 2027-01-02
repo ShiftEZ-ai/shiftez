@@ -145,7 +145,7 @@ def test_leaving_support_while_the_page_still_reads_keeps_the_operator_signed_in
             wait_held(page, held[reads])
 
             def left_then_refused(route):
-                reply = route.fetch()  # the server has ended the support session; its answer is still on its way
+                reply = route_fetch(route)  # the server has ended the support session; its answer is still on its way
                 with page.expect_response(lambda r: reads.search(r.url) and r.status == 401):
                     held[reads].pop(0).continue_()
                 reads_settled(page, [route, *held[reads]])  # whatever the page does about the refusal comes before the answer
@@ -220,7 +220,7 @@ def test_sign_out_ends_the_session_that_leaving_support_has_just_given(approved,
         open_support(page)
         reads_settled(page)
         before, answered = context.storage_state(), []
-        page.route(LEAVE, lambda route: answered.append(route.fetch()))
+        page.route(LEAVE, lambda route: answered.append(route_fetch(route)))
         with holding(page) as held:
             held.hold(re.compile("/api/pulse"))  # and so would its own check
             press_leave(page)
@@ -315,7 +315,7 @@ def test_a_leave_that_then_fails_says_that_support_has_ended(approved, leaving, 
 def test_a_late_answer_to_leave_still_returns_the_operator_to_their_console(leaving):
     page, leave, signed_out, _ = leaving
     route = leave.pop()
-    reply = route.fetch()  # the server has ended the support session; the page waits for its answer
+    reply = route_fetch(route)  # the server has ended the support session; the page waits for its answer
     told_by_a_read(page)
     covered(page)
     route.fulfill(response=reply)

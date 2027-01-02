@@ -103,6 +103,23 @@ def test_registry_roles_are_the_command_bus_rules_including_programme_scope():
     assert 'programme_lead' in registry['people']['actions']['programme']['roles']
 
 
+def test_add_rows_exposes_create_inputs_separately_from_edits():
+    registry = s.bulk_collection_registry(command_roles)
+    assert registry['availability']['add'] == registry['availability']['actions']['record']
+    calendar = registry['programme_calendar_entries']
+    assert calendar['add']['fields'] == calendar['fields']
+    rotations = registry['rotations']
+    assert 'person_id' not in rotations['fields']
+    add = rotations['add']
+    assert add['kind'] == 'catalogue.create'
+    assert add['roles'] == command_roles(s.Command(kind=add['kind'], payload={'catalogue': 'rotations'}))
+    inputs = s._bulk_fields(s.RotationInput, inputs=True)
+    assert add['fields'] == {key: inputs[key] for key in (
+        'person_id', 'cohort_id', 'service_id', 'rotation_type_id', 'mentor_id',
+        'department_available', 'starts_on', 'ends_on')}
+    assert add['fields']['department_available']['schema']['default'] is True
+
+
 @pytest.mark.parametrize('kind', ['bulk.apply', 'workspace.publish', 'workspace.approve', 'staff_import.apply',
                                  'integration.github.connect', 'outbox.retry', 'account.invite'])
 def test_bulk_items_refuse_nonallowlisted_and_external_commands(kind):

@@ -15047,6 +15047,7 @@ _BULK_FIELD_REFS = {
     'calendar_entry_id': 'programme_calendar_entries', 'programme_id': 'programmes', 'cohort_id': 'cohorts',
     'location_id': 'locations', 'location_type_id': 'location_types', 'parent_id': 'locations',
     'rotation_type_id': 'rotation_types', 'rotation_id': 'rotations', 'mentor_id': 'people', 'mentee_id': 'people',
+    'include_service_ids': 'services', 'exclude_service_ids': 'services',
     'identity_id': 'identities', 'workspace_id': 'workspaces', 'policy_id': 'policies', 'expected_policy_id': 'policies',
     'resource_pool_id': 'resource_pools', 'tag_id': 'tags', 'tag_ids': 'tags', 'date_set_id': 'date_sets',
     'default_person_ids': 'people', 'shift_ids': 'sessions', 'replaces_ids': 'policies',
@@ -15584,12 +15585,27 @@ ConditionResolveInput.model_rebuild()
 ConditionResolveBatchInput.model_rebuild()
 
 
+# Add rows has no selected record. Keep creation separate from the actions on existing rows:
+# a rotation needs its trainee once, and clinic scope overrides stay in the full editor.
+_BULK_CATALOGUE_ADDS = {
+    'programme_calendar_entries': BULK_COLLECTIONS['programme_calendar_entries']['fields'],
+    'rotations': {key: field for key, field in _bulk_fields(RotationInput, inputs=True).items()
+                  if key in {'person_id', 'cohort_id', 'service_id', 'rotation_type_id', 'mentor_id',
+                             'department_available', 'starts_on', 'ends_on'}},
+}
+
+
 def bulk_collection_registry(command_roles, collection_readers=None):
     """Expose the same registry and the command bus's authoritative role rules to HTTP and generated clients."""
-    return {key: {**collection, **({'readers': list(collection_readers(key))} if collection_readers else {}), 'actions': {
+    registry = {key: {**collection, **({'readers': list(collection_readers(key))} if collection_readers else {}), 'actions': {
         name: {**action, 'roles': command_roles(Command(kind=action['kind'],
             payload=action.get('payload', {'catalogue': key})))}
         for name, action in collection['actions'].items()}} for key, collection in BULK_COLLECTIONS.items()}
+    registry['availability']['add'] = registry['availability']['actions']['record']
+    for key, fields in _BULK_CATALOGUE_ADDS.items():
+        command = Command(kind='catalogue.create', payload={'catalogue': key})
+        registry[key]['add'] = {'kind': command.kind, 'roles': command_roles(command), 'fields': fields}
+    return registry
 
 
 class BulkWhere(Schema):

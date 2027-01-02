@@ -17,8 +17,9 @@ import {openPicker} from './picker.js';
 import {popup} from './dom.js';  // what a button opens (UX › controls S4)
 
 // ---- The registry (design §3.2a): record types, their fields and related columns, from generated contracts ----
-type Spec={label:string;kind:'date'|'multi'|'scalar';how:readonly string[];required:boolean;nullable:boolean;schema:any};
+type Spec={label:string;kind:'date'|'multi'|'scalar';how:readonly string[];required:boolean;nullable:boolean;schema:any;ref?:string};
 type Entry={label:string;catalogue:string|null;fields:Record<string,Spec>;columns:Record<string,{label:string;read_only:boolean}>;
+  add?:{kind:string;roles:readonly string[];fields:Record<string,Spec>};
   related_columns:Record<string,{label:string;collection:string;field:string;read_only:boolean}>;
   actions:Record<string,{kind:string;destructive:boolean;governed:boolean;roles:readonly string[]}>;parent_of:Record<string,string>;
   status?:{options:{value:string;label:string}[];defaults:string[]}};
@@ -102,19 +103,16 @@ function fieldOf(collection:string,key:string,name:string,spec:Spec|undefined,va
   return {key,label,kind,choices,creatable,lastDay,editable:editable&&!!spec&&kind!=='other'&&kind!=='datetime',required:!!spec?.required&&!spec.nullable,maxLength:p.maxLength,integer:p.type==='integer'};
 }
 
-// shortcut: the types whose pasted lines may be added as new records are listed here with their create command; an
-// `add` action in BULK_COLLECTIONS replaces this list once a third type needs it.
-const ADDS:Record<string,{action?:string;kind:string}>={availability:{action:'record',kind:'availability.record'},programme_calendar_entries:{kind:'catalogue.create'}};
 /** Add rows for a type (Paste from Excel): the fields a new record is created with, when this person may create one.
  *  From and Until of a leave are pasted as days (Until: the last day included); `dates` are those sent as instants. */
 function addFields(key:string){
-  const a=ADDS[key],e=REGISTRY[key];if(!a||!e)return null;
-  const act=(a.action?e.actions[a.action]:editAction(key)) as unknown as {roles:readonly string[];fields?:Record<string,Spec>}|undefined;
-  if(!roleOk(act?.roles))return null;
-  const specs=a.action?act?.fields||{}:e.fields,dates=new Set<string>();
+  const a=REGISTRY[key]?.add;if(!a||!roleOk(a.roles))return null;
+  const specs=a.fields,dates=new Set<string>();
   const fields=Object.entries(specs).map(([k,spec])=>{const f=fieldOf(key,k,spec.label,spec,[],true);if(f.kind!=='datetime')return f;
     dates.add(k);return {...f,kind:'date',editable:true,...(k==='end'?{lastDay:true,label:'Until (included)'}:{})} as SheetField;}).filter(f=>f.kind!=='other');
-  return {kind:a.kind,catalogue:!a.action,fields,dates,named:'person_id' in specs?'person_id':undefined};
+  const catalogue=a.kind==='catalogue.create';
+  const uniquePeople=catalogue?fields.filter(f=>specs[f.key].ref==='people').map(f=>f.key):[];
+  return {kind:a.kind,catalogue,fields,dates,named:'person_id' in specs?'person_id':undefined,uniquePeople};
 }
 
 /** What a value reads as in a cell, the cell bar and a copy: dates "1 Sep 2026", ids by their record's name. */
@@ -694,7 +692,7 @@ export function bulkEditorPage(target:HTMLElement,ctx:Context){
     const a=addFields(key);if(!a)return undefined;
     const leaveFile=key==='availability'&&roleOk(PERMISSIONS['availability.import'])?{types:(catalogues().leave_types||[])
       .filter(t=>t.active!==false).map(t=>({id:t.id,name:String(t.name),short_code:String(t.short_code||'')}))}:undefined;
-    return {fields:a.fields,named:a.named,leaveFile,
+    return {fields:a.fields,named:a.named,uniquePeople:a.uniquePeople,leaveFile,
       resolve:async names=>(await request<{matches?:{line:string;ids:string[]}[]}>('/api/bulk/resolve',{method:'POST',body:JSON.stringify({collection:'people',names,where:{as_of:asOf||departmentToday()}})})).matches||[],
       create:async (records,retractions)=>{
         // A day is sent as the department's start of that day (Until: the start of the day after the last one).

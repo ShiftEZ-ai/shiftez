@@ -1290,11 +1290,16 @@ and a desktop window narrowed below it gets the same rule at once.
     pasted into empty, drawn cells keep "Save N changes". Ctrl V fills every row of the list as it is filtered and
     sorted, drawn or not; Ctrl A then Ctrl C copies them all and says how many ("240 rows copied"). Pasted lines that give
     one record different values are listed as "Same record" with both values, and none of them is staged.
-  - **Add rows** (Paste from Excel, types that take new records: leave and availability, academic calendar entries): a
+  - **Add rows** (Paste from Excel for rotations, leave and availability, and academic calendar entries): a
     Mode select (Change rows / Add rows; Add rows only on an empty type) makes each pasted line a new record; people
     are named by the server's name matcher, a required field no column gives takes one "for every row" value, and the
     lines always open the shared Preview (rows marked New) before one apply with one Undo.
-    Leave takes a file as a second source, with a worksheet choice for workbooks. Map one leave per row or one person per
+    For rotations, match a person and optional mentor by unique name, short code or staff number. Map the cohort,
+    clinic or rotation type, From and the inclusive Last day. Department available takes Yes or No and defaults to Yes
+    when blank or omitted. Preview checks programme access, membership and overlaps.
+    The paste can only add rotations. Permissions and programme membership stay in their own editors.
+    When leave matches several people without distinct labels, use a staff number. Leave takes a file as a second
+    source, with a worksheet choice for workbooks. Map one leave per row or one person per
     row with dates across the columns. The day grid maps written codes to configured leave types and leaves gaps between
     ranges. The preview starts with findings, keeps matches behind Show matched, and leaves previously retracted rows
     unchecked unless the coordinator chooses Add again. The import only adds leave, and Results has one Undo.

@@ -7089,6 +7089,9 @@ def create_app(settings: Settings | None = None, engine=None):
     agent_transport.register(app)
     agent_oauth.register(app, actor_for, admit_before_writer, peer_key)
     timings = RequestTimings(settings.request_timing_socket, app.routes) if settings.request_timing_socket else None
+    if timings is not None:
+        app.add_middleware(timings.middleware)
+    app.state.request_timing_receipt = timings.receipt if timings is not None else lambda: None
     return app
 
 

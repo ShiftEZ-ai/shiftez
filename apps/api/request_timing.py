@@ -46,7 +46,59 @@ class RequestTimings:
         )
         self._sender = None
         self._reconnect_at = 0
+        self._attempted = 0
         self.dropped = 0
+        self._active = 0
+        self._phase = "new"
+
+    def receipt(self) -> dict[str, int] | None:
+        if self._phase != "ready":
+            return None
+        self._phase = "consumed"
+        return {"attempted": self._attempted, "dropped": self.dropped}
+
+    def middleware(self, app):
+        """Observe the whole ASGI call, including streaming and background cleanup."""
+        async def track(scope, receive, send):
+            if scope["type"] == "lifespan":
+                return await self._lifespan(app, scope, receive, send)
+            if self._phase != "running":
+                self._phase = "invalid"
+            self._active += 1
+            try:
+                await app(scope, receive, send)
+            finally:
+                self._active -= 1
+
+        return track
+
+    async def _lifespan(self, app, scope, receive, send):
+        # The lifespan context exits *before* Starlette sends shutdown.complete.
+        # A failed acknowledgement, repeated lifespan or overlapping work vetoes the receipt.
+        self._phase = "starting" if self._phase == "new" else "invalid"
+
+        async def incoming():
+            message = await receive()
+            if self._phase == "starting" and message["type"] == "lifespan.startup":
+                self._phase = "startup"
+            elif self._phase == "running" and message["type"] == "lifespan.shutdown" and not self._active:
+                self._phase = "shutdown"
+            else:
+                self._phase = "invalid"
+            return message
+
+        async def outgoing(message):
+            await send(message)
+            if self._phase == "startup" and message["type"] == "lifespan.startup.complete":
+                self._phase = "running"
+            elif self._phase == "shutdown" and message["type"] == "lifespan.shutdown.complete":
+                self._phase = "acknowledged"
+            else:
+                self._phase = "invalid"
+
+        await app(scope, incoming, outgoing)
+        if self._phase == "acknowledged":
+            self._phase = "ready"
 
     def _drop(self):
         self.dropped += 1
@@ -72,6 +124,9 @@ class RequestTimings:
         self._sender.connect(str(self._path))
 
     def emit(self, *, message, method, route, status, duration_ms, db_time_ms, write_lock_wait_ms):
+        self._attempted += 1
+        if self._phase != "running":
+            self._phase = "invalid"
         if (type(message) is not str or message not in ("http_request", "client_aborted")
                 or type(method) is not str or method not in _METHODS
                 or type(route) is not str or (route != "unmatched" and route not in self._templates)

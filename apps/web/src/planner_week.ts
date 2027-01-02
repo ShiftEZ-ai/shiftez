@@ -2966,7 +2966,7 @@ function sessionPanel(ctx:Context,data:WorkspaceData,shift:Row,state:Panel,hooks
   }).catch(error=>{held.on.delete(page);retireCandidates(list);if(!list.isConnected)return;
     // Another session was opened meanwhile (its ask stopped this one): nothing to say here.
     if((error as {code?:string}).code==='STOPPED')return;
-    list.replaceChildren(note((error as Error).message,'error',error),button('Try again',()=>{asks.forget(key);redrawCurrent?.();},'secondary small'));});
+    list.replaceChildren(note((error as Error).message,'error',error),button('Try again',()=>{asks.forget(key);redrawCurrent?.(undefined,true);},'secondary small'));});
   // The chosen supervisor is checked by the server (fill-options with supervisor_person_id); only its answer for this
   // rota revision replaces the card, so Assign then uses that exact trial.
   function supervisorPick(c:Row,plan:StaffingSupervisionPlan,result:Row,render:()=>void){

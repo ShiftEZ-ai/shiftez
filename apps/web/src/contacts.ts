@@ -22,8 +22,9 @@ export const contactAudience=(v:ContactVisibility|undefined)=>v?.mode==='roles'?
 /** A contact as links, one for each number: the target is the server's (services/contacts.py dial_target), never made here. A
  *  number without one, or one that is not the number shown, is words. */
 export function contactLinks(contacts:Iterable<Pick<VisibleContact,'legacy_field'|'value'|'dial_target'|'dial_parts'>>|null|undefined,legacyField:string,shown:unknown):{value:string;target:string|null}[]{
-  const value=String(shown||'').trim(),c=[...(contacts||[])].find(x=>x.legacy_field===legacyField&&x.value.trim()===value);
+  const value=String(shown||'').trim();
   if(!value)return [];
+  const c=[...(contacts||[])].find(x=>x.legacy_field===legacyField&&x.value.trim()===value);
   return (c?.dial_parts?.length?c.dial_parts:[{value,dial_target:c?.dial_target}]).map(p=>({value:p.value,target:p.dial_target||null}));
 }
 export const contactTypeLabel=(c:Pick<VisibleContact,'name'>|null|undefined,fallback='')=>c?.name?.trim()||fallback;

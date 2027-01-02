@@ -138,7 +138,8 @@ export function areaHues(people:TimelinePerson[]){
 /** The key's place for each area: name order, under 1 (the legend's colours come before its marks). */
 export function areaOrder(people:TimelinePerson[]){
   const names=[...new Set(people.flatMap(p=>(p.segments||[]).flatMap(g=>(g.areas||[]).map(a=>a.short_name))))].sort((a,b)=>a.localeCompare(b));
-  return (short:string)=>(names.indexOf(short)+1)/(names.length+1);
+  const order=new Map(names.map((name,i)=>[name,(i+1)/(names.length+1)]));
+  return (short:string)=>order.get(short)??0;
 }
 
 /** People › Timeline for a dataTable of people (rows with `id` and `display_name`). */

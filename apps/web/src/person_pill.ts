@@ -23,7 +23,10 @@ export type PillOptions={
 };
 export function personPill(o:PillOptions):HTMLElement{
   const full=o.full||o.label,issues=o.issues||[],p=o.base||el('span',{});
-  p.classList.add('pchip');if(o.hue)p.classList.add('duty-'+o.hue);if(o.sup)p.classList.add('sup');
+  if(o.hue&&o.sup)p.classList.add('pchip','duty-'+o.hue,'sup');
+  else if(o.hue)p.classList.add('pchip','duty-'+o.hue);
+  else if(o.sup)p.classList.add('pchip','sup');
+  else p.classList.add('pchip');
   const kids:Node[]=[];
   // Narrower forms, shown by the cell's width (app.css @container pill), never the window's: the label stays the
   // pill's name and the full name its tip and accessible name, whichever form is shown.
@@ -32,7 +35,7 @@ export function personPill(o:PillOptions):HTMLElement{
   if(fit.narrow)kids.push(bidi(fit.narrow,{class:'pchip-alt pl-narrow'}));
   if(fit.tight)kids.push(bidi(fit.tight,{class:'pchip-alt pl-tight'}));
   for(const x of o.extra||[])if(x)kids.push(x);
-  const mark=issueMarker(issues,{title:full,inside:true,act:o.act,now:o.now,key:o.key});if(mark)kids.push(mark);
+  const mark=issues.length?issueMarker(issues,{title:full,inside:true,act:o.act,now:o.now,key:o.key}):null;if(mark)kids.push(mark);
   p.replaceChildren(...kids);
   const control=p instanceof HTMLButtonElement||p instanceof HTMLAnchorElement;
   // A control names itself: its own name if it has one, else the label then the full name (WCAG 2.5.3).

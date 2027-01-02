@@ -6,19 +6,18 @@ from pathlib import Path
 from uuid import uuid4
 
 import pytest
-
-pytestmark = pytest.mark.usefixtures('score_check_enabled')
 from sqlalchemy import select
 
 from apps.api import models as m
 from apps.api.auth import Actor, current_roles
-from apps.api.db import transaction
-from apps.api.errors import Problem
+from apps.api.db import organisation_engine, transaction
+from apps.api.errors import INCOMPATIBLE_DATA_REGION, Problem
 from apps.api.logging_setup import JsonFormatter
 from apps.api.services import score_check_ai as ai, score_check_provider as provider
 from apps.worker import score_check as worker
 from packages.contracts import schemas as s
 
+pytestmark = pytest.mark.usefixtures('score_check_enabled')
 
 SECRET = 'fictional-provider-key-never-return-this'
 
@@ -713,3 +712,43 @@ def test_ai_quota_rechecked_before_worker_claim_and_next_connection_test(h):
     assert (denied.value.status, denied.value.code) == (429, 'ENTITLEMENT_QUOTA_EXCEEDED')
     assert denied.value.details['used'] == 1
     assert h.get('billing', '/api/billing/usage')['by_kind_status'] == {'score_check': {'completed': 1}}
+
+
+def test_only_a_region_refusal_before_the_first_attempt_returns_quota(h, monkeypatch):
+    from .clock_support import freeze_clock
+    from .test_billing_plans import choose, save_plan
+    from .test_organisation_usage import CREATED
+    from .test_platform_entitlements import path
+
+    freeze_clock(monkeypatch, CREATED)
+    org = h.seed['organisation_id']
+    engine = organisation_engine(h.app.state.engine, org)
+    saved = profile(h, enabled=True)
+    enable(h)
+    choose(h, save_plan(h, limits={'ai_jobs': 1}), trial=True)
+
+    def queue():
+        return command(h, 'ai_provider.test', {'reason': 'Synthetic test'}, saved['id'], saved['revision'])['job']['id']
+
+    def refuse(job_id, *, retry):
+        with transaction(engine, write=True) as db:
+            # The queued job fills the last slot but must not count against its own claim.
+            assert worker.claim_job(db, org)['id'] == job_id
+            job = db.get(m.ScoreCheckExtractionJob, job_id)
+            if retry:
+                db.add(m.AiCall(department_id=job.department_id, job_id=job.id, actor_id=job.requested_by,
+                                profile_id=job.profile_id, kind=job.kind, model='synthetic', result='invalid',
+                                error_code='SCORE_PROVIDER_REPLY', completed_at=m.now()))
+            worker._store(db, job, None, INCOMPATIBLE_DATA_REGION)
+
+    refuse(queue(), retry=False)
+    assert h.get('billing', '/api/billing/usage')['jobs'] == 0
+    assert h.get('operator', path(org))['usage']['ai_jobs'] == {'used': 0, 'limit': 1, 'remaining': 1}
+
+    refuse(queue(), retry=True)
+    assert h.get('billing', '/api/billing/usage')['by_kind_status'] == {'score_check': {'failed': 1}}
+    assert h.get('operator', path(org))['usage']['ai_jobs'] == {'used': 1, 'limit': 1, 'remaining': 0}
+    with pytest.raises(Problem) as denied:
+        queue()
+    assert (denied.value.status, denied.value.code, denied.value.details['used']) == (
+        429, 'ENTITLEMENT_QUOTA_EXCEEDED', 1)

@@ -7,8 +7,8 @@ import pytest
 from sqlalchemy import select
 
 from apps.api import models as m
-from apps.api.db import transaction
-from apps.api.errors import Problem
+from apps.api.db import organisation_engine, transaction
+from apps.api.errors import INCOMPATIBLE_DATA_REGION, Problem
 from apps.api.services import organisation_usage as usage
 from packages.contracts import schemas as s
 from packages.domain.entitlements import evaluate_admission
@@ -17,7 +17,7 @@ from . import test_organisation_isolation as isolation
 from .clock_support import freeze_clock
 from .test_accounts import anonymous
 from .test_billing_plans import PLAN, add_person, choose, save_plan, shift_dates
-from .test_organisation_usage import SECRET, add_job
+from .test_organisation_usage import CREATED, SECRET, add_job
 from .test_platform_organisations import PATH
 
 tenants, runtime = isolation.tenants, isolation.runtime
@@ -140,6 +140,76 @@ def test_saved_terms_and_local_period_match_admission_for_one_organisation(tenan
     assert mine["usage"]["solver_jobs"] == {"used": 3, "limit": None, "remaining": None}
     assert mine["usage"]["departments"]["used"] == 2
     assert h.get("operator", "/api/me")["organisation"]["id"] == h.seed["organisation_id"]
+
+
+def test_region_receipts_match_across_admission_billing_pages_and_operator_totals(tenants, monkeypatch):
+    h, owner, other, sibling = tenants
+    now = freeze_clock(monkeypatch, CREATED)
+    h.clients.clear()
+    org, dept = h.seed["organisation_id"], h.seed["department_id"]
+    admin = h.seed["identities"]["admin"]
+    choose(h, save_plan(h, limits={"ai_jobs": 6, "solver_jobs": 1}), trial=True)
+
+    def provider(db, department, actor):
+        row = m.AiProviderProfile(department_id=department, created_by=actor, name=SECRET,
+                                  kind="openai_chat", base_url="https://example.test", model=SECRET)
+        db.add(row)
+        db.flush()
+        return row
+
+    def reading(db, profile, second, *, error=INCOMPATIBLE_DATA_REGION, state="failed", calls=()):
+        job = m.ScoreCheckExtractionJob(department_id=profile.department_id, profile_id=profile.id,
+            requested_by=profile.created_by, kind="extraction", created_at=now + timedelta(seconds=second),
+            state=state, error_code=error)
+        db.add(job)
+        db.flush()
+        for attempt, result in enumerate(calls, 1):
+            db.add(m.AiCall(department_id=job.department_id, job_id=job.id, actor_id=job.requested_by,
+                            profile_id=profile.id, kind=job.kind, model=profile.model, attempt=attempt, result=result))
+        return job
+
+    with transaction(organisation_engine(owner, other["organisation_id"]), write=True) as db:
+        foreign = provider(db, other["department_id"], other["identities"]["b_admin"])
+        reading(db, foreign, 0, calls=("invalid",))
+    with transaction(organisation_engine(owner, org), write=True) as db:
+        local = provider(db, dept, admin)
+        adjacent = provider(db, sibling["id"], admin)
+        refused = reading(db, local, 0)
+        # Even a matching job ID cannot turn an unrelated department's reservation into a receipt.
+        db.add(m.AiCall(department_id=adjacent.department_id, job_id=refused.id, actor_id=admin,
+                        profile_id=adjacent.id, kind=refused.kind, model=adjacent.model, result="pending"))
+        reading(db, local, 1, error="ENTITLEMENT_INVALID", calls=("error",))
+        reading(db, local, 2, calls=("pending",))
+        reading(db, adjacent, 3, calls=("invalid", "error"))
+        reading(db, local, 4, error="SCORE_PROVIDER_DISABLED")
+        reading(db, local, 5, error=None, state="completed", calls=("valid",))
+        # Ordinary Job receipts keep their existing policy, including the AI resource.
+        for kind in ("generation", "score_check"):
+            add_job(db, dept, admin, "failed", 1, kind=kind, error_code=INCOMPATIBLE_DATA_REGION,
+                    created_at=now + timedelta(seconds=6))
+        queued = reading(db, local, 7, error=None, state="queued")
+
+    with transaction(organisation_engine(h.app.state.engine, org), write=True) as db:
+        admission = usage.admit_job(db, org, "score_check")
+        assert (admission.used, admission.allowed, admission.code) == (6, False, "ENTITLEMENT_QUOTA_EXCEEDED")
+        claim = usage.admit_job(db, org, "score_check", exclude_job_id=queued.id)
+        assert (claim.used, claim.allowed) == (5, True)
+        assert not usage.admit_job(db, org, "generation").allowed
+
+    counters = h.get("operator", path(org))["usage"]
+    assert counters["ai_jobs"] == {"used": 6, "limit": 6, "remaining": 0}
+    assert counters["solver_jobs"] == {"used": 1, "limit": 1, "remaining": 0}
+    assert h.get("operator", path(other["organisation_id"]))["usage"]["ai_jobs"]["used"] == 1
+    report = h.get("billing", "/api/billing/usage")
+    assert report["jobs"] == report["pagination"]["total"] == 7
+    assert report["by_kind_status"] == {
+        "score_check": {"failed": 4, "completed": 1, "queued": 1}, "generation": {"failed": 1}}
+    first = h.get("billing", "/api/billing/usage?limit=3")
+    assert first["pagination"] == {"offset": 0, "limit": 3, "total": 7, "has_more": True}
+    assert first["by_kind_status"] == {"score_check": {"failed": 3}}
+    last = h.get("billing", "/api/billing/usage?limit=3&offset=6")
+    assert last["pagination"] == {"offset": 6, "limit": 3, "total": 7, "has_more": False}
+    assert last["by_kind_status"] == {"score_check": {"queued": 1}}
 
 
 def test_expiry_blocks_growth_but_keeps_job_limits_and_calendar_month(h, monkeypatch):

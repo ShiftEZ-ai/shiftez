@@ -12,7 +12,7 @@ from packages.domain.usage import JobUsage, summarise_usage
 
 from .. import models as m
 from ..db import bind_organisation
-from ..errors import Problem
+from ..errors import INCOMPATIBLE_DATA_REGION, Problem
 from . import billing
 
 
@@ -57,11 +57,17 @@ def _queue_seconds(row) -> float | None:
 
 
 def _receipts(model, organisation, starts, ends, *columns):
-    return select(*columns).select_from(model).join(m.Department, m.Department.id == model.department_id).where(
+    query = select(*columns).select_from(model).join(m.Department, m.Department.id == model.department_id).where(
         m.Department.organisation_id == organisation.id,
         model.created_at >= local_midnight(starts, organisation.timezone),
         model.created_at < local_midnight(ends, organisation.timezone),
         model.error_code.is_(None) | ~model.error_code.startswith('ENTITLEMENT_', autoescape=True))
+    if model is m.ScoreCheckExtractionJob:
+        # A region check can refuse a retry after an earlier attempt has already been reserved.
+        attempted = select(m.AiCall.id).where(
+            m.AiCall.job_id == model.id, m.AiCall.department_id == model.department_id).exists()
+        query = query.where(model.error_code.is_distinct_from(INCOMPATIBLE_DATA_REGION) | attempted)
+    return query
 
 
 def organisation_usage(db, organisation_id: str, *, starts: date | None = None, ends: date | None = None,

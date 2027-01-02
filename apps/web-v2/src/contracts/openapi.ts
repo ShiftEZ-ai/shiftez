@@ -370,6 +370,12 @@ export type ReleaseItem = { "kind": "new" | "improved" | "fixed" | "security"; "
 export type ReleaseList = { "can_manage": boolean; "releases": Array<ReleaseNoteEntry>; "version": string; };
 export type ReleaseNoteEntry = { "id": string; "items": Array<ReleaseItem>; "published_at": string | null; "revision": number; "summary": string; "title": string; "upcoming": boolean; "updated_at": string; "version": string; };
 export type ReleaseNoteInput = { "expected_revision"?: number | null; "items"?: Array<ReleaseItem>; "published": boolean; "summary"?: string; "title": string; };
+export type RequestFileItem = { "item_kind": "request.create" | "wish.create" | "availability_pattern.propose"; "payload": RequestFileRequest | RequestFileWish | RequestFilePattern; };
+export type RequestFilePattern = { "end_time": string; "ends_on": string; "import_row_no": number; "person_id": string; "start_time": string; "starts_on": string; "weekdays": Array<number>; };
+export type RequestFileRequest = { "end": string; "import_row_no": number; "kind": "leave" | "clinic_change" | "meeting" | "administrative"; "leave_type_id": string | null; "person_id": string; "start": string; };
+export type RequestFileReview = { "rows": Array<RequestFileRow>; "timezone": string; };
+export type RequestFileRow = { "fingerprint"?: string | null; "item"?: RequestFileItem | null; "leave_type"?: string | null; "person"?: string | null; "problem"?: string | null; "row": number; };
+export type RequestFileWish = { "first_day": string; "import_row_no": number; "kind": "prefer_on" | "prefer_off"; "last_day": string; "person_id": string; "points": number; };
 export type RequestHistoryItem = { "action": string; "actor": string; "actor_person_id"?: string | null; "at": string; "leave_balance_overdrawn"?: boolean; "reason": string; "self_approved"?: boolean; };
 export type RequestImpact = { "day": string; "publication_id": string; "type": string; };
 export type RequestImpactDuty = { "assignment_id": string; "day": string; "end": string; "publication_id"?: string | null; "rota_name"?: string | null; "start": string; "status": string; "type": string; "workspace_id"?: string | null; };
@@ -515,7 +521,7 @@ export type WhySession = { "cancelled": boolean; "closed"?: boolean; "rows": Arr
 export type WhyWishEffect = { "granted": boolean; "text": string; };
 export type WishRequestItem = { "assignment_type_id": string | null; "created_at": string; "created_by": string; "decided_at": string | null; "department_id": string; "duty_type": string; "first_day": string; "id": string; "kind": string; "last_day": string; "limit": number | null; "locked"?: boolean | null; "note": string; "outcome": string | null; "outcome_reasons": Array<{ [key: string]: unknown; }> | null; "person_id": string; "person_name": string; "points": number; "publication_id": string | null; "repeat": { [key: string]: unknown; } | null; "revision": number; "self_approved"?: boolean; "source": "wish"; "stage": "waiting" | "reply" | "accepted" | "open" | "approved" | "declined" | "withdrawn" | "expired" | "unresolved"; "status": string; "type": "wish"; "weekend_days": number | null; "weekend_start": number | null; };
 export type WorkerSummary = { "checking"?: boolean; "revision": number; "worker_heartbeat_max_age_seconds": number; "worker_liveness": "running" | "not_responding" | "never_seen"; "workspace_id": string; };
-export type WorkloadPeriod = { "anchor_on"?: string | null; "date_set_id"?: string | null; "days"?: number | null; "ends_on"?: string | null; "kind": "day" | "calendar_week" | "calendar_month" | "rolling" | "fixed" | "block" | "date_set_occurrence"; "prorate_partial_windows"?: boolean; "repeat"?: boolean; "starts_on"?: string | null; };
+export type WorkloadPeriod = { "anchor_on"?: string | null; "date_set_id"?: string | null; "days"?: number | null; "ends_on"?: string | null; "independent_minimum"?: boolean; "kind": "day" | "calendar_week" | "calendar_month" | "rolling" | "fixed" | "block" | "date_set_occurrence"; "prorate_partial_windows"?: boolean; "repeat"?: boolean; "starts_on"?: string | null; };
 export type WorkspaceBaselineDependenciesPage = { "has_more": boolean; "items"?: Array<BaselineDependency>; "limit": number; "manifest"?: WorkspaceBaselineManifest | null; "manifest_state"?: string | null; "offset": number; "page_token"?: string | null; "total": number; };
 export type WorkspaceBaselineManifest = { "baseline_id": string; "captured_count"?: number; "dependencies"?: Array<BaselineDependency>; "dependency_count"?: number; "derived_count"?: number; "id"?: string | null; "live_count"?: number; "manifest_hash"?: string | null; "safety_overlay_count"?: number; "workspace_id": string; [key: string]: unknown; };
 export type WorkspaceBaselineProjection = { "baseline_hash"?: string | null; "created_at"?: string | null; "dependency_closure"?: { [key: string]: unknown; }; "hash"?: string | null; "id": string; "included_sources"?: Array<string>; "omitted_sources"?: Array<string>; "provenance"?: { [key: string]: unknown; }; "requested_sources"?: Array<string>; "schema_version"?: number | null; "scope"?: string | null; "snapshot_hash"?: string | null; "source_revisions"?: { [key: string]: unknown; }; "workspace_id"?: string | null; "workspace_revision"?: number | null; };
@@ -676,6 +682,9 @@ export interface ApiPaths {
   };
   "/api/bulk/leave-file/check": {
     POST: { parameters: Array<{ [key: string]: unknown; }>; request: Array<LeaveImportLine>; response: HTTPValidationError; };
+  };
+  "/api/bulk/request-file": {
+    POST: { parameters: Array<{ [key: string]: unknown; }>; request: undefined; response: RequestFileReview; };
   };
   "/api/bulk/resolve": {
     POST: { parameters: Array<{ [key: string]: unknown; }>; request: BulkSelection; response: HTTPValidationError; };

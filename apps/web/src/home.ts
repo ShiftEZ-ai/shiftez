@@ -100,6 +100,8 @@ const redraw=(host:HTMLElement,content:Node[])=>{holdPlace(()=>keepFocus(host,()
 
 // ---- A background redraw (a live update): Home stays on screen and only what differs changes ----
 
+/** A redraw can leave the last Home's cards connected while the new ones load. */
+let homeDraw=0;
 /** The first answers of the page being built: a background redraw waits for them (homePage). */
 let answers:Promise<unknown>[]=[];
 /** Its cards the server or the connection failed, by card. */
@@ -197,6 +199,7 @@ export function homeReads(ctx:Context,phone:boolean,allowed:(page:string)=>boole
  *  today by clinic, your next duties, who is away and the department's notices. Counts come from GET /api/home
  *  (role-scoped COUNT/LIMIT reads); every other section reads one bounded window and loads, fails and retries alone. */
 export async function homePage(ctx:Context,target:HTMLElement,hooks:HomeHooks){
+  homeDraw++;
   const me=ctx.me,zone=me.organisation.timezone,can=(...keys:string[])=>ctx.permits(...keys);
   greet(ctx);offline.clear();notes.clear();offlineError=null;homeRoot=target;target.dataset.home=departmentToday();answers=[];const failed=failures=new Map();
   // The counts (/api/home) and every card's own read start together (H-09): only Needs you and the setup card wait for
@@ -777,12 +780,18 @@ function dutyPanels(ctx:Context,hooks:HomeHooks,staff:boolean,today:string,wide:
   // a subscription already open keeps its button through a refresh.
   const subscribe=calendarButton(hooks.subscription,true);subscribe.hidden=staff&&!hooks.subscription.panel;
   const list:HTMLElement=card('duties',staff?'Coming up':'My next duties',async(_,newest)=>{
-    const account=ctx.me,generation=offlineDutiesGeneration();
+    // A failed redraw can leave this card in place. Retry belongs to the draw when it starts.
+    const draw=homeDraw,account=ctx.me,generation=offlineDutiesGeneration(),page=pageReadSignal();
+    let interrupted=false;
     const found=upcoming(ctx,wide?1:DUTY_LIST_LIMIT+(staff?1:0),async path=>{
       try{return await hooks.readDutyCalendar(path);}
       catch(error){
         // A later calendar window can be refused even when the first one has duties.
-        if(error instanceof ApiError&&[401,403].includes(error.status)){if(hero){hero.hidden=true;hero.replaceChildren();}if(ctx.me===account)clearOfflineDuties();}
+        if(error instanceof ApiError&&[401,403].includes(error.status)){
+          interrupted=true;
+          if(hero){hero.hidden=true;hero.replaceChildren();}
+          if(ctx.me===account)clearOfflineDuties();
+        }else if(sessionChanged(error))interrupted=true;
         throw error;
       }
     }).catch(error=>{
@@ -790,8 +799,12 @@ function dutyPanels(ctx:Context,hooks:HomeHooks,staff:boolean,today:string,wide:
       whenFree(()=>{if(!newest())return;subscribe.hidden=!!hero&&!hero.hidden;if(hero?.hidden)hero.dataset.none='';if(list.isConnected)restoreHomeSubscription(hooks.subscription);});throw error;});
     // The weeks read beside it; they need to know which duty the card above them already names.
     const weeks=wide?readWeeks(ctx,today,found.then(u=>staff?u.duties[0]:undefined,()=>undefined)):null;weeks?.catch(()=>{/* said below */});
-    const {duties,pairs}=await found;
-    if(hooks.phone&&ctx.me===account&&generation===offlineDutiesGeneration())saveOfflineDuties(account,duties);
+    const {duties,pairs,settled}=await found;
+    // Only persistence waits for every window. A refusal clears the copy and changes its generation immediately.
+    if(hooks.phone)void settled.then(()=>{
+      if(interrupted||page.aborted||draw!==homeDraw||!newest()||!homeRoot?.contains(list)||!alive(list))return;
+      if(ctx.me===account&&generation===offlineDutiesGeneration())saveOfflineDuties(account,duties);
+    });
     const next=duties[0];
     // A background redraw reads who is on the duty before its card gives way: names already shown never turn into a placeholder.
     const who=hero&&next?colleaguesLine(ctx,next):null;if(hooks.shown)await who?.read;

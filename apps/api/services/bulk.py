@@ -44,7 +44,7 @@ MODELS = {
 PRIVATE = {*TYPED_LEAVE_TEXT, "password_hash", "token", "token_ciphertext"}
 INDEPENDENCE_CODES = {"SELF_APPROVAL", "SELF_ATTESTATION", "INDEPENDENCE"}
 NO_REASON = {"membership.create", "eligibility.create", "grant.create", "availability.record",
-             "availability_pattern.propose", "wish.create", "wish.update", "shift.create", "shift.update"}
+             "request.create", "availability_pattern.propose", "wish.create", "wish.update", "shift.create", "shift.update"}
 WORKSPACE_SOURCE = "_bulk_workspace_source"
 SESSION_ACTIONS = {"shift.update", "shift.action", "shift.copy"}
 BULK_CONTEXT_FIELDS = {"catalogue", "reason", "workspace_id", WORKSPACE_SOURCE}
@@ -229,6 +229,11 @@ def prepare(db, actor, payload, settings, *, fingerprint=None):
     require(_payload_fits(payload),
             "BULK_PAYLOAD_LIMIT", f"Bulk changes must fit within {BULK_PAYLOAD_BYTES // (1024 * 1024)} MB", 413)
     validated = s.BulkApply.model_validate(payload)
+    if validated.request_import is not None:
+        from . import request_import
+        require(len(validated.items) <= _limits(db, actor, settings)["bulk_max_items"],
+                "BULK_ITEM_LIMIT", "Choose fewer rows.")
+        request_import.prepare(db, actor, validated, settings)
     value = validated.model_dump(mode="json", exclude_none=True)
     if validated.selection is not None:
         value["selection"] = validated.selection.model_dump(mode="json", exclude_none=True, exclude_unset=True)
@@ -618,6 +623,8 @@ def _authorize_item(actor, item, value, checked=None):
     intended = _intended_commands(item, value)
     require(bool(intended), "BULK_KIND_REQUIRED", "Choose a command for the fields being changed")
     for action, part in intended:
+        require(action != 'request.create' or value.get('request_import'),
+                'REQUEST_FILE_REQUIRED', 'Review the request file before submitting requests in bulk.')
         require(action in s.BULK_ITEM_KINDS, "BULK_KIND_FORBIDDEN", "This command is not allowed in a bulk change")
         authorize_command_context(actor, authorization_command(SimpleNamespace(kind=action, payload=part)), checked)
 
@@ -732,6 +739,9 @@ def _preload(db, actor, items, value):
         except Problem:
             intended = []  # Row diagnostics retain ownership of malformed actions.
         for action, part in intended:
+            if action in {'wish.create', 'availability_pattern.propose', 'request.create'} and isinstance(
+                    part.get('person_id'), str):
+                reference_ids[m.Person].add(part['person_id'])
             if action == 'catalogue.bulk_update' and part.get('catalogue') == 'people':
                 try:
                     people = s.CatalogueBulk.model_validate({**part, 'reason': value['reason']})
@@ -1640,6 +1650,9 @@ def _reverse(command, before, reply, reason):
     elif kind == "tag.members":
         reverse = kind
         data.update(add=reply["removed"], remove=reply["added"])
+    elif kind == "request.create":
+        reverse = "request.decide"
+        data["decision"] = "withdraw"
     elif kind == "request.decide":
         reverse = "request.undo"
     elif kind == "request.undo":
@@ -1959,6 +1972,12 @@ def _dispatch_item(db, actor, item, value, settings, batch_id, *, include_leaver
     result, reverse, current, related, removed = [], [], dict(before), {}, False
     reversible_count, irreversible_count = 0, 0
     for command in commands:
+        provenance = {}
+        if value.get('request_import'):
+            provenance = {'source_kind': 'import', 'import_row_no': command.payload['import_row_no']}
+            state['request_import'] = True
+            if command.kind != 'request.create':
+                command.payload.pop('import_row_no')
         require(command.kind in s.BULK_ITEM_KINDS, "BULK_KIND_FORBIDDEN", "This command is not allowed in a bulk change")
         authorize_command_context(actor, authorization_command(command), state.setdefault("authorized_commands", {}))
         if command.kind == "role.grant":
@@ -2086,7 +2105,7 @@ def _dispatch_item(db, actor, item, value, settings, batch_id, *, include_leaver
             action=event_action(command.kind, reply), target_id=command.target_id or after.get("id"),
             reason=audit_reason,
             detail={"batch_id": batch_id, "receipt_id": db.info.get("receipt_id"),
-            **subject_detail(db, command.kind, reply, department_id=actor.department_id),
+                    **provenance, **subject_detail(db, command.kind, reply, department_id=actor.department_id),
                     **({"context_check_evidence": reply["context_check_evidence"]} if reply.get("context_check_evidence") else {}),
                     **({"resolved_finding": item["resolved_issue"]} if item.get("resolved_issue") else {}),
                     **({"self_approved": used} if (used := db.info.pop("self_approved", None)) else {}),
@@ -2129,7 +2148,7 @@ def _dispatch_item(db, actor, item, value, settings, batch_id, *, include_leaver
     status = "unchanged" if (not (reversible_count or irreversible_count) or
                              before and not changed and not related) else "ready"
     # A submitted leave request can be withdrawn even though no availability changed.
-    if any(reply.get("approval_required") or reply.get('staffing_proposal') or reply.get('staffing_proposals')
+    if any(command.kind == "request.create" or reply.get("approval_required") or reply.get('staffing_proposal') or reply.get('staffing_proposals')
            or _public_row(reply).get("status") == "proposed" and command.kind.endswith(".propose")
            or reply.get("approval") and not reply["approval"]["complete"] for command, reply in zip(commands, result)):
         status = "waiting"
@@ -3304,7 +3323,8 @@ def apply(db, actor, command, settings):
     stage_owner = source_stage.owner_id if source_stage else None
     stage_review_role = source_stage.review_role if source_stage and source_stage.status == "waiting" else None
     loaded = _preload(db, actor, items, value)
-    require((token is None and value.get('leave_import_retractions') is None) or bool(fingerprint),
+    require((token is None and value.get('leave_import_retractions') is None
+             and value.get('request_import') is None) or bool(fingerprint),
             "PREVIEW_REQUIRED", "Preview the selection before applying it", 428)
     if fingerprint:
         require(fingerprint == _fingerprint(db, actor, value, items, token), "STALE_PREVIEW",

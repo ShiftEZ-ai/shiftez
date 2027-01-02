@@ -15,31 +15,89 @@ export const key=(s:string,p:string)=>s+'|'+p;
 const split=(k:string):LivePair=>{const i=k.indexOf('|');return {shift:k.slice(0,i),person:k.slice(i+1)};};
 
 /** Every change from `shown` to `next` (sets of "shift|person"), paired so a move reads as one move, not a leave and a fill.
- *  `day` gives a session's day: only changes on the same day pair (a person works one place a day). Linear in the changes. */
+ *  Only changes on the same day pair. Keep insertion order throughout: the first available match wins. */
 export function diff(shown:ReadonlySet<string>,next:ReadonlySet<string>,day:(shift:string)=>string):Op[]{
-  const adds=[...next].filter(k=>!shown.has(k)).map(split),removes=[...shown].filter(k=>!next.has(k)).map(split);
-  const addKeys=new Set(adds.map(x=>key(x.shift,x.person))),gone=new Set<string>(),used=new Set<string>(),ops:Op[]=[];
-  const index=(list:LivePair[],by:'shift'|'person')=>{const m=new Map<string,LivePair[]>();for(const x of list)m.set(x[by],[...(m.get(x[by])||[]),x]);return m;};
-  const addsByShift=index(adds,'shift'),addsByPerson=index(adds,'person'),removesByPerson=index(removes,'person');
-  const free=(x:LivePair,set:Set<string>)=>!set.has(key(x.shift,x.person));
-  // 1 · Swaps: a left s1 for s2 while b left s2 for s1.
-  for(const r of removes){if(!free(r,gone))continue;
-    for(const b of addsByShift.get(r.shift)||[]){if(!free(b,used)||b.person===r.person)continue;
-      const r2=(removesByPerson.get(b.person)||[]).find(x=>x.shift!==r.shift&&free(x,gone)&&day(x.shift)===day(r.shift)&&addKeys.has(key(x.shift,r.person))&&!used.has(key(x.shift,r.person)));
-      if(!r2)continue;
-      gone.add(key(r.shift,r.person));gone.add(key(r2.shift,r2.person));used.add(key(r.shift,b.person));used.add(key(r2.shift,r.person));
-      ops.push({t:'swap',s1:r.shift,s2:r2.shift,a:r.person,b:b.person});break;}}
-  // 2 · The same person on another session that day.
-  for(const r of removes){if(!free(r,gone))continue;
-    const a=(addsByPerson.get(r.person)||[]).find(x=>free(x,used)&&day(x.shift)===day(r.shift));
-    if(a){gone.add(key(r.shift,r.person));used.add(key(a.shift,a.person));ops.push({t:'shift',p:r.person,from:r.shift,to:a.shift});}}
-  // 3 · The same place given to someone else.
-  for(const r of removes){if(!free(r,gone))continue;
-    const a=(addsByShift.get(r.shift)||[]).find(x=>free(x,used));
-    if(a){gone.add(key(r.shift,r.person));used.add(key(a.shift,a.person));ops.push({t:'person',s:r.shift,from:r.person,to:a.person});}}
+  // Track matches on the fresh pairs from split(). A person can have several moves on one day.
+  type Pair=LivePair & {moves?:Moves;nextMatch?:Pair;used?:boolean};
+  type Moves={adds:Pair;removes?:Pair};
+  const adds:Pair[]=[...next].filter(k=>!shown.has(k)).map(split);
+  if(!adds.length&&next.size===shown.size)return [];
+  const removes:Pair[]=[...shown].filter(k=>!next.has(k)).map(split);
+  const ops:Op[]=[];
+  if(adds.length&&removes.length){
+    const days=new Map<string,string>(),byPerson=new Map<string,Map<string,Moves>>();
+    // Index the reverse half of a swap once per session. Most person-days have just one arrival.
+    const addsByShift=new Map<string,Map<string,Pair>>();
+    const localDay=(shift:string)=>{
+      let d=days.get(shift);
+      if(d===undefined){d=day(shift);days.set(shift,d);}
+      return d;
+    };
+    // Snapshot catch-up can span the whole rota. Only look up days for people on both sides of the change.
+    const leaving=new Set(removes.map(r=>r.person));
+    for(const a of adds){
+      let bucket=addsByShift.get(a.shift);
+      if(!bucket){bucket=new Map();addsByShift.set(a.shift,bucket);}
+      bucket.set(a.person,a);
+    }
+    // Prepend in reverse order so ties follow the input sets without allocating lists for single moves.
+    for(let i=adds.length-1;i>=0;i--){
+      const a=adds[i];
+      if(!leaving.has(a.person))continue;
+      let dates=byPerson.get(a.person);
+      if(!dates){dates=new Map();byPerson.set(a.person,dates);}
+      const d=localDay(a.shift);
+      let moves=dates.get(d);
+      if(moves){a.nextMatch=moves.adds;moves.adds=a;}else{moves={adds:a};dates.set(d,moves);}
+      a.moves=moves;
+    }
+    for(let i=removes.length-1;i>=0;i--){
+      const r=removes[i];
+      const moves=byPerson.get(r.person)?.get(localDay(r.shift));
+      if(!moves)continue;
+      r.moves=moves;
+      if(moves.removes)r.nextMatch=moves.removes;
+      moves.removes=r;
+    }
+    // 1 · Swaps: try arrivals at s1 in next order, then their same-day departures in shown order.
+    swaps: for(const r of removes){
+      if(r.used||!r.moves)continue;
+      for(const b of addsByShift.get(r.shift)?.values()||[]){
+        if(b.used)continue;
+        for(let r2=b.moves?.removes;r2;r2=r2.nextMatch){
+          if(r2.used)continue;
+          const a=addsByShift.get(r2.shift)?.get(r.person);
+          if(!a||a.used)continue;
+          r.used=r2.used=a.used=b.used=true;
+          ops.push({t:'swap',s1:r.shift,s2:r2.shift,a:r.person,b:b.person});
+          continue swaps;
+        }
+      }
+    }
+    // 2 · The same person on another session that day.
+    for(const r of removes){
+      if(r.used||!r.moves)continue;
+      for(let a:Pair|undefined=r.moves.adds;a;a=a.nextMatch){
+        if(a.used)continue;
+        r.used=a.used=true;
+        ops.push({t:'shift',p:r.person,from:r.shift,to:a.shift});
+        break;
+      }
+    }
+    // 3 · The same place given to someone else.
+    for(const r of removes){
+      if(r.used)continue;
+      for(const a of addsByShift.get(r.shift)?.values()||[]){
+        if(a.used)continue;
+        r.used=a.used=true;
+        ops.push({t:'person',s:r.shift,from:r.person,to:a.person});
+        break;
+      }
+    }
+  }
   // 4 · The rest: places filled, places left open.
-  for(const a of adds)if(free(a,used))ops.push({t:'fill',s:a.shift,p:a.person});
-  for(const r of removes)if(free(r,gone))ops.push({t:'leave',s:r.shift,p:r.person});
+  for(const a of adds)if(!a.used)ops.push({t:'fill',s:a.shift,p:a.person});
+  for(const r of removes)if(!r.used)ops.push({t:'leave',s:r.shift,p:r.person});
   return ops;
 }
 /** How many of the first changes can share a frame: each looks its chips up before the frame writes, so a change on a

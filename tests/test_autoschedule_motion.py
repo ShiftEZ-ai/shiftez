@@ -49,6 +49,64 @@ def test_only_the_same_day_pairs(motion):
     assert sorted(o['t'] for o in ops(motion, ['mon|a', 'tue|b'], ['mon|b', 'tue|a'], days)) == ['person', 'person']
 
 
+def test_pairing_preserves_priority_and_insertion_order_for_ties(motion):
+    # At s, b precedes c. Of b's two same-day departures, z precedes y even though y gets a first.
+    shown = ['s|a', 'other|b', 'z|b', 'y|b', 'w|c', 's|d', 'old2|p', 'old1|p', 's|e', 'gone|q', 'stay|k']
+    nxt = ['s|b', 's|c', 'y|a', 'z|a', 'other|a', 'w|a', 'new1|p', 'new2|p', 's|f', 'stay|k', 'new3|q', 'extra|g']
+    result = motion("""const shown=new Set(input.shown),next=new Set(input.next);
+      const changes=m.diff(shown,next,s=>s==='other'||s==='new3'?'d1':'');
+      return {changes,shown:[...shown],next:[...next]};""", {'shown': shown, 'next': nxt})
+    assert result['shown'] == shown
+    assert result['next'] == nxt
+    assert result['changes'] == [
+        {'t': 'swap', 's1': 's', 's2': 'z', 'a': 'a', 'b': 'b'},
+        {'t': 'shift', 'p': 'c', 'from': 'w', 'to': 's'},
+        {'t': 'shift', 'p': 'p', 'from': 'old2', 'to': 'new1'},
+        {'t': 'shift', 'p': 'p', 'from': 'old1', 'to': 'new2'},
+        {'t': 'person', 's': 'other', 'from': 'b', 'to': 'a'},
+        {'t': 'person', 's': 'y', 'from': 'b', 'to': 'a'},
+        {'t': 'person', 's': 's', 'from': 'd', 'to': 'f'},
+        {'t': 'fill', 's': 'w', 'p': 'a'},
+        {'t': 'fill', 's': 'new3', 'p': 'q'},
+        {'t': 'fill', 's': 'extra', 'p': 'g'},
+        {'t': 'leave', 's': 's', 'p': 'e'},
+        {'t': 'leave', 's': 'gone', 'p': 'q'},
+    ]
+
+
+def test_swap_search_keeps_skipped_and_later_same_day_departures(motion):
+    # The first departure of b fits c, so a must use the next two departures in shown order.
+    shown = ['left|a', 'middle|a', 'right|c', 'first|b', 'second|b', 'third|b']
+    nxt = ['left|b', 'middle|b', 'right|b', 'first|c', 'third|a', 'second|a']
+    assert ops(motion, shown, nxt) == [
+        {'t': 'swap', 's1': 'left', 's2': 'second', 'a': 'a', 'b': 'b'},
+        {'t': 'swap', 's1': 'middle', 's2': 'third', 'a': 'a', 'b': 'b'},
+        {'t': 'swap', 's1': 'right', 's2': 'first', 'a': 'c', 'b': 'b'},
+    ]
+
+
+def test_snapshot_catch_up_reads_each_moving_session_day_at_most_once(motion):
+    # A dropped event and a truncated event force a snapshot. Three places rotate per session.
+    result = motion("""const shown=new Set(['fixed|same','other|old']),pairs=[{shift:'other',person:'new'}];
+      for(let d=0;d<12;d++)for(let i=0;i<12;i++){
+        const shift=d+'-'+Math.floor(i/3);
+        shown.add(m.key(shift,'p'+i));
+        pairs.push({shift,person:'p'+((i+3)%12)});
+      }
+      const model=m.liveModel(shown,s=>s!=='fixed');
+      model.observe([{seq:2,adds:[],removes:[],truncated:true}]);
+      const lost=model.lost;
+      model.install({seq:2,pairs});model.take();
+      const reads=[];
+      const changes=m.diff(shown,model.target,s=>{reads.push(s);return s.startsWith('0-')?'':s.split('-')[0];});
+      return {lost,recovered:!model.lost,reads,shifts:changes.filter(o=>o.t==='shift').length,
+              rest:changes.filter(o=>o.t!=='shift')};""")
+    assert result['lost'] and result['recovered']
+    assert result['shifts'] == 144
+    assert result['rest'] == [{'t': 'person', 's': 'other', 'from': 'old', 'to': 'new'}]
+    assert sorted(result['reads']) == sorted(f'{day}-{s}' for day in range(12) for s in range(4))
+
+
 def test_every_change_is_accounted_for_once(motion):
     shown = [f's{i}|p{i}' for i in range(40)]
     nxt = [f's{i}|p{(i * 7 + 3) % 45}' for i in range(40)] + ['s99|p1']
@@ -107,7 +165,7 @@ def test_one_frame_reads_all_then_writes_all(motion):
 
 
 def test_pairing_at_department_scale_is_fast(motion):
-    # 150 people × 500 sessions a month; a better schedule that moves 200 places (the event cap) — well inside a frame.
+    # 150 people × 500 sessions a month. Several coalesced events can move 200 places.
     out = motion("""const shown=new Set(),next=new Set();
       for(let s=0;s<500;s++)for(let k=0;k<3;k++){shown.add(m.key('s'+s,'p'+((s*3+k)%150)));}
       for(const x of shown)next.add(x);let i=0;

@@ -1,8 +1,11 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react'
 import { ApiError, request } from '../../core/api/client'
-import { Button, Input, StatusBadge } from '../../ui/primitives'
+import { Button, Checkbox, Input, StatusBadge } from '../../ui/primitives'
+import type { AuthConfig, LoginInput, LoginResponse, OIDCDepartment } from '../../contracts/types'
+import { DepartmentField, institutionalStart, requireLogin } from './departments'
 import { ArmedConfirm, Bdi } from '../../ui/clinical'
 import {
+  messageOf,
   useFeedback,
   useHome,
   useLaneQuery,
@@ -24,7 +27,6 @@ import {
 } from './components'
 import type {
   ApiRow,
-  AuthConfig,
   Feedback,
   FeatureRollout,
   HomeData,
@@ -36,10 +38,6 @@ import type {
 const rows = (data: HomeData | undefined, key: keyof HomeData) =>
   Array.isArray(data?.[key]) ? (data[key] as ApiRow[]) : []
 const token = (route: string) => route.split('/').filter(Boolean).at(-1) ?? ''
-const messageOf = (error: unknown) =>
-  error instanceof ApiError
-    ? error.message
-    : 'Couldn’t complete that request. Try again.'
 
 export function PublicFlow({ route }: { route: string }) {
   const current = route
@@ -56,9 +54,18 @@ function SignIn() {
   const config = useLaneQuery<AuthConfig>({}, 'auth-config', '/auth/config')
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
+  const [remember, setRemember] = useState(false)
+  const [departments, setDepartments] = useState<OIDCDepartment[]>()
+  const [departmentId, setDepartmentId] = useState('')
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   const [wait, setWait] = useState(0)
+  const needsChoice = departments && !departments.some(row => row.id === departmentId)
+  function clearChoice() {
+    setDepartments(undefined)
+    setDepartmentId('')
+    if (!wait) setError('')
+  }
   useEffect(() => {
     if (!wait) return
     const timer = window.setInterval(
@@ -69,22 +76,29 @@ function SignIn() {
   }, [wait])
   const signIn = async (event: FormEvent) => {
     event.preventDefault()
-    if (busy || wait) return
+    if (busy || wait || needsChoice || !passwordEnabled) return
     setBusy(true)
     setError('')
     try {
-      await request('/auth/login', {
+      const login = await request<LoginResponse>('/auth/login', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           username: email.trim(),
           password,
-          remember_me: true,
-        }),
+          remember_me: remember,
+          department_id: departments ? departmentId : undefined,
+        } satisfies LoginInput),
       })
+      requireLogin(login)
       window.location.hash = '#/home'
       window.location.reload()
     } catch (cause) {
+      if (cause instanceof ApiError && cause.refusal.departments) {
+        setDepartments(cause.refusal.departments)
+        setDepartmentId('')
+        return
+      }
       if (cause instanceof ApiError && cause.status === 429)
         setWait(Number(cause.response?.headers.get('Retry-After') ?? 30))
       setError(messageOf(cause))
@@ -98,9 +112,9 @@ function SignIn() {
     config.data?.password_login !== false &&
     config.data?.mode !== 'institutional_only'
   return (
-    <main className="mx-auto grid min-h-screen max-w-md content-center gap-5 px-4">
+    <main className="mx-auto grid min-h-screen max-w-md grid-cols-1 content-center gap-5 px-4">
       <Card title="Sign in">
-        <form className="grid gap-3" onSubmit={signIn} noValidate>
+        <form className="grid grid-cols-1 gap-3" onSubmit={signIn} noValidate>
           {passwordEnabled ? (
             <>
               <label className="grid gap-1">
@@ -108,7 +122,11 @@ function SignIn() {
                 <Input
                   type="text"
                   value={email}
-                  onChange={(event) => setEmail(event.target.value)}
+                  disabled={busy}
+                  onChange={(event) => {
+                    clearChoice()
+                    setEmail(event.target.value)
+                  }}
                   autoComplete="username"
                   required
                 />
@@ -118,32 +136,49 @@ function SignIn() {
                 <Input
                   type="password"
                   value={password}
-                  onChange={(event) => setPassword(event.target.value)}
+                  disabled={busy}
+                  onChange={(event) => {
+                    clearChoice()
+                    setPassword(event.target.value)
+                  }}
                   autoComplete="current-password"
                   required
                 />
               </label>
+              {departments && (
+                <DepartmentField departments={departments} value={departmentId} onChange={setDepartmentId} busy={busy} />
+              )}
               {error ? (
-                <p className="text-sm text-err" role="alert">
+                <p className="wrap-anywhere text-sm text-err" role="alert">
                   {error}
                   {wait ? ` Try again in ${wait}s.` : ''}
                 </p>
               ) : null}
-              <Button
-                type="submit"
-                variant="primary"
-                busy={busy || Boolean(wait)}
-                disabledWhy={
-                  wait ? 'Sign-in is temporarily rate limited.' : undefined
-                }
-              >
-                {busy
-                  ? 'Signing in…'
-                  : wait
-                    ? `Try again in ${wait}s`
-                    : 'Sign in'}
-              </Button>
             </>
+          ) : null}
+          <Checkbox
+            label="Remember me"
+            autoComplete="off"
+            checked={remember}
+            onCheckedChange={setRemember}
+            disabled={busy}
+          />
+          {passwordEnabled ? (
+            <Button
+              type="submit"
+              disabled={needsChoice}
+              variant="primary"
+              busy={busy || Boolean(wait)}
+              disabledWhy={
+                wait ? 'Sign-in is temporarily rate limited.' : undefined
+              }
+            >
+              {busy
+                ? 'Signing in…'
+                : wait
+                  ? `Try again in ${wait}s`
+                  : 'Sign in'}
+            </Button>
           ) : null}
         </form>
         {institutional ? (
@@ -153,9 +188,8 @@ function SignIn() {
             </p>
             <Button
               variant={passwordEnabled ? 'secondary' : 'primary'}
-              onClick={() =>
-                location.assign('/auth/start?next=%23%2Fhome&remember_me=true')
-              }
+              disabled={busy}
+              onClick={() => location.assign(institutionalStart(remember))}
             >
               Continue with organisation sign-in
             </Button>

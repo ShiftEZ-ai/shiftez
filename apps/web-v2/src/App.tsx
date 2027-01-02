@@ -7,6 +7,7 @@ import { clearSession, configureApi } from './core/api/client'
 import { startLive, stopLive } from './core/live/events'
 import { RouterProvider } from './routes/RouterProvider'
 import { routePath } from './routes/manifest'
+import { InstitutionalChoice } from './features/auth-home-inbox/departments'
 import { PublicFlow } from './features/auth-home-inbox'
 import { AppShell } from './shell/AppShell'
 import { DetailsHost } from './ui/shared/DetailsHost'
@@ -50,9 +51,12 @@ function Runtime() {
   </SessionProvider>
 }
 
-export function App() {
+export function App({ signinChoice }: { signinChoice?: string | null }) {
   const cspSpike = typeof location !== 'undefined' && location.search.includes('csp-spike')
-  return <StrictMode><QueryClientProvider client={queryClient}><DirectionProvider>{cspSpike ? <CspSpike /> : <Runtime />}</DirectionProvider></QueryClientProvider></StrictMode>
+  const page = signinChoice != null
+    ? <InstitutionalChoice continuation={signinChoice} />
+    : cspSpike ? <CspSpike /> : <Runtime />
+  return <StrictMode><QueryClientProvider client={queryClient}><DirectionProvider>{page}</DirectionProvider></QueryClientProvider></StrictMode>
 }
 
 export default App

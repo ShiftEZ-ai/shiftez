@@ -62,10 +62,51 @@ def bind(db, plan, *, replay=False):
                                        'expansion': plan.setdefault('expansion', {}),
                                        'next_snapshot': 0,
                                        'pending_checks': [], 'next_id': 0, 'next_check': 0, 'replay': replay}
+    if plan.get('kind') == 'shift.update':
+        # A new trial supplies its own rows. Only the first writer gets the restored graph,
+        # even if it rolls back before reaching save_shift.
+        plan.pop('restored_before_shifts', None)
+        plan['inputs'].pop('before_shifts', None)
     def assign_id(_db, row):
         if isinstance(row, m.Workspace) and row.id is None:
             row.id = command_id(db)
     event.listen(db, 'after_attach', assign_id)
+
+
+def shift_update_content(db, actor, workspace, existing):
+    """Hand just this edit's raw sessions to its writer. Rebuild workspace fields and Undo reasons live."""
+    from apps.api.snapshots import workspace_content
+
+    state = db.info['_planning_preparation']
+    if (db.info.get('_planner_preview') or 'bulk' in db.info or not db.autoflush
+            or db.new or db.dirty or db.deleted or db.in_nested_transaction()
+            or workspace.status != 'draft' or workspace.archived_at or workspace.base_publication_id
+            or existing is None or existing.workspace_id != workspace.id
+            or db.info.get('workspace_actor') != actor or db.info.get('workspace_shared_only')
+            or db.info.get('rota_organisation_id') != actor.organisation_id
+            or workspace.department_id != actor.department_id):
+        return workspace_content(db, workspace)
+
+    # A flushed write no longer appears in the session's pending collections.
+    connection = db.connection().info
+    writer = connection.get('rota_write')
+    if connection.get('_rota_core_write') or (state['replay'] and (not writer or writer.get('snapshot_epoch'))):
+        return workspace_content(db, workspace)
+
+    # draft() has checked access and the expected revision again. Every session edit advances the
+    # draft revision. Also bind the copy to the exact actor, access version and freshly read target.
+    key = (actor, workspace.id, workspace.access_version_id, workspace.revision, workspace.content_revision,
+           existing.id, existing.revision)
+    if state['replay']:
+        shifts = state.get('restored_before_shifts', {}).pop(key, None)
+        return workspace_content(db, workspace, shifts=shifts)
+
+    before = workspace_content(db, workspace)
+    within_budget(db)
+    data = pickle.dumps(before['shifts'], protocol=pickle.HIGHEST_PROTOCOL)
+    within_budget(db)
+    state['inputs']['before_shifts'] = (key, data)
+    return before
 
 
 def restore_replay(plan, within_deadline=lambda: None):
@@ -82,6 +123,8 @@ def restore_replay(plan, within_deadline=lambda: None):
     # A finished preview trial needs only its checks; should it have to replay, that pass restores the snapshots it reads.
     plan['restored_snapshots'] = {} if plan.get('trial') else restored(
         (index, entry[1]) for index, entry in plan.get('prepared_snapshots', {}).items())
+    if before := plan.get('inputs', {}).pop('before_shifts', None):
+        plan['restored_before_shifts'] = restored([before])
     plan['restored_checks'] = restored((index, result) for index, (_, result) in enumerate(plan['checks']))
 
 

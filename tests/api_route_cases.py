@@ -624,6 +624,14 @@ def _(h, method, path):
         path={'workspace_id': workspace['id']})
 
 
+@route('POST /api/workspaces/{workspace_id}/leave-preview')
+def _(h, method, path):
+    workspace, shift = draft(h)
+    kind = h.get('admin', '/api/catalogues')['leave_types'][0]
+    return Send('coordinator', {'person_ids': [h.seed['people'][0]], 'kind': 'recorded_leave',
+        'leave_type_id': kind['id'], 'start': shift['start'], 'end': shift['end']}, path={'workspace_id': workspace['id']})
+
+
 @route('POST /api/workspaces/{workspace_id}/readiness',
        'POST /api/workspaces/{workspace_id}/observations/{observation_id}/evidence')
 def _(h, method, path):

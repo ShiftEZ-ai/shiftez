@@ -88,7 +88,7 @@ _NON_BUSINESS = (
            "/api/eligibilities/{credential_id}/published-impact", "/api/planner/staffing-suggestions",
            "/api/planner/fill-options", "/api/planner/issues/replace-preview", "/api/planner/why",
            "/api/planner/preview", "/api/workspaces/{workspace_id}/lead-context",
-           "/api/workspaces/{workspace_id}/readiness",
+           "/api/workspaces/{workspace_id}/readiness", "/api/workspaces/{workspace_id}/leave-preview",
            "/api/workspaces/{workspace_id}/observations/{observation_id}/evidence",
            "/api/fairness/preview", "/api/policies/check", "/api/timeline/preview",
            "/api/rotation-board/reference-preview", "/api/rules/catalogue/{catalogue_id}/check",

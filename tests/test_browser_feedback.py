@@ -10,7 +10,8 @@ from pathlib import Path
 import pytest
 from playwright.sync_api import expect
 from tests.outbox_support import process_one_after_undo as process_one
-from .test_browser import browser, live_server, restart_app, sign_in  # noqa: F401
+from .conftest import TEST_PASSWORD
+from .test_browser import browser, holding, live_server, restart_app, sign_in  # noqa: F401
 from .test_home import big_department
 from .governance_support import developer
 
@@ -52,6 +53,27 @@ def send(dialog):
 
 def reports(h, role='operator'):
     return h.get(role, '/api/feedback')['rows']
+
+
+def test_feedback_is_refused_once_the_browser_holds_another_session(browser, live_server, h):
+    """Another tab signed in again, and this page has not noticed: its report belongs to the session that ended."""
+    context, page = sign_in(browser, live_server, 'operator', viewport=DESKTOP)
+    try:
+        before = len(reports(h))
+        dialog = open_with_shortcut(page)
+        dialog.get_by_role('textbox').first.fill('Synthetic report of an ended session')
+        screenshot_ready(dialog)
+        with holding(page) as held:
+            held.hold(re.compile('/api/pulse'))  # how the page would notice
+            again = context.request.post(live_server + '/auth/login', headers={'origin': live_server},
+                                         data={'username': 'operator', 'password': TEST_PASSWORD})
+            assert again.ok
+            with page.expect_response('**/api/feedback') as answer:
+                dialog.get_by_role('button', name='Send').click()
+            assert answer.value.status == 401 and answer.value.json()['error']['code'] == 'SESSION_EXPIRED'
+        assert len(reports(h)) == before
+    finally:
+        context.close()
 
 
 @pytest.mark.parametrize('scheme', ['light', 'dark'])

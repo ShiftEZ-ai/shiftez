@@ -42,6 +42,17 @@ def reason(page, text, label):
     expect(dialog).not_to_be_visible()
 
 
+def reviewed_adjustment(page, text, label, revision):
+    with page.expect_response(lambda r: r.url.endswith('/api/catalogue/preview') and
+                              r.request.post_data_json['kind'] == 'date_set.adjust') as checked, \
+         page.expect_request(lambda r: r.url.endswith('/api/commands') and
+                             r.post_data_json.get('kind') == 'date_set.adjust') as write:
+        reason(page, text, label)
+    proposal = checked.value.request.post_data_json
+    assert proposal['expected_revision'] == revision
+    assert write.value.post_data_json == {**proposal, 'expected_fingerprint': checked.value.json()['source_fingerprint']}
+
+
 def test_admin_creates_a_set_with_gregorian_and_hijri_entries_and_sees_their_dates(browser, live_server, h):
     context, page = sign_in(browser, live_server, 'admin'); errors = []
     page.on('pageerror', lambda e: errors.append(str(e)))
@@ -166,7 +177,7 @@ def test_adjust_one_year_then_undo_and_back_to_the_computed_dates(browser, live_
         dialog = page.get_by_role('dialog')
         dialog.get_by_label('First day', exact=True).fill('2026-02-23')
         dialog.get_by_label('Last day', exact=True).fill('2026-02-23')
-        reason(page, 'Announced one day later this year', 'Save adjustment')
+        reviewed_adjustment(page, 'Announced one day later this year', 'Save adjustment', record['revision'])
         expect(founding).to_contain_text('Mon 23 Feb 2026')
         expect(founding.get_by_text('Adjusted', exact=True)).to_be_visible()
         assert [o['adjusted'] for o in resolved(h, record, '2026-01-01', '2026-12-31') if o['name'] == 'Founding Day'] == [True]
@@ -780,5 +791,30 @@ def test_holidays_screens_fit_the_width(browser, live_server, h, width, theme):
         expect(page.get_by_role('dialog').locator('.ds-entry')).to_have_count(2)
         shot(page, f'date-sets-form-{width}-{theme}', full_page=False)
         assert page.evaluate('document.documentElement.scrollWidth <= innerWidth + 1')
+    finally:
+        context.close()
+
+
+def test_cancel_hijri_year_and_restore_from_saved_set(browser, live_server, h):
+    record = date_set(h)
+    context, page = sign_in(browser, live_server, 'admin')
+    try:
+        open_config(page, SECTION)
+        dates = page.get_by_role('button', name='Dates of Public holidays', exact=True)
+        dates.click()
+        panel = page.locator('.dock-panel')
+        panel.get_by_role('button', name='Cancel Eid al-Fitr 1447', exact=True).click()
+        reviewed_adjustment(page, 'No holiday this year', 'Cancel this year', record['revision'])
+        restore = panel.get_by_role('button', name='Restore Eid al-Fitr 1447 AH', exact=True)
+        expect(restore).to_be_visible()
+        expect(panel.get_by_role('button', name='Adjust Eid al-Fitr 1447', exact=True)).to_have_count(0)
+        assert [o['name'] for o in resolved(h, record, '2026-01-01', '2026-12-31')] == ['Founding Day']
+        page.reload()
+        dates.click()
+        restore.click()
+        reviewed_adjustment(page, 'Holiday reinstated', 'Use computed dates', record['revision'] + 1)
+        expect(restore).to_have_count(0)
+        expect(panel.get_by_role('button', name='Adjust Eid al-Fitr 1447', exact=True)).to_be_visible()
+        assert [o['name'] for o in resolved(h, record, '2026-01-01', '2026-12-31')] == ['Founding Day', 'Eid al-Fitr']
     finally:
         context.close()

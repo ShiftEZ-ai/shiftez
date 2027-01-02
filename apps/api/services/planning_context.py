@@ -131,7 +131,7 @@ def context(db, actor, workspace_id, value):
 
 
 def _context(db, actor, workspace, value):
-    source = domain_snapshot(db, workspace)
+    source = domain_snapshot(db, workspace, include_manifest_sources=False)
     current = source['fingerprint']
     _require_current(current, value)
     if value.generation_scope is not None:

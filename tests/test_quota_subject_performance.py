@@ -106,6 +106,9 @@ def test_clinic_scoped_quota_preparation_at_department_scale(department_quota_pr
 
 
 @pytest.mark.cpu_budget
-def test_clinic_scoped_quota_preparation_at_department_scale_cpu_budget(department_quota_preparation):
-    measurement, *_ = department_quota_preparation
+def test_clinic_scoped_quota_preparation_at_department_scale_cpu_budget(department_quota_preparation, record_property):
+    measurement, report, *_ = department_quota_preparation
+    for name, value in measurement.items():
+        record_property(name, value)
+    record_property('report_complete', int(report['complete']))
     assert measurement['cpu_seconds'] < python_budget(4), measurement

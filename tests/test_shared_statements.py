@@ -151,7 +151,9 @@ def test_nothing_of_a_test_is_shared_or_kept(engine):
         def __call__(self, value):
             return json.dumps(value)
 
-    def closure(value, held=Serializer()):
+    held = Serializer()
+
+    def closure(value):
         return held(value)
 
     for serializer in (Serializer(), closure, Serializer().__call__):

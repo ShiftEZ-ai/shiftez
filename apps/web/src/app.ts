@@ -443,7 +443,7 @@ let windowCuts=0;
 // whole detail when it opens. Windows are kept separately from whole drafts in the cache.
 let scheduleEpoch=0,windowOnScreen=false;
 /** `since`: the newest revision known when the read began (a read begun before a save is forgotten by that save). */
-const wholeSeen=new Set<string>(),wholeReads=new Map<string,{epoch:number;read:Promise<WorkspaceData>;seen:boolean;stale:boolean;since:number}>();
+const wholeSeen=new Set<string>(),wholeReads=new Map<string,{epoch:number;read:Promise<WorkspaceData>;seen:boolean;stale:boolean;since:number;fresh:boolean}>();
 /** The day numbers (Year, the week beside a day) name no draft: any change to one, or to its check, drops them all,
  *  a read still on its way too: the next draw would join it. */
 const forgetDayNumbers=()=>{for(const path of [...scheduleCache.windows.keys()])if(path.startsWith('/api/schedule/days?')){scheduleCache.windows.delete(path);forgetInflight(path);}};
@@ -475,13 +475,19 @@ function wholeRota(id:string,quiet=false,seen=true,fresh=false,prefetched?:Promi
     const held=scheduleCache.drafts.get(id);
     const newest=keepNewerDraft(held,d);
     if(behindKnown(newest)){
-      if(!fresh)return wholeRota(id,quiet,entry.seen,true);
-      throw new ApiError('ROTA_CHANGED',ROTA_CHANGED_WORDS,409);
+      if(fresh)throw new ApiError('ROTA_CHANGED',ROTA_CHANGED_WORDS,409);
+      // A delayed reply must not displace the fresh read already filling the cache for this revision.
+      const current=wholeReads.get(id);
+      if(current?.fresh&&!current.stale&&current.epoch===scheduleEpoch&&current.since>=(knownRevision(id)??0)){
+        current.seen||=entry.seen;
+        return current.read;
+      }
+      return wholeRota(id,quiet,entry.seen,true);
     }
     if(epoch===scheduleEpoch&&!entry.stale){if(entry.seen)wholeSeen.add(id);scheduleCache.drafts.set(id,newest);draftReadIn=schedView;}
     return newest;
   }).finally(()=>{if(wholeReads.get(id)===entry)wholeReads.delete(id);});
-  const entry={epoch,read,seen,stale:false,since:knownRevision(id)??0};
+  const entry={epoch,read,seen,stale:false,since:knownRevision(id)??0,fresh};
   wholeReads.set(id,entry);return read;
 }
 const ROTA_CHANGED_WORDS='The rota changed while it loaded. Try again.';

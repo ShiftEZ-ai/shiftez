@@ -212,6 +212,57 @@ console.log(JSON.stringify(out));""")
     }
 
 
+@pytest.mark.parametrize(('seen', 'failure'), [
+    (True, None), (False, None), (True, 'FORBIDDEN'), (True, 'SESSION_CHANGED'),
+    (True, 'PAGE_LEFT'), (True, 'ROTA_CHANGED'),
+])
+def test_delayed_whole_reply_joins_the_current_fresh_read(client_modules, seen, failure):
+    """A redraw replaces the receipt read. A late pre-save reply must not displace that redraw too."""
+    got = node(whole_state(client_modules) + app_function(client_modules, 'forgetWholeRead')
+        + app_function(client_modules, 'wholeRota') + f"const seen={json.dumps(seen)},failure={json.dumps(failure)};" + r"""
+const result=p=>p.then(d=>d.workspace.revision,e=>e.code);
+known=1;
+const old=result(wholeRota('w',false,seen));
+// A replayed receipt clears the schedule before the new reads start.
+forgetWholeRead('w');scheduleEpoch++;known=2;
+const receipt=wholeRota('w',true,true,true);
+const redraw=wholeRota('w',true,false,true),current=result(redraw);
+answers[1].resolve(rota(2));await receipt;
+answers[0].resolve(rota(1));await new Promise(setImmediate);
+const stillCurrent=wholeReads.get('w')?.read===redraw;
+if(failure==='ROTA_CHANGED')known=3;
+if(failure&&failure!=='ROTA_CHANGED')answers[2].reject(new ApiError(failure,'refused',failure==='FORBIDDEN'?403:0));
+else answers[2].resolve(rota(2));
+const answer=await current,kept=scheduleCache.drafts.get('w')?.workspace.revision??null;
+if(answers[3])answers[3].resolve(rota(3));
+console.log(JSON.stringify({stillCurrent,fresh:sent.map(s=>!!s.options.fresh),answer,kept,old:await old,
+  seen:wholeSeen.has('w'),warm:draftReadIn===schedView,pending:wholeReads.size}));""")
+    assert got == {
+        'stillCurrent': True, 'fresh': [False, True, True], 'answer': failure or 2, 'old': failure or 2,
+        'kept': None if failure else 2, 'seen': seen and not failure, 'warm': not failure, 'pending': 0,
+    }
+
+
+@pytest.mark.parametrize('ineligible', ['ordinary', 'older revision', 'previous epoch', 'forgotten'])
+def test_delayed_whole_reply_still_needs_a_fresh_read_if_none_qualifies(client_modules, ineligible):
+    got = node(whole_state(client_modules) + app_function(client_modules, 'forgetWholeRead')
+        + app_function(client_modules, 'wholeRota') + f"const why={json.dumps(ineligible)};" + r"""
+known=2;
+const old=wholeRota('w');forgetWholeRead('w');
+const other=wholeRota('w',true,false,why!=='ordinary');
+if(why==='older revision')known=3;
+if(why==='previous epoch')scheduleEpoch++;
+if(why==='forgotten')forgetWholeRead('w');
+answers[0].resolve(rota(1));await new Promise(setImmediate);
+const fresh=sent.map(s=>!!s.options.fresh);
+answers[1].resolve(rota(known));await other;
+const kept=scheduleCache.drafts.size;
+if(answers[2])answers[2].resolve(rota(4));
+console.log(JSON.stringify({fresh,kept,answer:(await old).workspace.revision,
+  held:scheduleCache.drafts.get('w')?.workspace.revision,pending:wholeReads.size}));""")
+    assert got == {'fresh': [False, ineligible != 'ordinary', True], 'kept': 0, 'answer': 4, 'held': 4, 'pending': 0}
+
+
 @pytest.mark.parametrize('changed', [False, True])
 def test_window_parts_page_sessions_findings_and_coverage_and_reject_mixed_revisions(client_modules, changed):
     got = node(r"""

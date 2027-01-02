@@ -10,7 +10,7 @@ import json
 from datetime import date, timedelta
 from itertools import cycle, pairwise
 from statistics import median
-from time import perf_counter
+from time import perf_counter, thread_time
 
 import pytest
 from playwright.sync_api import expect
@@ -34,6 +34,7 @@ from .test_browser import (  # noqa: F401
 from .test_browser_frontend_budget import department  # noqa: F401 -- a fixture
 from .test_browser_rule_catalogue import flag
 from .test_browser_schedule import checked
+from .golden_worker_timings import observe_worker, phase_times
 
 pytestmark = [pytest.mark.browser, pytest.mark.wall_benchmark]
 LCP_MS = 2500
@@ -299,9 +300,15 @@ def test_golden_clinic_routes_and_consecutive_saves(browser, live_server, h, rec
 
 def run_worker(engine, kinds, record_property, name):
     """One real claim through process_one return, including persistence and cleanup, excluding queue delay."""
-    started = perf_counter()
-    assert process_one(engine, kinds=kinds)
-    record_property(name, round((perf_counter() - started) * 1000, 1))
+    with observe_worker(kinds) as marks:
+        cpu = thread_time()
+        started = perf_counter()
+        assert process_one(engine, kinds=kinds, recovered=lambda: marks.update(claim=perf_counter()))
+        ended = perf_counter()
+        cpu = thread_time() - cpu
+    record_property(name, round((ended - started) * 1000, 1))
+    for phase, ms in phase_times(marks, started, ended, cpu).items():
+        record_property(f'{name.removesuffix("_ms")}_{phase}_ms', ms)
 
 
 def worker_choices(page, shift, engine, record_property):

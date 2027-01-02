@@ -96,14 +96,18 @@ def test_why_window_follows_both_existing_currency_signals(draft, monkeypatch, e
     monkeypatch.setattr(events, 'projection_expiry', lambda *a: expiry)
     value = SimpleNamespace(workspace_id=workspace.id, expected_revision=workspace.revision)
     first = staffing.prepare_why(db, actor, value)
+    second = staffing.prepare_why(db, actor, value)
     assert first[0]['shifts'] == source['shifts']
-    assert staffing.prepare_why(db, actor, value) == first
+    assert ({k: v for k, v in second[0].items() if k != '_why_entry'}, second[1]) == (
+        {k: v for k, v in first[0].items() if k != '_why_entry'}, first[1])
     if expiry or hint:
         [entry] = staffing._WHY_SOURCE_CACHE.values()
+        assert second[0]['_why_entry'] is entry and first[0]['_why_entry'] is not entry
         assert entry['has_recurring_events'] and entry['event_window']
         staffing.occurrences_unchanged_since.assert_called_once()
         assert staffing._snapshot_event_window.call_count == staffing.domain_snapshot.call_count == 2
     else:
+        assert second[0]['_why_entry'] is first[0]['_why_entry']
         staffing.occurrences_unchanged_since.assert_not_called()
         staffing.domain_snapshot.assert_called_once()
         staffing._snapshot_event_window.assert_not_called()

@@ -749,10 +749,13 @@ def proposals(db, actor, workspaces):
     base = select(m.Job, superseded_flag(db, m.Job), result_state_column(db), reconciliation_column()).options(fields)
     if len(drafts) == 1:
         wid = next(iter(drafts))
-        rows = db.execute(base.where(
+        # SQLite can evaluate the correlated supersession checks for every row it sorts.
+        # Pick the ID first, then inspect just that run in the same statement.
+        latest = select(m.Job.id).where(
             m.Job.department_id == actor.department_id, m.Job.workspace_id == wid,
             m.Job.kind == 'generation', m.Job.status == 'succeeded'
-        ).order_by(m.Job.created_at.desc(), m.Job.seq.desc()).limit(1)).all()
+        ).order_by(m.Job.created_at.desc(), m.Job.seq.desc()).limit(1).correlate(None).scalar_subquery()
+        rows = db.execute(base.where(m.Job.id == latest)).all()
     else:
         ranked = select(m.Job.id, func.row_number().over(partition_by=m.Job.workspace_id,
             order_by=(m.Job.created_at.desc(), m.Job.seq.desc())).label('position')).where(

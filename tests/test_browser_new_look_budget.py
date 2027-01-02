@@ -174,11 +174,29 @@ def visible_ms(page, selector):
     return round(sample['end'] - sample['start'], 1)
 
 
+def record_tray(page, record_property, index, status=None):
+    """Use the same click and native time origin for the reads and visible actions."""
+    record_property(f'tray_{index}_ms', visible_ms(page, PUT))
+    times = page.evaluate("""status => {
+      const {start, end} = window.sample;
+      const reads = window.timings().filter(r => r.startTime >= start && r.responseEnd <= end);
+      const whole = reads.find(r => r.name.endsWith('?view=schedule'));
+      const post = reads.find(r => new URL(r.name).pathname === '/api/planner/fill-options');
+      const last = status && reads.filter(r => r.name.endsWith(status)).at(-1);
+      const ms = t => Math.round((t - start) * 10) / 10;
+      return {post_start: ms(post.startTime), post_end: ms(post.responseEnd),
+        ...(whole ? {whole_end: ms(whole.responseEnd)} : {}),
+        ...(last ? {last_status_before_dom: ms(last.responseEnd)} : {})};
+    }""", status)
+    for key, value in times.items():
+        record_property(f'tray_{index}_{key}_ms', value)
+
+
 def assign_twice(page, targets, record_property):
     saved = {}
     for index, shift in enumerate(targets, 1):
         watched_gap(page, shift).click()
-        record_property(f'tray_{index}_ms', visible_ms(page, PUT))
+        record_tray(page, record_property, index)
         saved[shift], _, _ = put_first(page, shift, record_property, index)
         everyone = page.locator('.wg-bench').get_by_role('button', name='Everyone', exact=True)
         if everyone.is_visible():
@@ -264,7 +282,7 @@ def worker_choices(page, shift, engine, record_property):
     try:
         run_worker(engine, INTERACTIVE_KINDS, record_property, 'fill_options_worker_ms')
         # A provisional page can offer a real choice. Keep that first time, then let the final ordering land.
-        record_property('tray_1_ms', visible_ms(page, PUT))
+        record_tray(page, record_property, 1, status)
         wait_until(page, lambda: replies and replies.pop(0).json()['job']['status'] == 'succeeded',
                    'The tray never received the completed candidate check')
         reads_settled(page)

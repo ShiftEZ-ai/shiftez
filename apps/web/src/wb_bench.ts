@@ -10,7 +10,7 @@ import {leavesGap,supervisedBy} from './planner_teams.js';
 import {describePerson,fullNameOf} from './person_label.js';
 import {leaveLayer} from './planner_people.js';
 import {absentFrom,isClosed,findingsNow} from './planner_logic.js';
-import {attendance,benchFill,coverOf,hourFacts,NOT_ALONE,restFact,rotaWords,shortRest,SHORT_REST,dutyColour,lacking,openPlaces,resolveQueue,roving,type Duty,type WeekHooks} from './planner_week.js';
+import {attendance,benchFill,prepareBenchFill,coverOf,hourFacts,NOT_ALONE,restFact,rotaWords,shortRest,SHORT_REST,dutyColour,lacking,openPlaces,resolveQueue,roving,type Duty,type WeekHooks} from './planner_week.js';
 import {leftToChoose,moreReasons,reasonLines,reasonsCut,sayFinding as findingWords} from './findings.js';
 import {rankOn} from './team_view.js';
 import {hourIcon,iconTile} from './wb_grid.js';
@@ -62,6 +62,12 @@ export function patchPeopleBench(root:HTMLElement,nextHost:BenchHost,affectedPeo
 }
 const shownPanel=()=>{const n=document.querySelector('.wg-bench');return n?redraws.get(n):undefined;};
 const redraw=()=>shownPanel()?.();
+/** A window still showing Everyone. The editable gap marker excludes locked, saving, closed and context sessions. */
+export function prepareGap(data:WorkspaceData,hit:HTMLElement,e:MouseEvent){
+  if(busy||place||cover||narrow()||!shownPanel()||e.button!==0||e.altKey||
+      !hit.matches('.wk-grid button.pchip.gap[data-open="fill"][data-shift][data-move-target]'))return;
+  return prepareBenchFill(data,hit.dataset.shift!,e);
+}
 /** Chooses the place to fill. False where no people panel is drawn: the session panel opens instead. */
 export function choosePlace(workspace:string,shift:string,replace=''):boolean{
   const draw=shownPanel();if(!draw||narrow())return false;
@@ -284,7 +290,7 @@ export function peopleBench(h:BenchHost,top?:number):HTMLElement{
     if(!place!.replace&&!place!.more&&!openPlaces(coverOf(live()).get(shift.id))&&needs(shift)==='Team lead'){
       grid.replaceChildren(el('div',{class:'wg-wait',role:'row'},el('span',{role:'gridcell'},'Every place is filled, and nobody on it leads the team. ',button('Choose team lead',()=>h.fill(shift),'secondary small'),' ',button('Add another person anyway',()=>another(shift.id),'ghost small'))));return;}
     if(busy===`${w.id}:${shift.id}`){grid.replaceChildren(waiting('Saving…'));return;}
-    const ask=benchFill(hooks,live().workspace as Row,shift,place!.replace,leaving?fullNameOf(people.get(leaving.person_id)):'');
+    const ask=benchFill(hooks,live(),shift,place!.replace,leaving?fullNameOf(people.get(leaving.person_id)):'');
     let final=false;const gap=!leaving&&!!openPlaces(coverOf(live()).get(shift.id)),need=needs(shift,place!.replace?(shift.participants as Row[]).find(p=>p.id===place!.replace):undefined);const key=`${w.id}:${shift.id}:${place!.replace}`;
     const put=(c:Row,result:Row,tone:'ok'|'warn')=>{
       const name=String(c.display_name||''),plan=c.supervision,pick=plan&&!plan.proposal&&plan.choices?.length>0;

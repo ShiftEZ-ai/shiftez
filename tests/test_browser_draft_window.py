@@ -10,7 +10,7 @@ from apps.worker.main import process_one
 from .browser_seed import authenticated, seeded
 from .conftest import TEST_PASSWORD
 from .test_browser import (PAGE_LOAD_MS, browser, expect_loaded, holding, live_server, navigate,  # noqa: F401
-                           new_context, open_app, planner_tool, reads_settled, sign_in, wait_held, wait_until)
+                           new_context, open_app, planner_tool, reads_settled, route_fetch, sign_in, wait_held, wait_until)
 from .test_browser_planner import needing_type
 from .test_be18_command_latency import edit, worker_up
 
@@ -237,6 +237,81 @@ def test_overlaps_read_whole_on_first_use(browser, live_server, h):
         held.release(pattern)
         expect(dialog).to_be_visible()
         assert whole_count(reads, rota) == 1, reads
+
+
+@pytest.mark.parametrize('case', ['open', 'displaced', 'changed_inputs', 'modifier', 'retry'])
+def test_week_gap_waits_to_show_one_matching_check(browser, live_server, window_rota, case):
+    w = window_rota
+    route = f"schedule/week/2026-10-04?edit={w['id']}&look=new"
+    with _open_route(browser, live_server, 'coordinator', w, route) as (page, reads), holding(page) as held:
+        gap = page.locator('#schedule-view .wk-grid button.gap[data-open="fill"][data-move-target]').first
+        expect(gap).to_be_visible()
+        expect(page.locator('.wg-bench')).to_be_attached()
+        assert whole_count(reads, w) == 0
+        shift = gap.get_attribute('data-shift')
+        pattern = whole_read(w)
+        held.hold(pattern)
+        posts = []
+
+        def record(request):
+            if urlsplit(request.url).path == '/api/planner/fill-options' and request.method == 'POST':
+                posts.append(request.post_data_json)
+
+        page.on('request', record)
+        actions = page.locator('.wg-bench :is(.wg-put,.wg-stop)')
+        if case == 'modifier':
+            gap.click(modifiers=['Control'])
+            wait_held(page, held[pattern])
+            assert not posts
+            held.release(pattern)
+            assert_feature(page, 'selection', w)
+            expect(actions).to_have_count(0)
+            assert not posts
+            return
+
+        # Let the synchronous answer arrive while the whole read is still held.
+        with page.expect_response(lambda r: urlsplit(r.url).path == '/api/planner/fill-options') as answer:
+            gap.click()
+        wait_held(page, held[pattern])
+        assert answer.value.status == 200 and answer.value.json()['candidates']
+        reads_settled(page, held[pattern])
+        expected = {'workspace_id': w['id'], 'shift_id': shift, 'expected_revision': w['revision']}
+        assert posts == [expected]
+        expect(actions).to_have_count(0)
+        expect(page.locator('.wk-panel')).to_have_count(0)
+        if case == 'displaced':
+            page.locator(CHIP).first.click()
+            held.release(pattern)
+            expect(page.locator('.wk-panel')).to_be_visible()
+            expect(actions).to_have_count(0)
+            # Choosing the gap anew cannot revive the displaced answer.
+            gap.click()
+        elif case == 'changed_inputs':
+            whole = held[pattern].pop()
+            response = route_fetch(whole)
+            payload = response.json()
+            payload['current_fingerprint'] = 'new-inputs'
+            check = '**/api/planner/fill-options*'
+            held.hold(check)
+            whole.fulfill(response=response, json=payload)
+            held.release(pattern)
+            wait_held(page, held[check])
+            expect(actions).to_have_count(0)
+            held.release(check)
+        elif case == 'retry':
+            held[pattern].pop().fulfill(status=502, json={
+                'error': {'code': 'READ_FAILED', 'message': 'Synthetic whole read failure'}})
+            held.release(pattern)
+            retry = page.locator('.toast.error').get_by_role('button', name='Retry')
+            expect(retry).to_be_visible()
+            expect(actions).to_have_count(0)
+            retry.click()
+        else:
+            held.release(pattern)
+        expect(page.locator('.wg-bench .wg-pbody:not([aria-busy=true]) .wg-put').first).to_be_visible()
+        reads_settled(page)
+        assert posts == [expected] * (1 if case == 'open' else 2)
+        assert whole_count(reads, w) == (2 if case == 'retry' else 1)
 
 
 def test_quick_repeat_presses_read_once_and_replay_once(browser, live_server, window_rota):

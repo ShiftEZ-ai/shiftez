@@ -17,7 +17,7 @@ from sqlalchemy.exc import InternalError, OperationalError
 
 from apps.api import data_crypto, models as m
 from apps.api.auth import PASSWORDS
-from apps.api.db import DatabaseWriteDeferred, DatabaseWriteTimeout, retry_write, transaction
+from apps.api.db import DatabaseWriteDeferred, DatabaseWriteTimeout, organisation_engine, retry_write, transaction
 from apps.api.errors import Problem
 from apps.api.services import announcements, mailboxes, score_check_provider as provider
 from apps.api.settings import Settings
@@ -25,9 +25,10 @@ from apps.worker import cover_alerts, email_delivery as email, main as worker, o
 from apps.worker.main import dispatch_batch, dispatch_pending
 from packages.contracts import schemas as s
 from .api_command_cases import DATA_KEY_ATTR
+from .background_readers import checked_worker_engine
 from .conftest import TEST_PASSWORD
 from .test_browser import live_server  # noqa: F401
-from .test_organisation_isolation import OTHER, READS, body, second_organisation, tenants  # noqa: F401
+from .test_organisation_isolation import OTHER, READS, body, digest, second_organisation, tenants  # noqa: F401
 from .test_postgres_roles import runtime  # noqa: F401
 from .test_pwa_push import browser_keys, ready  # noqa: F401
 
@@ -430,8 +431,76 @@ def test_a_mailbox_connected_in_one_organisation_cannot_send_for_the_other(tenan
     assert used == ["synthetic-refresh"]
 
 
-def test_an_ai_reading_uses_only_its_own_departments_key_and_file(tenants, monkeypatch):
+READING_CONNECTIONS = pytest.mark.parametrize("tenants,as_worker", [
+    pytest.param("sqlite", False, id="sqlite"),
+    pytest.param("postgres", False, id="postgres", marks=pytest.mark.postgres),
+    pytest.param("postgres", True, id="postgres-worker", marks=pytest.mark.postgres),
+], indirect=["tenants"])
+
+
+@READING_CONNECTIONS
+def test_sibling_files_and_reservations_are_unchanged_by_reading_recovery(tenants, as_worker, monkeypatch):
+    h, owner, _, sibling = tenants
+    engine = checked_worker_engine(h) if as_worker else owner
+    here, there, org = h.seed["department_id"], sibling["id"], h.seed["organisation_id"]
+    me = h.seed["identities"]["coordinator"]
+    monkeypatch.setattr(provider, "test_connection", lambda *_a, **_k: pytest.fail("No connection test was queued"))
+    monkeypatch.setattr(provider, "extract", lambda *_a, **_k: pytest.fail("No reading may be replayed"))
+    with transaction(owner, write=True) as db:
+        department = db.get(m.Department, here)
+        department.ai_enabled = department.score_check_enabled = True
+        profile = m.AiProviderProfile(department_id=here, name="Synthetic provider", kind="openai_chat",
+            base_url="https://provider.example.test/v1", model="synthetic", enabled=True,
+            key_ciphertext="synthetic", created_by=me)
+        batch = m.ScoreCheckImportBatch(department_id=here, created_by=me, status="reading")
+        db.add_all([profile, batch])
+        db.flush()
+        own, foreign = [m.ImportSource(department_id=dept, batch_id=batch.id, file_name="rota.png",
+            file_ref=m.uid(), format="png", sha256="a" * 64, status="reading") for dept in (here, there)]
+        db.add_all([own, foreign])
+        db.flush()
+        current, wrong = [m.ScoreCheckExtractionJob(department_id=here, profile_id=profile.id,
+            profile_revision=profile.revision, requested_by=me, kind="extraction", source_id=row.id,
+            privacy_acknowledged_at=m.now()) for row in (own, foreign)]
+        db.add_all([current, wrong])
+        db.flush()
+        own.extraction_job_id, foreign.extraction_job_id = current.id, wrong.id
+        current.state, current.claim_token = "running", m.uid()
+        current.lease_expires_at = m.now() + timedelta(minutes=1)
+        claim = {"id": current.id, "token": current.claim_token, "department_id": here, "organisation_id": org}
+        event = {"profile_id": profile.id, "kind": profile.kind, "model": profile.model,
+                 "attempt": 1, "file_sha256": own.sha256}
+        db.add(m.AiCall(department_id=there, actor_id=me, job_id=current.id, result="pending", **event))
+        current_id, wrong_id, batch_id, own_id = current.id, wrong.id, batch.id, own.id
+
+    before = digest(owner, org, [there])
+    scoped = organisation_engine(engine, org)
+    for outcome, code in (("started", "SCORE_PROVIDER_INTERRUPTED"), ("valid", "SCORE_PROVIDER_AUDIT")):
+        with pytest.raises(Problem) as refused:
+            reading._audit(scoped, claim, {**event, "result": outcome})
+        assert refused.value.code == code
+    with transaction(owner, write=True) as db:
+        db.get(m.ScoreCheckExtractionJob, current_id).lease_expires_at = m.now() - timedelta(seconds=1)
+    assert reading.process_one(engine, h.settings)
+    assert not reading.process_one(engine, h.settings)
+    assert digest(owner, org, [there]) == before
+    with transaction(owner) as db:
+        for ident, code in ((current_id, "SCORE_PROVIDER_INTERRUPTED"), (wrong_id, "SCORE_SOURCE_CHANGED")):
+            job = db.get(m.ScoreCheckExtractionJob, ident)
+            assert (job.department_id, job.requested_by, job.state, job.error_code) == (here, me, "failed", code)
+            assert job.result == {} and job.completed_at is not None and job.lease_expires_at is None
+        source = db.get(m.ImportSource, own_id)
+        assert (source.status, source.error_code) == ("failed", "SCORE_PROVIDER_INTERRUPTED")
+        assert db.get(m.ScoreCheckImportBatch, batch_id).status == "failed"
+        call = db.scalars(select(m.AiCall)).one()
+        assert (call.department_id, call.job_id, call.actor_id, call.profile_id) == (there, current_id, me, event["profile_id"])
+        assert (call.result, call.error_code, call.completed_at) == ("pending", None, None)
+
+
+@READING_CONNECTIONS
+def test_an_ai_reading_uses_only_its_own_departments_key_and_file(tenants, as_worker, monkeypatch):
     h, owner, other, _ = tenants
+    engine = checked_worker_engine(h) if as_worker else owner
     settings = Settings(environment="test", database_url=h.settings.database_url, **{DATA_KEY_ATTR: "17" * 32})
     monkeypatch.setattr(provider, "test_connection", lambda *_a, **_k: pytest.fail("No call may leave for a foreign key"))
     monkeypatch.setattr(provider, "extract", lambda *_a, **_k: pytest.fail("No file may leave for a foreign key"))
@@ -462,11 +531,18 @@ def test_an_ai_reading_uses_only_its_own_departments_key_and_file(tenants, monke
         db.add_all(jobs); db.flush()
         source.extraction_job_id = jobs[1].id
         ids = [job.id for job in jobs]
+    before = digest(owner, h.seed["organisation_id"], [here])
     for _ in ids:
-        assert reading.process_one(owner, settings)
+        assert reading.process_one(engine, settings)
+    assert not reading.process_one(engine, settings)
+    assert digest(owner, h.seed["organisation_id"], [here]) == before
     with transaction(owner) as db:
-        assert [(db.get(m.ScoreCheckExtractionJob, ident).state, db.get(m.ScoreCheckExtractionJob, ident).error_code) for ident in ids] == [
-            ("failed", "SCORE_PROVIDER_DISABLED"), ("failed", "SCORE_SOURCE_CHANGED")]
+        test, extraction = (db.get(m.ScoreCheckExtractionJob, ident) for ident in ids)
+        for job, code in ((test, "SCORE_PROVIDER_DISABLED"), (extraction, "SCORE_SOURCE_CHANGED")):
+            assert (job.department_id, job.requested_by, job.state, job.error_code) == (there, me, "failed", code)
+            assert job.completed_at is not None and job.lease_expires_at is None
+        assert test.result == {"ok": False, "message": "Connection test failed. Check the provider settings."}
+        assert extraction.result == {}
         assert db.scalar(select(m.AiCall.id)) is None
 
 

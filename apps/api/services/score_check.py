@@ -44,9 +44,28 @@ def _planner(actor):
     return replace(actor, roles=actor.roles | {'coordinator'}) if actor.permits('admin') else actor
 
 
+def reading_matches(job, source):
+    return (job is not None and job.kind == 'extraction' and source is not None
+            and job.department_id == source.department_id and job.source_id == source.id
+            and source.extraction_job_id == job.id)
+
+
+def _in_batch(model, batch):
+    return (model.department_id == batch.department_id) & (model.batch_id == batch.id)
+
+
+def _active_sources(batch):
+    return select(m.ImportSource).where(_in_batch(m.ImportSource, batch), m.ImportSource.removed_at.is_(None))
+
+
 def _sources(db, batch):
-    return list(db.scalars(select(m.ImportSource).where(m.ImportSource.batch_id == batch.id, m.ImportSource.removed_at.is_(None))
-                           .order_by(m.ImportSource.created_at, m.ImportSource.id)))
+    return list(db.scalars(_active_sources(batch).order_by(m.ImportSource.created_at, m.ImportSource.id)))
+
+
+def _gap_source(db, batch, gap):
+    source = db.scalar(_active_sources(batch).where(m.ImportSource.id == gap['source_id']))
+    require(source is not None, 'NOT_FOUND', 'File not found', 404)
+    return source
 
 
 def extraction_context(db, actor, source, *, dated_people=False, match_day=None):
@@ -388,7 +407,7 @@ def refresh(db, batch):
 
 def _decisions(db, batch):
     return {r.gap_id: r for r in db.scalars(select(m.ScoreCheckGapDecision).where(
-        m.ScoreCheckGapDecision.batch_id == batch.id, m.ScoreCheckGapDecision.undone_at.is_(None))
+        _in_batch(m.ScoreCheckGapDecision, batch), m.ScoreCheckGapDecision.undone_at.is_(None))
         .order_by(m.ScoreCheckGapDecision.created_at, m.ScoreCheckGapDecision.id))}
 
 
@@ -494,8 +513,8 @@ def _read_files(db, actor, batch, files, settings, *, group='', starts_on=None, 
     profile = scoped(db, m.AiProviderProfile, batch.profile_id, actor) if batch.use_ai else None
     if profile:
         require(batch.profile_revision == profile.revision, 'STALE_REVISION', 'The provider changed; acknowledge it again', 409)
-    total = db.scalar(select(func.coalesce(func.sum(func.length(m.ImportSource.content)), 0)).where(m.ImportSource.batch_id == batch.id))
-    count = db.scalar(select(func.count()).select_from(m.ImportSource).where(m.ImportSource.batch_id == batch.id))
+    total, count = db.execute(select(func.coalesce(func.sum(func.length(m.ImportSource.content)), 0), func.count())
+                              .where(_in_batch(m.ImportSource, batch))).one()
     require(count + len(files) <= s.SCORE_CHECK_LIMITS['files'], 'UPLOAD_LIMIT', 'This import has too many files', 413)
     for file in files:
         try:
@@ -637,7 +656,7 @@ def decide(db, actor, command, settings):
     if target:
         cls = {'person': m.Person, 'duty_code': m.AssignmentType, 'clinic': m.Service, 'location': m.Location}[gap['entity_kind']]
         if cls is m.Person:
-            source = db.get(m.ImportSource, gap['source_id'])
+            source = _gap_source(db, batch, gap)
             days = person_match_days(_effective_extraction(source, decisions).get('assignments', []))
             require(target in {p['id'] for p in extraction_context(db, actor, source,
                     match_day=days.get(gap['as_written']))['people']},
@@ -656,7 +675,7 @@ def decide(db, actor, command, settings):
             permission='score_check.add_missing')
         target = result['record']['id']
     if value.action == 'resolve':
-        source = db.get(m.ImportSource, gap['source_id'])
+        source = _gap_source(db, batch, gap)
         assignment = s.ScoreCheckCellReading.model_validate(value.replacement).model_dump(mode='json')
         require(assignment['file_ref'] == source.file_ref and assignment['cell_ref'] in gap['cell_refs'],
                 'EXTRACTION_CELL', 'Resolve the original unreadable cell')

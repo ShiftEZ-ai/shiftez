@@ -140,6 +140,8 @@ def _restore_reading(db, source):
     if source.status != 'reading' or source.extraction:
         return False
     job = db.get(m.ScoreCheckExtractionJob, source.extraction_job_id) if source.extraction_job_id else None
+    if not score_check.reading_matches(job, source):
+        job = None
     if job is not None and job.state in {'queued', 'running'}:
         return False
     source.status = 'failed'

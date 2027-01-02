@@ -4,11 +4,12 @@ from collections import Counter
 from email import message_from_string, policy
 
 import pytest
-from sqlalchemy import select, text
+from sqlalchemy import select
 
 from apps.api import models as m
 from apps.api.db import transaction
 from apps.worker import email_delivery, main as worker, push_delivery
+from .background_readers import checked_worker_engine
 from .test_organisation_isolation import OTHER, second_organisation
 from .test_organisation_isolation_background import also_there, availability_event, notices, relays, signed_in
 from .test_postgres_roles import runtime
@@ -20,13 +21,7 @@ pytestmark = pytest.mark.postgres
 @pytest.fixture(name="h")
 def runtime_api(runtime):
     """The shared push setup and every sign-in use the API login. Check the worker's real connection too."""
-    with runtime.worker_engine.connect() as db:
-        role, login, privileged = db.execute(text(
-            "SELECT current_user, session_user, rolsuper OR rolbypassrls OR rolcreaterole OR rolcreatedb "
-            "FROM pg_roles WHERE rolname = current_user"
-        )).one()
-    assert role == login == runtime.worker_role != runtime.api_role
-    assert not privileged
+    checked_worker_engine(runtime)
     return runtime
 
 

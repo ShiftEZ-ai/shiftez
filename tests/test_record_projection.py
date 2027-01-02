@@ -70,8 +70,8 @@ def test_a_kept_column_list_holds_model_columns_and_nothing_of_a_tenant(harness,
 
     monkeypatch.setattr(serialization, '_record_projection', recorded)
     draft = harness.shift(harness.workspace())['workspace']
-    for path in (f'/api/workspaces/{draft["id"]}', '/api/home', '/api/audit'):
-        harness.get('coordinator', path)
+    for role, path in (('coordinator', f'/api/workspaces/{draft["id"]}'), ('coordinator', '/api/home'), ('auditor', '/api/audit')):
+        harness.get(role, path)
     assert {'people', 'policies', 'memberships', 'availability'} <= kept.keys()
     for name, (columns, sqlite, ((source, encoded), _)) in kept.items():
         assert type(sqlite) is bool

@@ -42,7 +42,9 @@ def files(page, data, layout, chosen):
     expect(dialog.locator('.export-preview .export-page').first).to_be_visible()  # its own pages, never the interactive page's card
     with page.expect_download() as got:
         save.click()
-    png = hashlib.sha256(Path(got.value.path()).read_bytes()).hexdigest()
+    image = Path(got.value.path()).read_bytes()
+    assert image.startswith(b'\x89PNG\r\n\x1a\n'), got.value.suggested_filename
+    png = hashlib.sha256(image).hexdigest()
     page.goto('http://export.test/')
     page.evaluate(OPEN, {'data': data, 'layout': layout, 'chosen': chosen})
     expect(dialog.locator('.export-preview .export-page').first).to_be_visible()

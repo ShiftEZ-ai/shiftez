@@ -4,12 +4,71 @@ alter them, or a sign-out, asks again (the real compiled fairness.ts and api.ts 
 import json
 import subprocess
 
+import pytest
+
 from .test_client_autoschedule_live import GLOBALS
 from .test_client_empty_picker_next_steps import run
+from .test_client_fairness_footer import FAIRNESS_FOOTER_DOM, _run_node
 
 DIST = '/api/fairness/distribution?starts_on=2026-10-01&ends_on=2026-11-01&metric=duties'
 AIMED = '/api/fairness/distribution?starts_on=2026-10-01&ends_on=2026-11-01&goal_id=g1&workspace_id=w1'
 GOALS = '/api/fairness/goals?starts_on=2026-10-01&ends_on=2026-11-01'
+
+
+@pytest.mark.parametrize(('action', 'expected'), [
+    ('detach', []),
+    ('reset', []),
+    ('detach-and-reset', []),
+    ('period', ['/api/fairness/goals?starts_on=2026-08-01&ends_on=2026-12-01&workspace_id=w1']),
+    ('month', ['/api/fairness/goals?starts_on=2025-11-01&ends_on=2026-12-01&workspace_id=w2']),
+    ('fallback', ['/api/fairness/goals?starts_on=2025-11-01&ends_on=2026-12-01']),
+])
+def test_only_the_live_fairness_draw_continues_from_a_held_rota_lookup(client_modules, action, expected):
+    api, fairness = ((client_modules / name).as_uri() for name in ('api.js', 'fairness.js'))
+    got = _run_node(FAIRNESS_FOOTER_DOM + f"""
+const api=await import({json.dumps(api)}),fx=await import({json.dumps(fairness)}),action={json.dumps(action)};
+""" + r"""
+globalThis.Date=class extends Date{constructor(...args){super(...(args.length?args:['2026-10-15T12:00:00Z']));}};
+const pane=document.createElement('div'),home=Promise.withResolvers(),sent=[];
+document.body.append(pane);
+const oct={id:'w1',name:'October',starts_on:'2026-10-01',ends_on:'2026-11-01',status:'published'};
+const nov={...oct,id:'w2',name:'November',starts_on:oct.ends_on,ends_on:'2026-12-01'};
+globalThis.fetch=async path=>{
+  sent.push(path);
+  if(path.startsWith('/api/table-views'))return json({views:[]});
+  if(path.startsWith('/api/home/rotas')){
+    await home.promise;
+    if(action==='fallback')return new Response(null,{status:400});
+    return json({workspaces:[path.includes('start=2026-11-01')?nov:oct]});
+  }
+  if(path.startsWith('/api/fairness/goals'))return json({workspace:action==='month'?nov:oct,goals:[],score_trend:[]});
+  if(path.startsWith('/api/fairness/distribution'))return json({people:[],unit:'duties',metric:'duties',basis:'reference'});
+  return json({rows:[],cols:[],cells:[]});
+};
+await fx.fairnessPage(ctx,pane,{});
+await settle();
+if(action.includes('detach'))pane.remove();
+if(action.includes('reset'))api.clearSessionState();
+if(action==='month')pane.querySelector('[aria-label="Next month"]').click();
+if(action==='period'){
+  const input=pane.querySelector('[name=Period]');
+  input.value='last_3_months';input.dispatchEvent(new Event('change'));
+}
+const before=sent.length,busy=()=>pane.querySelector('[data-section=distribution]').getAttribute('aria-busy');
+const held=busy(),homes=sent.filter(p=>p.startsWith('/api/home/rotas')).length;
+const premature=sent.filter(p=>p.startsWith('/api/fairness/goals'));
+home.resolve();await settle();
+console.log(JSON.stringify({held,homes,premature,after:sent.slice(before),busy:busy(),
+  ready:pane.querySelector('.fx-page').dataset.ready==='true',failures}));
+process.exit(0);
+""")
+    assert got['held'] == 'true'
+    assert got['homes'] == (2 if action == 'month' else 1)
+    assert got['premature'] == []
+    assert got['after'] == expected
+    assert got['ready'] is bool(expected)
+    assert got['busy'] == (None if expected else 'true')
+    assert got['failures'] == []
 
 
 def test_a_rebuilt_insights_page_shares_each_read_until_a_change_can_alter_it(client_modules):

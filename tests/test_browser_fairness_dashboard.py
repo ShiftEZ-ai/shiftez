@@ -9,7 +9,7 @@ from .conftest import sqlite_harness
 from .legend_guard import assert_legend_matches
 from apps.api import models as m
 from apps.api.db import transaction
-from .test_browser import browser, live_server, sign_in, navigate, condition, wait_held, planner_tool, route_fetch, fonts_ready  # noqa: F401
+from .test_browser import browser, live_server, sign_in, navigate, condition, wait_held, planner_tool, route_fetch, fonts_ready, pause_clock  # noqa: F401
 from .test_fairness import goal, session
 from .test_overtime_offered_api import offer
 
@@ -324,6 +324,32 @@ def test_custom_dates_reload_once_they_rest(browser, published_server):
         expect(until).to_have_value('Wed 31 Oct 2029')
         assert len(reads) == 2 and 'ends_on=2029-11-01' in reads[1], reads
     finally:
+        context.close()
+
+
+def test_a_replaced_date_field_cannot_cancel_the_new_measure(browser, published_server):
+    context, page = sign_in(browser, published_server, 'coordinator', route='insights/fairness')
+    held = []
+    try:
+        october(page)
+        pause_clock(page)
+        page.route('**/api/fairness/distribution?**metric=hours**', lambda route: held.append(route))
+        # A date change without focus queues the check without a blur applying it immediately.
+        page.get_by_label('Until (included)', exact=True).evaluate("""field => {
+            field.value = '2026-09-01'; field.dispatchEvent(new Event('input', {bubbles: true}));
+        }""")
+        page.get_by_label('Measure', exact=True).select_option('hours')
+        wait_held(page, held)
+        page.clock.run_for(400)
+        page.clock.resume()
+        expect(page.locator('[data-section=people]')).to_have_attribute('aria-busy', 'true')
+        held[0].continue_()
+        rows = section(page, 'distribution').locator('.fx-drow')
+        expect(rows).to_have_count(3)
+        expect(rows.filter(has_text='Staff 01').locator('.fx-val')).to_have_text('12')
+        expect(page.get_by_label('Until (included)', exact=True)).to_have_value('Sat 31 Oct 2026')
+    finally:
+        page.unroute_all(behavior='ignoreErrors')
         context.close()
 
 

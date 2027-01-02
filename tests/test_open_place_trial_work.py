@@ -5,6 +5,7 @@ import pytest
 
 from packages.domain import candidate_evidence, patterns, validation
 from tests.test_fix_list_open_place_limits import _policy, _snapshot, _uid, _weekends_policy
+from tests.test_supervision_continuity import _continuity_data, _uid as continuity_uid
 
 WARN_ONLY = {
     'Rest together': {'kind': 'days_off_run', 'minimum': 2},
@@ -102,3 +103,24 @@ def test_an_errors_only_check_has_every_error_of_the_full_check():
     assert stopping(errors) == stopping(full)
     assert 'QUOTA_ABOVE_MAXIMUM' in {row['code'] for row in stopping(full)}
     assert errors['warning_count'] < full['warning_count']
+
+
+@pytest.mark.parametrize('severities', [('mandatory',), ('advisory', 'mandatory'), ('advisory',)], ids='+'.join)
+def test_an_errors_only_check_keeps_mandatory_supervision_continuity(h, severities):
+    """One pairing in the first week leaves the trainee's later four-week windows without their supervisor."""
+    day = '2027-01-02'
+    data, *_ = _continuity_data(h, shift_days=[day], pre_pairs={day: continuity_uid('sup', 1)}, rotations=[
+        {'rotation_type_id': _uid('rotation-type'), 'starts_on': '2027-01-01', 'ends_on': '2027-04-01'}])
+    [rule] = data['policies']
+    data['policies'] = [{**rule, 'id': _uid(f'continuity-{severity}'), 'name': f'Continuity {severity}',
+                         'definition': {**rule['definition'], 'severity': severity}} for severity in severities]
+    full, errors = ([row for row in validation.finding_observations(
+        validation.evaluate(data, explain_findings=False, _errors_only=only))
+        if row['code'] == 'SUPERVISION_CONTINUITY'] for only in (False, True))
+    assert {(row['rule_id'], row['severity']) for row in full} == {
+        (_uid(f'continuity-{severity}'), 'error' if severity == 'mandatory' else 'warning') for severity in severities}
+
+    def stopping(rows):
+        return [row for row in rows if row['severity'] == 'error']
+    assert stopping(errors) == stopping(full)
+    assert len(stopping(errors)) == severities.count('mandatory')

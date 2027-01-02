@@ -4,6 +4,7 @@ import {REASON_LIMITS,type Command,type CatalogueConflictDetails,type TimelineCo
 import {routeHash} from './routes.js';
 import {busyAs} from './loading.js';
 import {CHECK_AGAIN} from './rule_check_api.js';
+import {completeDateEntries} from './date_set_entries.js';
 import {dockPanel} from './side_panel.js';
 import type {Row} from './types.js';
 
@@ -11,6 +12,52 @@ export type Impact={count?:number;sessions?:Row[]};
 export type Impacts={published_impact?:Impact;draft_impact?:Impact;cover_limited?:boolean};
 type SavedConfiguration=CatalogueConflictDetails & Row & Impacts & {staffing_proposal?:unknown;message?:string};
 type PreviewBinding={source_fingerprint:string};
+const INCOMPLETE_DATE_CHECK='The date check was incomplete. Check again before saving.';
+
+function completeFindingChanges(i:Row){
+  // finding_index expands grouped children, collapses duplicate outcomes and excludes re-citations
+  // from the change lists. Compare their own counts, never the difference of visible totals.
+  const indexed=i.introduced_count!==undefined||i.resolved_count!==undefined;
+  if(indexed&&(i.introduced_count!==i.introduced.length||i.resolved_count!==i.resolved.length))return false;
+  const report=i.proposed_validation;
+  if(report&&(report.error_count!==i.after_error_count||report.warning_count!==i.after_warning_count))return false;
+  const explained=(from:'before'|'after',to:'before'|'after',changes:Row[])=>{
+    const errors=i[from+'_error_count'],warnings=i[from+'_warning_count'];
+    const nextErrors=i[to+'_error_count'],nextWarnings=i[to+'_warning_count'];
+    const has=(severity:string)=>changes.some(f=>f.severity===severity);
+    if(!nextErrors&&(has('error')||!nextWarnings&&has('warning')))return false;
+    // A warning can be grouped under an existing mandatory conflict. Without indexed counts
+    // (older servers), require direct evidence of any increase in the corresponding list.
+    return (nextErrors<=errors||has('error')||indexed&&errors>0)&&
+      (nextWarnings<=warnings||has('warning')||indexed&&(errors>0||warnings>0));
+  };
+  return explained('before','after',i.introduced)&&explained('after','before',i.resolved);
+}
+
+function completeDatePreview(result:Row,c:Command){
+  const count=(n:number)=>Number.isSafeInteger(n)&&n>=0;
+  const findings=(list:unknown)=>Array.isArray(list)&&list.every(f=>typeof f?.message==='string'&&!!f.message.trim()&&
+    (f.severity==='error'||f.severity==='warning'||f.severity==='info'));
+  const proposed=result?.proposed;
+  const copying=c.kind==='date_set.copy_next_year';
+  if(copying){
+    const source=result?.copy_source;
+    if(!c.target_id||source?.id!==c.target_id||source.revision!==c.expected_revision||source.year!==c.payload?.year||
+       proposed?.id===c.target_id||proposed?.active!==true||typeof proposed.name!=='string'||!proposed.name||
+       (c.payload?.name&&proposed.name!==c.payload.name))return false;
+  }
+  return result?.preview===true&&result.committed===false&&result.contract==='catalogue-impact-v1'&&
+    typeof result.source_fingerprint==='string'&&/^[a-f0-9]{64}$/.test(result.source_fingerprint)&&
+    result.partial===false&&count(result.workspace_count)&&count(result.session_count)&&
+    typeof proposed?.id==='string'&&!!proposed.id&&completeDateEntries(proposed.entries,copying)&&
+    (copying||c.kind==='catalogue.create'?result.before===null&&proposed.revision===1:
+      !!c.target_id&&result.before?.id===c.target_id&&result.before.revision===c.expected_revision&&
+      proposed.id===c.target_id&&proposed.revision===result.before.revision+1)&&
+    Array.isArray(result.impacts)&&result.impacts.length<=result.workspace_count&&result.impacts.every((i:Row)=>
+      typeof i?.workspace_id==='string'&&typeof i.name==='string'&&typeof i.status==='string'&&
+      [i.before_error_count,i.after_error_count,i.before_warning_count,i.after_warning_count].every(count)&&
+      findings(i.introduced)&&findings(i.resolved)&&completeFindingChanges(i));
+}
 
 export function coverLines(r:Impacts, zone=departmentTimeZone(), committed=false){
   // SW-24: name the person once and show each duty and its time. Extra rows open in place.
@@ -46,16 +93,17 @@ export function notifyPublishedImpact(message:string,result?:Impacts,kind:'grant
 }
 
 export function coverConfirmation(title:string,description:string,label:string,read:(reason:string)=>Command,onSaved:(result:Row&Impacts)=>void|Promise<void>,
-  options:{requireReason?:boolean;armed?:boolean;verb?:string}={}){
+  options:{requireReason?:boolean;armed?:boolean;verb?:string;intro?:Node;ready?:()=>Promise<unknown>}={}){
   const requireReason=options.requireReason!==false;
   const d=formDialog(title,description,form=>{
+    if(options.intro)form.append(options.intro);
     const reason=area('Reason','');reason.input.maxLength=REASON_LIMITS.max;
     if(requireReason){reason.input.required=true;reason.input.minLength=REASON_LIMITS.min;}
     else reason.input.placeholder='Optional note, recorded in the history';
     form.append(reason.wrap);
     let result:(Row&Impacts)|undefined;
     const save=configurationImpact(form,()=>read(reason.input.value.trim()),{cover:true,onSaved:reply=>{result=reply;}});
-    return async()=>{await save();if(result)await onSaved(result);};
+    return async()=>{if(options.ready)await options.ready();await save();if(result)await onSaved(result);};
   },label);
   if(options.armed){const submit=d.dialog.querySelector<HTMLButtonElement>('button[type=submit]');if(submit)armed(submit,`Confirm ${(options.verb||label).toLowerCase()}?`);}
   return d;
@@ -77,21 +125,26 @@ function leaveClashes(found:TimelineConflict[]){
     'warning',{label:'Open timeline',run:()=>{location.hash=routeHash('programmes',['board']);}});
 }
 
-/** A cover loss needs a current, fingerprint-bound preview. Routine catalogue previews are optional. */
+/** Cover losses and shared date edits need a current, fingerprint-bound preview. */
 export function configurationImpact(form:HTMLFormElement,read:()=>Command|Command[],{
-  cover=false,previous,names,finalize=c=>c,onSaved,series,
-}:{cover?:boolean;previous?:Row;names?:()=>string[];finalize?:(c:Command)=>Command;onSaved?:(result:SavedConfiguration)=>void;
-   series?:{confirmed:(token:string)=>Promise<boolean>;refused:(error:unknown)=>boolean}}={}){
+  cover=false,previous:was,names,finalize=c=>c,onSaved,series,stale,
+}:{cover?:boolean;previous?:Row|(()=>Row|undefined);names?:()=>string[];finalize?:(c:Command)=>Command;onSaved?:(result:SavedConfiguration)=>void;
+   series?:{confirmed:(token:string)=>Promise<boolean>;refused:(error:unknown)=>boolean};
+   /** The record moved on while the form was open: true when the form now shows it (two_editors.ts). */stale?:(error:unknown)=>Promise<boolean>}={}){
   // A catalogue edit can also end or shorten a record (catalogue_preview.ends_record).
-  const needsCover=(values:Command[])=>cover||!!previous&&values.some(({payload})=>{
+  const before=()=>typeof was==='function'?was():was;
+  const needsCover=(values:Command[])=>{const previous=before();return cover||!!previous&&values.some(({payload})=>{
     const next=(payload?.value||{}) as Row;
     return ['active','department_available'].some(k=>previous[k]!==false&&next[k]===false)
       ||['ends_on','inactive_from'].some(k=>next[k]&&(!previous[k]||next[k]<previous[k]))
       ||previous.starts_on&&next.starts_on>previous.starts_on;
-  });
+  });};
   const output=el('div',{class:'configuration-impact-output','aria-live':'polite'});
   const many=()=>{const r=read();return Array.isArray(r)?r:[r];};
+  const changesDates=(c:Command)=>c.kind.startsWith('date_set.')||
+    (c.kind==='catalogue.create'||c.kind==='catalogue.update')&&c.payload?.catalogue==='date_sets';
   let captured='',previews:PreviewBinding[]=[],harmless=false;
+  const clearPreview=()=>{captured='';previews=[];harmless=false;};
   const show=(result:any,into:HTMLElement)=>{
     if(result.cover_preview&&result.published_impact)into.append(...coverLines(result));
     if(result.staffing_approval_required)
@@ -159,9 +212,10 @@ export function configurationImpact(form:HTMLFormElement,read:()=>Command|Comman
   };
   setState('idle',false);
   async function calculateNow(asked:boolean){
+    clearPreview();
     const version=inputVersion,values=many(),body=JSON.stringify(values),labels=names?.()||[];
     const recheckFocused=asked&&document.activeElement===calculate;
-    calculate.disabled=true;captured='';previews=[];harmless=false;
+    calculate.disabled=true;
     if(!values.length){output.replaceChildren(note('Choose at least one person first.','warning'));setState('findings',false);calculate.disabled=false;return;}
     // The result never shrinks the form under the pointer (an armed button above would move away): the space it
     // took is kept until the values change. Checking is one line, like the plainest result.
@@ -185,14 +239,10 @@ export function configurationImpact(form:HTMLFormElement,read:()=>Command|Comman
           setState('error',true);return;
         }
       }
+      if(results.some((r,i)=>changesDates(values[i])&&!completeDatePreview(r,values[i]))){
+        output.replaceChildren(note(INCOMPLETE_DATE_CHECK,'warning'));setState('error',true);return;}
       if(results.some(r=>r.cover_preview&&r.partial)){
         output.replaceChildren(note('The full duty impact could not be checked. Nothing has been saved.','warning'));setState('error',true);return;}
-      captured=body;previews=results.map(({source_fingerprint})=>({source_fingerprint}));
-      // Nothing to read: no rota checked partly, no new conflict or warning. Save may go ahead on the click that asked.
-      harmless=results.every(r=>!r.partial&&!r.cover_limited&&!r.published_impact?.count&&!r.draft_impact?.count
-        &&(!r.impacts||r.impacts.every((i:any)=>!i.introduced.length)));
-      const noPublishedCoverLoss=results.every(r=>r.cover_preview&&!r.cover_limited&&r.published_impact?.count===0);
-      form.dispatchEvent(new CustomEvent('impact-calculated',{detail:{noPublishedCoverLoss,asked}}));
       output.replaceChildren();
       if(results.length===1)show(results[0],output);
       else{
@@ -205,8 +255,18 @@ export function configurationImpact(form:HTMLFormElement,read:()=>Command|Comman
         if(!cover)output.append(el('p',{class:'configuration-impact-status'},'No rota changes found.'));
         setState('clean',false);
       }
+      // Publish the binding only once the entire comparison rendered successfully.
+      harmless=results.every((r,n)=>!r.partial&&!r.cover_limited&&!r.published_impact?.count&&!r.draft_impact?.count
+        &&(!changesDates(values[n])||r.impacts.every((i:Row)=>i.after_error_count<=i.before_error_count&&i.after_warning_count<=i.before_warning_count))
+        &&(!r.impacts||r.impacts.every((i:any)=>!i.introduced.length)));
+      previews=results.map(({source_fingerprint})=>({source_fingerprint}));
+      captured=body;
+      const noPublishedCoverLoss=results.every(r=>r.cover_preview&&!r.cover_limited&&r.published_impact?.count===0);
+      form.dispatchEvent(new CustomEvent('impact-calculated',{detail:{noPublishedCoverLoss,asked}}));
     }catch(error){
+      clearPreview();
       if(version!==inputVersion||JSON.stringify(many())!==body){output.replaceChildren();setState('idle',false);return;}
+      if(await stale?.(error)){output.replaceChildren();setState('idle',false);return;}
       series?.refused(error);output.replaceChildren(note((error as Error).message,'error',error));setState('error',true);
     }
     finally{
@@ -223,19 +283,19 @@ export function configurationImpact(form:HTMLFormElement,read:()=>Command|Comman
     output.style.removeProperty('min-height');
     if(captured||section.getAttribute('data-impact-state')==='error'){
       const hadVisible=!section.hidden;
-      captured='';previews=[];
+      clearPreview();
       if(cover&&hadVisible){output.replaceChildren(note('Values changed: working out the impact again.'));setState('checking',false);}
       else{output.replaceChildren();setState('idle',false);}
     }
-    if(cover||previous)soon();};
+    if(cover||before())soon();};
   form.addEventListener('input',invalidate);form.addEventListener('change',invalidate);
   // A change on the other side of a booking can invalidate even an unchanged proposal.
-  if(series)form.addEventListener('configuration-inputs-changed',()=>{inputVersion++;captured='';previews=[];invalidate();});
+  if(series)form.addEventListener('configuration-inputs-changed',()=>{inputVersion++;clearPreview();invalidate();});
   if(cover)soon();
   return async()=>{
     // The form's busy Save (dom.ts formInto) says the step it is on, as the status line here does: checking, then saving.
     const values=many(),submit=form.querySelector<HTMLButtonElement>('button[type=submit][aria-busy]');
-    const required=needsCover(values);
+    const required=needsCover(values)||values.some(changesDates);
     if(required&&(!previews.length||JSON.stringify(values)!==captured)){
       // Save before the impact was shown (or while it was still being worked out, as on a slow server right after the
       // last keystroke): work it out now. A harmless result for exactly these values saves on this same click; anything
@@ -248,9 +308,14 @@ export function configurationImpact(form:HTMLFormElement,read:()=>Command|Comman
     busyAs(submit);
     let n=0;const clashes:TimelineConflict[]=[];let staffingMessage='';
     for(const [i,value] of values.entries()){
-      // Only cover changes bind a preview. Each prior write changes its shared inputs.
+      // Each prior write changes the shared inputs of the next preview.
       try{
-        const preview=!required?undefined:i===0?previews[0]:await request<PreviewBinding>('/api/catalogue/preview',{method:'POST',body:JSON.stringify(value)});
+        let preview=required?previews[i]:undefined;
+        if(required&&i>0){
+          const refreshed=await request<Row&PreviewBinding>('/api/catalogue/preview',{method:'POST',body:JSON.stringify(value)});
+          if(changesDates(value)&&!completeDatePreview(refreshed,value))throw new Error(INCOMPLETE_DATE_CHECK);
+          preview=refreshed;
+        }
         const sent=finalize(value);
         const saved=await command<SavedConfiguration>(sent.kind,
           sent.payload,sent.target_id??undefined,sent.expected_revision??undefined,preview?.source_fingerprint);
@@ -261,12 +326,12 @@ export function configurationImpact(form:HTMLFormElement,read:()=>Command|Comman
       }
       catch(e){
         if(series?.refused(e)||e instanceof ApiError&&e.code==='STALE_PREVIEW'){
-          captured='';previews=[];
+          clearPreview();
           output.replaceChildren(el('p',{class:'configuration-impact-status'},'Impact preview is out of date.'));
           setState('stale',true);
         }
-        if(values.length===1)throw e;
-        captured='';previews=[];leaveClashes(clashes);throw new Error(`${n} of ${values.length} saved. Stopped: ${(e as Error).message}`);
+        if(values.length===1){if(await stale?.(e))throw new Error('');throw e;}
+        clearPreview();leaveClashes(clashes);throw new Error(`${n} of ${values.length} saved. Stopped: ${(e as Error).message}`);
       }
     }
     leaveClashes(clashes);

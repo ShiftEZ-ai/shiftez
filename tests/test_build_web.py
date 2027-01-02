@@ -65,18 +65,20 @@ def stand_in_build(tmp_path, cycles=()):
         encoding="utf-8")
     (tmp_path / "package-lock.json").write_text(
         json.dumps({"packages": {"node_modules/typescript": {"version": "9.9.9"}}}), encoding="utf-8")
-    compiler = tmp_path / "node_modules/typescript/bin/tsc"
-    compiler.parent.mkdir(parents=True)
-    compiler.write_text("", encoding="utf-8")
+    compiler_pkg = tmp_path / "node_modules/typescript/package.json"
+    compiler_pkg.parent.mkdir(parents=True)
+    compiler_pkg.write_text(json.dumps({"version": "9.9.9"}), encoding="utf-8")
     (tmp_path / "apps/web/public").mkdir(parents=True)
     (tmp_path / "apps/web/public/index.html").write_text("<!doctype html>\n", encoding="utf-8")
     (tmp_path / "apps/web/tsconfig.json").write_text("{}", encoding="utf-8")
     stubs = tmp_path / "bin"
     stubs.mkdir()
     node = stubs / "node"
-    # A stand-in compiler: report the pinned version, then create the output folder, the last argument.
-    node.write_text('#!/bin/sh\nif [ "$2" = --version ]; then echo "Version 9.9.9"; exit; fi\n'
-                    'for out; do :; done\nmkdir -p "$out"\n', encoding="utf-8")
+    # A stand-in node: create the output folder for transpiler/bundler calls.
+    node.write_text('#!/bin/sh\ncase "$1" in\n'
+                    '  *transpile_web.mjs) mkdir -p "$3/modules" ;;\n'
+                    '  *) for out; do :; done; mkdir -p "$out" ;;\n'
+                    'esac\n', encoding="utf-8")
     node.chmod(0o755)
     return {**os.environ, "PATH": f"{stubs}{os.pathsep}{os.environ['PATH']}"}
 
@@ -105,7 +107,7 @@ def test_the_compiled_client_carries_no_comments_but_the_icons_attribution(clien
     tsc keeps a "/*!" comment only at the top of a module and with an empty line after it."""
     settings = json.loads((ROOT / "apps/web/tsconfig.json").read_text(encoding="utf-8"))
     assert settings["compilerOptions"]["removeComments"] is True
-    first = (client_modules / "wb_icons.js").read_text(encoding="utf-8").splitlines()[0]
+    first = (client_modules / "icons.js").read_text(encoding="utf-8").splitlines()[0]
     assert first.startswith("/*!") and "Lucide (LICENSE-lucide.txt)" in first
 
 

@@ -1,6 +1,8 @@
-import { useEffect, useMemo, useState } from "react";
-import { Button, StatusBadge } from "../../ui/primitives";
-import { can, usePhoneViewport, type Session } from "../../core/auth/session";
+import { useMemo, useState } from "react";
+import { Button, Dialog, StatusBadge } from "../../ui/primitives";
+import { RotaReport, canExportRota } from "./RotaReport";
+import { t } from "../../core/i18n";
+import { can, usePhoneViewport, useSession, type Session } from "../../core/auth/session";
 import { actionForRevisionRefusal } from "./model/editReducer";
 import {
   createViewStore,
@@ -51,7 +53,9 @@ export default function ScheduleWorkbench({
       ? new URLSearchParams()
       : new URLSearchParams(window.location.search);
   const rota = query.get("rota") ?? undefined;
-  const data = useScheduleData(sessionProp, rota);
+  const { session } = useSession();
+  const data = useScheduleData(sessionProp ?? session, rota);
+  const [exportOpen, setExportOpen] = useState(false);
   const [store, setStore] = useState(() =>
     createViewStore({ active: viewFromUrl(query.toString()) ?? "week" }),
   );
@@ -145,7 +149,7 @@ export default function ScheduleWorkbench({
     if (!data.snapshot)
       return <p role="status">No published schedule is available.</p>;
     return null;
-  }, [data.error, data.isLoading, data.snapshot]);
+  }, [data.error, data.isLoading, data.snapshot, data.session, readAllowed]);
   if (content)
     return (
       <section aria-labelledby="v2-schedule-title" className="space-y-3">
@@ -165,7 +169,7 @@ export default function ScheduleWorkbench({
             </h1>
             <p className="text-sm text-muted">
               {phone
-                ? "Published schedule"
+                ? (snapshot.status === "published" ? "Published schedule" : t("rotaDraft"))
                 : "Plan, review, and publish a safe rota."}
             </p>
           </div>
@@ -258,8 +262,19 @@ export default function ScheduleWorkbench({
                 Publish
               </Button>
               <Button variant="secondary" onClick={() => window.print()}>
-                Print / export
+                {t("rotaPrint")}
               </Button>
+              {canExportRota(data.session) && (
+                <Button variant="secondary" aria-haspopup="dialog" onClick={() => setExportOpen(true)}>
+                  {t("rotaExport")}
+                </Button>
+              )}
+              <Dialog open={exportOpen} onOpenChange={setExportOpen} title={t("rotaExport")}>
+                <RotaReport session={data.session} />
+                <Button variant="secondary" onClick={() => setExportOpen(false)}>
+                  {t("rotaClose")}
+                </Button>
+              </Dialog>
             </div>
           </>
         )}

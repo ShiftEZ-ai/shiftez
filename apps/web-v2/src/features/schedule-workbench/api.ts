@@ -1,6 +1,6 @@
-import { useQuery, type QueryKey } from "@tanstack/react-query";
+import { useInfiniteQuery, useQuery, type QueryKey } from "@tanstack/react-query";
 import { command, request, type ApiError } from "../../core/api/client";
-import { bootstrapSession, type Session } from "../../core/auth/session";
+import { bootstrapSession, can, type Session } from "../../core/auth/session";
 import { scopedKey } from "../../core/query/client";
 import type {
   ScheduleAssignment,
@@ -15,16 +15,23 @@ export interface WorkspaceRecord {
   id: string;
   name?: string;
   status?: string;
+  archived_at?: string | null;
   revision?: number;
   starts_on?: string;
   ends_on?: string;
 }
 
 interface WorkspaceList {
-  workspaces?: WorkspaceRecord[];
+  workspaces: WorkspaceRecord[];
+  has_more: boolean;
+  offset: number;
 }
 interface PublicationList {
-  publications?: Array<Record<string, unknown>>;
+  publications: Array<Record<string, unknown>>;
+}
+
+export function isDraft(status: unknown) {
+  return status === "draft" || status === "submitted" || status === "approved";
 }
 
 function stringValue(value: unknown, fallback = ""): string {
@@ -202,7 +209,7 @@ export function normalizeWindow(value: unknown): ScheduleSnapshot {
   );
   return {
     revision: numberValue(data.current_input_revision ?? data.revision, 1),
-    status: "published",
+    status: isDraft(data.status) ? "draft" : "published",
     people,
     sessions,
     assignments,
@@ -231,8 +238,16 @@ export function loadScheduleWindow(
   );
 }
 
-export function loadWorkspaces(signal?: AbortSignal): Promise<WorkspaceList> {
-  return request<WorkspaceList>("/api/workspaces", { signal });
+export function useWorkspaces(session?: Session) {
+  return useInfiniteQuery({
+    queryKey: scopedKey(session?.orgId, session?.deptId, "schedule-workbench", session?.id, "workspaces"),
+    enabled: can(session, "planning.read"),
+    initialPageParam: 0,
+    queryFn: ({ signal, pageParam }) =>
+      request<WorkspaceList>(pageParam ? `/api/workspaces?offset=${pageParam}` : "/api/workspaces", { signal }),
+    getNextPageParam: (page) =>
+      page.has_more && page.workspaces.length ? page.offset + page.workspaces.length : undefined,
+  });
 }
 
 export function loadWorkspace(
@@ -270,14 +285,12 @@ export function useScheduleData(sessionProp?: Session, workspaceId?: string) {
     session?.orgId,
     session?.deptId,
     "schedule-workbench",
+    session?.id,
   );
   const window = dateWindow();
-  const workspaces = useQuery({
-    queryKey: [...scope, "workspaces"],
-    queryFn: ({ signal }) => loadWorkspaces(signal),
-    enabled: Boolean(session),
-  });
-  const activeId = workspaceId ?? workspaces.data?.workspaces?.[0]?.id;
+  const workspaces = useWorkspaces(session);
+  const firstPage = can(session, "planning.read") ? workspaces.data?.pages[0]?.workspaces ?? [] : [];
+  const activeId = workspaceId ?? firstPage[0]?.id;
   const schedule = useQuery({
     queryKey: [
       ...scope,
@@ -303,18 +316,12 @@ export function useScheduleData(sessionProp?: Session, workspaceId?: string) {
     queryFn: ({ signal }) => loadPlannerViews(signal),
     enabled: Boolean(session),
   });
-  const publications = useQuery({
-    queryKey: [...scope, "publications"],
-    queryFn: ({ signal }) => loadPublications(signal),
-    enabled: Boolean(session),
-  });
   const raw = schedule.data ?? publishedSchedule.data;
   return {
     session,
     snapshot: raw ? normalizeWindow(raw) : undefined,
-    workspaces: workspaces.data?.workspaces ?? [],
+    workspaces: firstPage,
     savedViews: views.data ?? [],
-    publications: publications.data?.publications ?? [],
     isLoading:
       sessionQuery.isLoading ||
       workspaces.isLoading ||
@@ -322,7 +329,7 @@ export function useScheduleData(sessionProp?: Session, workspaceId?: string) {
       publishedSchedule.isLoading,
     error:
       sessionQuery.error ??
-      workspaces.error ??
+      (workspaces.data ? null : workspaces.error) ??
       schedule.error ??
       publishedSchedule.error,
     revision: numberValue(

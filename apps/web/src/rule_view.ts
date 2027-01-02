@@ -123,6 +123,7 @@ const windowWords=(rule:Row)=>rule.window==='rolling'?runWords(Number(rule.windo
 export function quotaPeriod(rule:Row):string{
   if(rule.paired_windows)return 'in the working window';
   const days=Number(rule.window_days);
+  if(rule.window_alignment==='date_set_occurrence')return 'per date-set occurrence'+(rule.independent_minimum?' (separate minimum)':'');
   if(rule.window_alignment==='calendar_week')return 'each week';
   if(rule.window_alignment==='calendar_month')return 'each month';
   if(!rule.window_days)return 'over the whole period';

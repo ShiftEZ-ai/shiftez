@@ -1,6 +1,112 @@
-/*! The icons of the new Schedule and Rules: Lucide (LICENSE-lucide.txt), each as one path. dom.ts `icon` keeps today's set. */
+/*! Icons for ShiftEZ: Lucide (LICENSE-lucide.txt), each as one path. */
 
-const PATHS={
+/** Pure SVG icon paths and minimal factory shared by the app UI (`dom.ts`), Schedule/Rules views and standalone exports (`schedule_page.ts`).
+ *  Zero imports and zero DOM access at module load time so standalone bundles tree-shake only the set they import. */
+export const SVG_NS='http://www.w3.org/2000/svg';
+
+// Shared paths kept as top-level string constants so referencing them from both tables never prevents esbuild tree-shaking.
+const P_CHEVRON_DOWN='m6 9 6 6 6-6';
+const P_HOUSE='M15 21v-8a1 1 0 0 0-1-1h-4a1 1 0 0 0-1 1v8M3 10a2 2 0 0 1 .709-1.528l7-6a2 2 0 0 1 2.582 0l7 6A2 2 0 0 1 21 10v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z';
+const P_HAND='M18 11V6a2 2 0 0 0-2-2 2 2 0 0 0-2 2M14 10V4a2 2 0 0 0-2-2 2 2 0 0 0-2 2v2M10 10.5V6a2 2 0 0 0-2-2 2 2 0 0 0-2 2v8M18 8a2 2 0 1 1 4 0v6a8 8 0 0 1-8 8h-2c-2.8 0-4.5-.86-5.99-2.34l-3.6-3.6a2 2 0 0 1 2.83-2.82L7 15';
+
+export const ICON_PATHS={
+  // Something deviates from the general rule here (an exception, an override, a rota-only change).
+  fork:'M6 3v12M18 9a3 3 0 1 0 0-6 3 3 0 0 0 0 6ZM6 21a3 3 0 1 0 0-6 3 3 0 0 0 0 6Zm12-12a9 9 0 0 1-9 9',
+  // Switch off (a destructive action that keeps the record: power, not a bin).
+  power:'M12 3v8M6.4 6.4a8 8 0 1 0 11.2 0',
+  calendar:'M8 3v4m8-4v4M4 10h16M5 5h14a1 1 0 0 1 1 1v14H4V6a1 1 0 0 1 1-1Z',
+  team:'M8 3v4m8-4v4M4 10h16M5 5h14a1 1 0 0 1 1 1v14H4V6a1 1 0 0 1 1-1ZM8 14h.01M12 14h.01M16 14h.01M8 17h.01M12 17h.01',
+  route:'M6 3a3 3 0 1 0 0 6 3 3 0 0 0 0-6Zm12 12a3 3 0 1 0 0 6 3 3 0 0 0 0-6ZM6 9v3a3 3 0 0 0 3 3h6',
+  grid:'M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z',
+  clock:'M12 8v5l3 2M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z',
+  // Something to drag (a palette chip).
+  grip:'M9 6h.01M15 6h.01M9 12h.01M15 12h.01M9 18h.01M15 18h.01',
+  // The Timeline layout: bars of different lengths on rows.
+  timeline:'M4 6h9M8 12h10M6 18h8',
+  // Leave and other time away (lucide "plane").
+  plane:'M17.8 19.2 16 11l3.5-3.5C21 6 21.5 4 21 3c-1-.5-3 0-4.5 1.5L13 8 4.8 6.2c-.5-.1-.9.1-1.1.5l-.3.5c-.2.5-.1 1 .3 1.3L9 12l-2 3H4l-1 1 3 2 2 3 1-1v-3l3-2 3.5 5.3c.3.4.8.5 1.3.3l.5-.2c.4-.3.6-.7.5-1.2Z',
+  people:'M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2m20 0v-2a4 4 0 0 0-3-3.87M13 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0Zm4-3.87a4 4 0 0 1 0 7.75',
+  rules:'m4 6 2 2 3-4m3 3h8M4 13l2 2 3-4m3 3h8M4 20l2 2 3-4m3 3h8',
+  settings:'M4 7h16M4 17h16M8 4v6m8 4v6',
+  inbox:'M4 4h16l2 13v3H2v-3L4 4Zm-2 13h6l2 3h4l2-3h6',
+  upload:'M12 16V3m-5 5 5-5 5 5M4 16v5h16v-5',
+  chart:'M4 3v18h17M8 16v-5m5 5V7m5 9V4',
+  scale:'M12 3v18M8 21h8M5 7h14M5 7l-3 7a3 3 0 0 0 6 0L5 7Zm14 0-3 7a3 3 0 0 0 6 0l-3-7Z',
+  swap:'M4 7h16m-4-4 4 4-4 4M20 17H4m4-4-4 4 4 4',
+  book:'M12 5v16M3 3h5a4 4 0 0 1 4 4 4 4 0 0 1 4-4h5v16h-5a4 4 0 0 0-4 2 4 4 0 0 0-4-2H3Z',
+  shield:'M12 3 3 7v5c0 5 9 9 9 9s9-4 9-9V7l-9-4Zm-4 9 3 3 5-6',
+  history:'M3 3v6h6M3 9a9 9 0 1 1 0 6m9-8v5l3 2',
+  plus:'M12 4v16M4 12h16',
+  filter:'M4 6h16M7 12h10m-7 6h4',
+  sort:'M8 3v18m-4-4 4 4 4-4M16 21V3m-4 4 4-4 4 4',
+  chevronLeft:'m15 5-7 7 7 7',
+  chevronRight:'m9 5 7 7-7 7',
+  edit:'M4 20h4L19 9l-4-4L4 16v4M13.5 6.5l4 4',
+  lock:'M7 10V7a5 5 0 0 1 10 0v3M5 10h14v11H5z',
+  check:'m4 12 5 5L20 6',
+  play:'m7 4 14 8-14 8Z',
+  pause:'M8 5v14M16 5v14',
+  close:'m6 6 12 12M6 18 18 6',
+  search:'M21 21l-5-5M18 10a8 8 0 1 1-16 0 8 8 0 0 1 16 0Z',
+  sun:'M12 4V2M12 22v-2M4.9 4.9 3.5 3.5M20.5 20.5l-1.4-1.4M4 12H2M22 12h-2M4.9 19.1l-1.4 1.4M20.5 3.5l-1.4 1.4M16 12a4 4 0 1 1-8 0 4 4 0 0 1 8 0Z',
+  moon:'M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5Z',
+  monitor:'M3 5h18v11H3zM8 20h8M12 16v4',
+  phone:'M7 2h10a1 1 0 0 1 1 1v18a1 1 0 0 1-1 1H7a1 1 0 0 1-1-1V3a1 1 0 0 1 1-1ZM11 18h2',
+  pin:'M9 4h6l-1 6 4 3v2H6v-2l4-3-1-6ZM12 15v6',
+  // A place on a duty (Home's next duty).
+  place:'M12 21s7-6.3 7-11.5a7 7 0 0 0-14 0C5 14.7 12 21 12 21ZM14.5 9.5a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0Z',
+  chevronUp:'m7 15 5-5 5 5',
+  chevronDown:P_CHEVRON_DOWN,
+  logout:'M15 4h4v16h-4M10 8l-4 4 4 4M6 12h10',
+  bell:'M6 8a6 6 0 1 1 12 0c0 7 3 9 3 9H3s3-2 3-9M10.3 21a1.94 1.94 0 0 0 3.4 0',
+  keyboard:'M3 6h18v12H3zM7 10h.01M11 10h.01M15 10h.01M7 14h10',
+  help:'M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18ZM9.5 9a2.5 2.5 0 1 1 3.5 2.3c-.6.3-1 .9-1 1.6M12 17h.01',
+  star:'M12 3l2.5 5 5.5.8-4 3.9.9 5.5L12 15.6 7.1 18.2l.9-5.5-4-3.9 5.5-.8Z',
+  sliders:'M4 7h9M17 7h3M4 17h3M11 17h9M15 5v4M9 15v4',
+  bookmark:'M6 3h12v18l-6-4-6 4z',
+  layers:'M12 3 2 8l10 5 10-5-10-5ZM2 16l10 5 10-5',
+  sparkle:'M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M5.6 18.4l2.1-2.1M16.3 7.7l2.1-2.1',
+  menu:'M4 6h16M4 12h16M4 18h16',
+  dots:'M5 12h.01M12 12h.01M19 12h.01',
+  alert:'M12 9v4M12 17h.01M10.3 3.9 2.4 18a2 2 0 0 0 1.7 3h15.8a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0Z',
+  // The could-improve issue marker (issue_marker.ts): a circle, so its shape differs from must fix's triangle (WCAG 1.4.1).
+  notice:'M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0ZM12 8v5M12 16.5h.01',
+  printer:'M6 9V3h12v6M6 18H4v-7h16v7h-2M8 14h8v7H8z',
+  download:'M12 4v11m-5-5 5 5 5-5M5 20h14',
+  trash:'M4 7h16M10 11v6m4-6v6M9 7V4h6v3M6 7l1 13h10l1-13',
+  send:'M21 3 10 14M21 3l-7 18-4-7-7-4Z',
+  directory:'M4 4h16v16H4zM8 9h8M8 13h8M8 17h5',
+  leave:'M3 7h18M7 3v4m10-4v4M5 5h14v15H5zM9 13l2 2 4-4',
+  // Pages in the sidebar, each a shape of its own (lucide "house", "hand" and "settings"): Home is not the logo's grid,
+  // Requests not a second calendar, Configuration not a third list of lines.
+  home:P_HOUSE,
+  hand:P_HAND,
+  gear:'M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2zM15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0Z',
+  eye:'M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12ZM15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0Z',
+  eyeOff:'M3 3l18 18M10.6 5.1A10 10 0 0 1 12 5c6.5 0 10 7 10 7a17 17 0 0 1-3.2 4M6.6 6.6C3.8 8.4 2 12 2 12s3.5 7 10 7c1.6 0 3-.4 4.3-1M9.9 9.9a3 3 0 0 0 4.2 4.2',
+  copy:'M8 8h12v12H8zM4 16V4h12',
+  clipboard:'M9 3h6v4H9zM9 5H5v16h14V5h-4',
+  reset:'M3 3v6h6M3 9a9 9 0 1 1 0 6',
+  undo:'M9 14 4 9l5-5M4 9h11a5 5 0 0 1 0 10h-3',
+  redo:'m15 14 5-5-5-5m5 5H9a5 5 0 0 0 0 10h3',
+  // Test environment (footer): a lab flask.
+  flask:'M9 3h6M10 3v6L4.5 18.5A1.7 1.7 0 0 0 6 21h12a1.7 1.7 0 0 0 1.5-2.5L14 9V3M7 15h10',
+  palette:'M12 21a9 9 0 1 1 9-9c0 2-1.5 3-3 3h-2a2 2 0 0 0-1 3.7A1.5 1.5 0 0 1 12 21ZM7.5 11h.01M10 7.5h.01M14.5 7.5h.01',
+  // Count (conditions.ts): one count for all the values (a pill holding them), or one count for each (separate boxes).
+  together:'M8.5 6h7a6 6 0 0 1 0 12h-7a6 6 0 0 1 0-12ZM8 12h.01M12 12h.01M16 12h.01',
+  each:'M2.5 8h5v8h-5zM9.5 8h5v8h-5zM16.5 8h5v8h-5z',
+  // Feedback: a speech bubble (send feedback), a marked spot, a camera (capture the screen), a link out (GitHub).
+  message:'M21 12a8 8 0 0 1-11.6 7.1L4 21l1.9-5.4A8 8 0 1 1 21 12Z',
+  target:'M4 8V4h4M16 4h4v4M20 16v4h-4M8 20H4v-4M9 12h6M12 9v6',
+  camera:'M3 8h4l2-3h6l2 3h4v12H3zM12 17a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7Z',
+  external:'M14 4h6v6M20 4l-9 9M18 14v6H4V6h6',
+  // Single-pointer resize actions (table columns and docked side panels).
+  widen:'M8 8l-4 4 4 4M16 8l4 4-4 4M4 12h16',
+  narrow:'M4 8l4 4-4 4M20 8l-4 4 4 4M12 5v14',
+} as const;
+export type IconName=keyof typeof ICON_PATHS;
+
+export const WB_ICON_PATHS={
   'accessibility':'M13.76 17.5a5 5 0 0 0-6.88-6M18 19v-5.78a1 1 0 0 0-1.196-.98L13 13M4.24 14.5a5 5 0 0 0 6.88 6M5 8l2.527-2.527a1 1 0 0 1 1.091-.215l4.802 2a.5.5 0 0 1 .215.753L11.14 11.5M15 4a1 1 0 1 0 2 0a1 1 0 1 0 -2 0',
   'activity':'M22 12h-2.48a2 2 0 0 0-1.93 1.46l-2.35 8.36a.25.25 0 0 1-.48 0L9.24 2.18a.25.25 0 0 0-.48 0l-2.35 8.36A2 2 0 0 1 4.49 12H2',
   'ambulance':'M10 10H6M14 18V6a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2v11a1 1 0 0 0 1 1h2M19 18h2a1 1 0 0 0 1-1v-3.28a1 1 0 0 0-.684-.948l-1.923-.641a1 1 0 0 1-.578-.502l-1.539-3.076A1 1 0 0 0 16.382 8H14M8 8v4M9 18h6M15 18a2 2 0 1 0 4 0a2 2 0 1 0 -4 0M5 18a2 2 0 1 0 4 0a2 2 0 1 0 -4 0',
@@ -30,7 +136,7 @@ const PATHS={
   'chart-gantt':'M10 6h8M12 16h6M3 3v16a2 2 0 0 0 2 2h16M8 11h7',
   'chart-no-axes-column':'M5 21v-6M12 21V3M19 21V9',
   'check':'M20 6 9 17l-5-5',
-  'chevron-down':'m6 9 6 6 6-6',
+  'chevron-down':P_CHEVRON_DOWN,
   'chevron-left':'m15 18-6-6 6-6',
   'chevron-right':'m9 18 6-6-6-6',
   'chevron-up':'m18 15-6-6-6 6',
@@ -67,13 +173,13 @@ const PATHS={
   'graduation-cap':'M21.42 10.922a1 1 0 0 0-.019-1.838L12.83 5.18a2 2 0 0 0-1.66 0L2.6 9.08a1 1 0 0 0 0 1.832l8.57 3.908a2 2 0 0 0 1.66 0zM22 10v6M6 12.5V16a6 3 0 0 0 12 0v-3.5',
   'grip-vertical':'M8 12a1 1 0 1 0 2 0a1 1 0 1 0 -2 0M8 5a1 1 0 1 0 2 0a1 1 0 1 0 -2 0M8 19a1 1 0 1 0 2 0a1 1 0 1 0 -2 0M14 12a1 1 0 1 0 2 0a1 1 0 1 0 -2 0M14 5a1 1 0 1 0 2 0a1 1 0 1 0 -2 0M14 19a1 1 0 1 0 2 0a1 1 0 1 0 -2 0',
   'group':'M3 7V5c0-1.1.9-2 2-2h2M17 3h2c1.1 0 2 .9 2 2v2M21 17v2c0 1.1-.9 2-2 2h-2M7 21H5c-1.1 0-2-.9-2-2v-2M8 7h5a1 1 0 0 1 1 1v3a1 1 0 0 1 -1 1h-5a1 1 0 0 1 -1 -1v-3a1 1 0 0 1 1 -1zM11 12h5a1 1 0 0 1 1 1v3a1 1 0 0 1 -1 1h-5a1 1 0 0 1 -1 -1v-3a1 1 0 0 1 1 -1z',
-  'hand':'M18 11V6a2 2 0 0 0-2-2 2 2 0 0 0-2 2M14 10V4a2 2 0 0 0-2-2 2 2 0 0 0-2 2v2M10 10.5V6a2 2 0 0 0-2-2 2 2 0 0 0-2 2v8M18 8a2 2 0 1 1 4 0v6a8 8 0 0 1-8 8h-2c-2.8 0-4.5-.86-5.99-2.34l-3.6-3.6a2 2 0 0 1 2.83-2.82L7 15',
+  'hand':P_HAND,
   'hash':'M4 9L20 9M4 15L20 15M10 3L8 21M16 3L14 21',
   'heart':'M2 9.5a5.5 5.5 0 0 1 9.591-3.676.56.56 0 0 0 .818 0A5.49 5.49 0 0 1 22 9.5c0 2.29-1.5 4-3 5.5l-5.492 5.313a2 2 0 0 1-3 .019L5 15c-1.5-1.5-3-3.2-3-5.5',
   'heart-pulse':'M2 9.5a5.5 5.5 0 0 1 9.591-3.676.56.56 0 0 0 .818 0A5.49 5.49 0 0 1 22 9.5c0 2.29-1.5 4-3 5.5l-5.492 5.313a2 2 0 0 1-3 .019L5 15c-1.5-1.5-3-3.2-3-5.5M3.22 13H9.5l.5-1 2 4.5 2-7 1.5 3.5h5.27',
   'history':'M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8M3 3v5h5M12 7v5l4 2',
   'hourglass':'M5 22h14M5 2h14M17 22v-4.172a2 2 0 0 0-.586-1.414L12 12l-4.414 4.414A2 2 0 0 0 7 17.828V22M7 2v4.172a2 2 0 0 0 .586 1.414L12 12l4.414-4.414A2 2 0 0 0 17 6.172V2',
-  'house':'M15 21v-8a1 1 0 0 0-1-1h-4a1 1 0 0 0-1 1v8M3 10a2 2 0 0 1 .709-1.528l7-6a2 2 0 0 1 2.582 0l7 6A2 2 0 0 1 21 10v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z',
+  'house':P_HOUSE,
   'image':'M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1 -2 2h-14a2 2 0 0 1 -2 -2v-14a2 2 0 0 1 2 -2zM7 9a2 2 0 1 0 4 0a2 2 0 1 0 -4 0M21 15l-3.086-3.086a2 2 0 0 0-2.828 0L6 21',
   'info':'M2 12a10 10 0 1 0 20 0a10 10 0 1 0 -20 0M12 16v-4M12 8h.01',
   'key':'m2 21 9.6-9.6M7.5 15.5l2.3 2.3a1 1 0 0 1 0 1.4l-2.1 2.1a1 1 0 0 1-1.4 0L4 19M10 7.5a5.5 5.5 0 1 0 11 0a5.5 5.5 0 1 0 -11 0',
@@ -161,15 +267,22 @@ const PATHS={
   'x':'M18 6 6 18M6 6l12 12',
   'zap':'M15.914 4a1.5 1.5 0 0 0-2.474-1.561l-9 9A1.5 1.5 0 0 0 5.5 14h4.002a.5.5 0 0 1 .471.666L8.086 20a1.5 1.5 0 0 0 2.475 1.56l9-9A1.5 1.5 0 0 0 18.5 10h-3.997a.5.5 0 0 1-.472-.667z',
 } as const;
-export type WbIcon=keyof typeof PATHS;
-export const isWbIcon=(name:unknown):name is WbIcon=>typeof name==='string'&&Object.hasOwn(PATHS,name);
-const NS='http://www.w3.org/2000/svg';
-/** `size` in px, even (an odd one lands on half pixels). Decorative: the control that holds it has the name. */
-export function wbIcon(name:WbIcon,size:12|14|16|18|20=16):SVGSVGElement{
-  const svg=document.createElementNS(NS,'svg'),path=document.createElementNS(NS,'path');
-  for(const [k,v] of Object.entries({class:'wb-icon',viewBox:'0 0 24 24',width:size,height:size,fill:'none',stroke:'currentColor','stroke-linecap':'round','stroke-linejoin':'round','aria-hidden':'true',focusable:'false','data-icon':name}))svg.setAttribute(k,String(v));
-  path.setAttribute('d',PATHS[name]);svg.append(path);return svg;
+export type WbIcon=keyof typeof WB_ICON_PATHS;
+export const isWbIcon=(name:unknown):name is WbIcon=>typeof name==='string'&&Object.hasOwn(WB_ICON_PATHS,name);
+
+function makeSvg(cls:string,name:string,d:string,size?:number):SVGSVGElement{
+  const svg=document.createElementNS(SVG_NS,'svg'),path=document.createElementNS(SVG_NS,'path');
+  const attrs=size===undefined
+    ?{class:cls,viewBox:'0 0 24 24',fill:'none',stroke:'currentColor','stroke-linecap':'round','stroke-linejoin':'round','aria-hidden':'true',focusable:'false','data-icon':name}
+    :{class:cls,viewBox:'0 0 24 24',width:size,height:size,fill:'none',stroke:'currentColor','stroke-linecap':'round','stroke-linejoin':'round','aria-hidden':'true',focusable:'false','data-icon':name};
+  for(const [k,v] of Object.entries(attrs))svg.setAttribute(k,String(v));
+  path.setAttribute('d',d);svg.append(path);return svg;
 }
+/** App UI icon (`class="icon"`, 24x24 viewBox). Decorative: the control holding it provides the accessible name. */
+export const icon=(name:IconName):SVGSVGElement=>makeSvg('icon',name,ICON_PATHS[name]);
+/** `size` in px, even (an odd one lands on half pixels). Decorative: the control that holds it has the name. */
+export const wbIcon=(name:WbIcon,size:12|14|16|18|20=16):SVGSVGElement=>makeSvg('wb-icon',name,WB_ICON_PATHS[name],size);
+
 /** What the icon picker offers for a view, a clinic, a duty type or a rank, in this order. */
 export const ICON_CHOICES:readonly WbIcon[]=['calendar-days','calendar','calendar-range','layout-grid','table-2','columns-3','list','chart-gantt','chart-no-axes-column','users','user','user-check','crown','graduation-cap','stethoscope','network',
   'circle-alert','triangle-alert','shield-check','star','heart','flag','target','sunrise','sun','sunset','moon','cloud-sun','zap','siren','ambulance','service','wind','droplet','heart-pulse','bean','brain','baby','bone','venus','pill','syringe','thermometer','activity','eye','microscope',

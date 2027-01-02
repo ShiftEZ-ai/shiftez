@@ -8,6 +8,7 @@ from sqlalchemy.exc import DBAPIError
 
 from apps.api import models as m
 from apps.api.db import bind_organisation, transaction
+from apps.api.serialization import record
 from apps.api.services.billing import period, status
 from packages.contracts import schemas as s
 from .clock_support import freeze_clock
@@ -17,8 +18,9 @@ from .test_organisation_isolation import OTHER, create_sibling_department, tenan
 from .test_postgres_roles import runtime  # noqa: F401 (the production-shaped role harness)
 
 REASON = "Synthetic billing change"
-PLAN = {"name": "Synthetic plan", "currency": "SAR", "interval": "month", "price_minor": 50000,
-        "person_price_minor": 1500, "trial_days": 14, "limits": {"people": 50, "departments": 5}, "available": True}
+PLAN_WITHOUT_LIMITS = {"name": "Synthetic plan", "currency": "SAR", "interval": "month", "price_minor": 50000,
+                       "person_price_minor": 1500, "trial_days": 14, "available": True}
+PLAN = {**PLAN_WITHOUT_LIMITS, "limits": {"people": 50, "departments": 5}}
 
 
 def save_plan(h, target=None, revision=None, status=200, **changes):
@@ -236,6 +238,38 @@ def test_a_plan_smaller_than_the_organisation_is_refused(h):
     assert h.get("billing", "/api/billing")["status"] == "none"
 
 
+@pytest.mark.parametrize("change, expected", [
+    ({}, {"people": None, "departments": None, "solver_jobs": 12, "ai_jobs": 8, "api_jobs": 30}),
+    ({"limits": {"people": 60}}, {"people": 60, "departments": None, "solver_jobs": 12, "ai_jobs": 8, "api_jobs": 30}),
+    ({"limits": {"ai_jobs": None, "api_jobs": 40}},
+     {"people": None, "departments": None, "solver_jobs": 12, "ai_jobs": None, "api_jobs": 40}),
+])
+def test_plan_edits_keep_omitted_job_quotas_for_future_agreements(h, change, expected):
+    limits = {**PLAN["limits"], "solver_jobs": 12, "ai_jobs": 8, "api_jobs": 30}
+    plan = save_plan(h, limits=limits)
+    agreed = choose(h, plan, trial=True)["subscription"]
+    payload = {**PLAN_WITHOUT_LIMITS, **change, "description": "Revised", "reason": REASON}
+    reply = h.command("operator", "billing.plan.save", payload, plan["id"], plan["revision"])
+    edited = reply["record"]
+    assert reply["previous"] == plan
+    assert edited == {**plan, "revision": plan["revision"] + 1, "description": "Revised", "limits": expected}
+    assert save_plan(h, plan["id"], plan["revision"], status=409)["code"] == "STALE_REVISION"
+    seen = h.get("billing", "/api/billing")
+    assert seen["plans"] == [edited] and seen["subscription"] == agreed
+    renewed = choose(h, edited, trial=True)["subscription"]
+    assert renewed["terms"]["limits"] == expected
+    undo = {key: value for key, value in reply["previous"].items() if key not in ("id", "revision")}
+    restored = save_plan(h, edited["id"], edited["revision"], **undo)
+    assert restored == {**plan, "revision": edited["revision"] + 1}
+    assert h.get("billing", "/api/billing")["subscription"] == renewed
+
+
+def test_new_plans_without_limits_default_to_unlimited(h):
+    reply = h.command("operator", "billing.plan.save", {**PLAN_WITHOUT_LIMITS, "reason": REASON})
+    assert reply["previous"] is None
+    assert reply["record"]["limits"] == dict.fromkeys(s.PlanLimitValues.model_fields)
+
+
 def test_nobody_agrees_to_a_price_they_did_not_see(h):
     plan = save_plan(h)
     dearer = save_plan(h, plan["id"], plan["revision"], price_minor=90000)
@@ -259,6 +293,77 @@ def test_a_repeated_or_outdated_choice_changes_nothing(h):
     assert choose(h, other, seen=None, status=409)["code"] == "STALE_REVISION"
     assert choose(h, plan, status=409)["code"] == "PLAN_UNCHANGED"
     assert h.get("billing", "/api/billing")["subscription"] == first["subscription"]
+
+
+def legacy_subscription(h, *, trial):
+    plan = save_plan(h)
+    subscription = choose(h, plan, trial=trial)["subscription"]
+    with transaction(h.app.state.engine, write=True) as db:
+        row = db.get(m.OrganisationSubscription, subscription["id"])
+        # Agreements made before period quotas stored only the people and department limits.
+        row.terms = {**row.terms, "limits": PLAN["limits"]}
+    return plan, subscription
+
+
+def choice_state(h):
+    with transaction(h.app.state.engine) as db:
+        return {
+            "subscription": record(db.scalar(select(m.OrganisationSubscription))),
+            "invoices": set(db.scalars(select(m.BillingInvoice.id))),
+            "next_number": db.scalar(select(m.InvoiceSettings.next_number)),
+            "history": set(db.scalars(select(m.DefinitionHistory.id).where(
+                m.DefinitionHistory.kind == "organisation_subscription"))),
+            "audit": set(db.scalars(select(m.AuditEvent.id).where(m.AuditEvent.action == "billing.plan.choose"))),
+            "receipts": set(db.scalars(select(m.CommandReceipt.id).where(
+                m.CommandReceipt.command_kind == "billing.plan.choose"))),
+        }
+
+
+@pytest.mark.parametrize("trial", [True, False])
+def test_omitted_period_quotas_do_not_start_a_new_agreement(h, trial):
+    plan, row = legacy_subscription(h, trial=trial)
+    if not trial:
+        h.command("billing", "billing.subscription.end", {"reason": REASON}, row["id"], row["revision"])
+    shift_dates(h, 1)
+    before = choice_state(h)
+    assert before["subscription"]["terms"]["limits"] == PLAN["limits"]
+    assert len(before["invoices"]) == (0 if trial else 1)
+    assert choose(h, plan, trial=trial, status=409)["code"] == "PLAN_UNCHANGED"
+    assert choice_state(h) == before
+
+
+@pytest.mark.parametrize("change", ["quota", "price", "conversion"])
+def test_a_legacy_agreement_can_still_change(h, change):
+    plan, row = legacy_subscription(h, trial=change == "conversion")
+    if change == "quota":
+        plan = save_plan(h, plan["id"], plan["revision"], limits={**plan["limits"], "solver_jobs": 7})
+    elif change == "price":
+        plan = save_plan(h, plan["id"], plan["revision"], price_minor=60000)
+    reply = choose(h, plan)
+    assert reply["status"] == "active"
+    assert reply["subscription"]["revision"] == row["revision"] + 1
+    assert reply["subscription"]["terms"] == {key: plan[key] for key in s.PlanTerms.model_fields}
+    state = choice_state(h)
+    assert state["subscription"]["agreement"] == len(state["invoices"]) == (1 if change == "conversion" else 2)
+
+
+@pytest.mark.parametrize("field, value", [
+    ("limits", ...), ("person_price_minor", ...), ("limits", {"solver_jobs": True}), ("limits", {"unknown_quota": 2}),
+])
+def test_invalid_saved_terms_cannot_be_overwritten_by_a_plan_choice(h, field, value):
+    plan = save_plan(h)
+    row = choose(h, plan)["subscription"]
+    with transaction(h.app.state.engine, write=True) as db:
+        saved = db.get(m.OrganisationSubscription, row["id"])
+        terms = dict(saved.terms)
+        if value is ...:
+            del terms[field]
+        else:
+            terms[field] = value
+        saved.terms = terms
+    before = choice_state(h)
+    assert choose(h, plan, seen=row["revision"], status=409)["code"] == "SUBSCRIPTION_TERMS_INVALID"
+    assert choice_state(h) == before
 
 
 def test_ending_a_plan_keeps_it_to_the_end_of_the_period_and_can_be_taken_back(h):

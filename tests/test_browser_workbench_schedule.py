@@ -281,6 +281,16 @@ def test_cover_all_shows_who_takes_each_duty_then_saves_them_together(browser, l
         show(page, f"schedule/week/2026-10-04?edit={w['id']}&look=new")
         bench = page.locator('.wg-bench')
         expect(bench.get_by_role('rowheader', name=re.compile('Away but on duty 1'))).to_be_visible()
+        # Following someone listed both here and under their rank must survive a redraw exactly once.
+        shift, person = next(iter(away.items()))
+        page.locator(f'.wk-grid button.pchip[data-shift="{shift}"][data-person="{person}"][data-assignment]').click()
+        expect(page.locator('.wk-panel')).to_be_visible()
+        bench.get_by_role('button', name='Hide people').click()
+        bench.get_by_role('button', name='Show people').click()
+        entries = bench.locator(f'[data-bench-person="{person}"]')
+        expect(entries).to_have_count(2)
+        expect(bench.locator('.wg-pr[aria-current=true]')).to_have_count(1)
+        expect(entries.last).to_have_attribute('aria-current', 'true')
         before = h.snapshot(w)
         bench.get_by_role('button', name=re.compile('^Cover all 2: ')).click()
         cover = bench.get_by_role('button', name='Cover 2 of 2', exact=True)
@@ -296,11 +306,17 @@ def test_cover_all_shows_who_takes_each_duty_then_saves_them_together(browser, l
         assert h.snapshot(w) == before
         cover.click()
         expect(page.locator('.toast').filter(has_text='2 duties covered')).to_be_visible(timeout=30000)
+        # The plan itself has no Away heading. Check that the redrawn panel has returned to the people list.
+        expect(cover).to_have_count(0)
+        expect(entries).to_have_count(1)
         expect(page.locator('.wg-bench').get_by_text('Away but on duty')).to_have_count(0)
         saved = {s['id']: [p['person_id'] for p in s['participants']] for s in h.detail(w)['shifts']}
         assert all(person not in saved[shift] and saved[shift] for shift, person in away.items())
         page.locator('.toast').get_by_role('button', name='Undo').click()
         expect(page.locator('.wg-bench').get_by_text('Away but on duty')).to_be_visible(timeout=30000)
+        expect(entries).to_have_count(2)
+        expect(bench.locator('.wg-pr[aria-current=true]')).to_have_count(1)
+        expect(entries.last).to_have_attribute('aria-current', 'true')
     finally:
         context.close()
 
@@ -319,7 +335,8 @@ def test_a_change_on_the_page_belongs_to_the_open_view_and_is_kept(browser, live
         expect(save).to_have_count(0)
         group.click()
         expect(save).to_be_visible()
-        tabs.get_by_role('tab', name='Day').click()
+        page.get_by_role('button', name=re.compile('^All views')).click()  # the tab itself may find no room
+        page.get_by_role('menuitemradio', name='Day', exact=True).click()
         expect(page.locator('#schedule-view .wl-hours')).to_be_visible()
         expect(save).to_have_count(0)
         tabs.get_by_role('tab', name=re.compile('^Week($|[^l])')).click()
@@ -422,9 +439,11 @@ def test_the_week_grid_follows_the_views_order_ranks_and_empty_groups(browser, l
         chip = grid.locator('button.pchip[data-assignment]').first
         person = chip.get_attribute('data-person')
         chip.click()
-        row = page.locator('.wg-pr.followed')
-        expect(row.first).to_be_in_viewport()
-        expect(row.first).to_have_attribute('data-bench-person', person)
+        row = page.locator('.wg-pr[aria-current=true]')
+        expect(row).to_have_count(1)
+        expect(row).to_be_in_viewport()
+        expect(row).to_have_attribute('data-bench-person', person)
+        expect(row.locator('.wg-ph')).to_have_css('outline-style', 'solid')
     finally:
         context.close()
 
@@ -449,7 +468,7 @@ def test_people_by_rank_names_each_duty_and_everybody(browser, live_server, h):
         page.keyboard.press('Escape')
         # A row ends in the view's own totals; a name opens that person, and is selected with the modifier.
         row = grid.locator('[data-row-person]').filter(has=page.locator('.pg-chip')).first
-        expect(row.locator('.pg-hours')).to_contain_text(re.compile(r'^\d+ · \d+.* h'))
+        expect(row.locator('.pg-hours .wg-tot')).to_have_text([re.compile(r'^\d+$'), re.compile(r'^\d')])
         name = row.locator('.pg-name strong').inner_text().split('(')[0].strip()
         row.locator('.pg-name strong').click()
         opened = page.get_by_role('region', name=re.compile('^' + re.escape(name)))

@@ -162,6 +162,37 @@ def test_a_damaged_cache_is_compiled_again(checkout):
         assert checkout.built() == first, name
 
 
+def test_transpiler_or_tsconfig_changes_invalidate_cache_and_retranspile_all(checkout):
+    first = checkout.built()
+    manifest_path = checkout.cache / "manifest.json"
+    initial_manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    assert initial_manifest["scriptSha"] and initial_manifest["tsconfigSha"]
+
+    def backdate_modules():
+        for path in (checkout.cache / "modules").iterdir():
+            os.utime(path, ns=(1_000_000_000, 1_000_000_000))
+        return checkout.written()
+
+    stamped = backdate_modules()
+    assert checkout.built() == first
+    assert checkout.written() == stamped, "unchanged rebuild keeps cached modules"
+
+    transpiler = checkout.root / "scripts/transpile_web.mjs"
+    transpiler.write_text(transpiler.read_text(encoding="utf-8") + "\n// cache-invalidation test\n", encoding="utf-8")
+    assert checkout.built() == first
+    assert {name for name, when in checkout.written().items() if when != stamped[name]} == checkout.modules()
+    after_script = json.loads(manifest_path.read_text(encoding="utf-8"))
+    assert after_script["scriptSha"] != initial_manifest["scriptSha"]
+
+    stamped = backdate_modules()
+    tsconfig = checkout.web / "tsconfig.json"
+    tsconfig.write_text(tsconfig.read_text(encoding="utf-8") + "\n", encoding="utf-8")
+    assert checkout.built() == first
+    assert {name for name, when in checkout.written().items() if when != stamped[name]} == checkout.modules()
+    after_tsconfig = json.loads(manifest_path.read_text(encoding="utf-8"))
+    assert after_tsconfig["tsconfigSha"] != initial_manifest["tsconfigSha"]
+
+
 def test_a_failed_build_publishes_nothing_and_leaves_no_trace_in_the_next(checkout):
     first = checkout.built()
     checkout.write("label.ts", "export const label: string = ;\n")

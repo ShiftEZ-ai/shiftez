@@ -11,6 +11,7 @@ import {promises as fs} from 'node:fs';
 import {createRequire} from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
+import {fileURLToPath} from 'node:url';
 import {Worker, isMainThread, parentPort, workerData} from 'node:worker_threads';
 
 const require = createRequire(import.meta.url);
@@ -40,7 +41,6 @@ if (!isMainThread) {
   const ts = require(workerData.tsPath);
   const {outputs, errors} = transpileBatch(ts, workerData.files, workerData.compilerOptions);
   parentPort.postMessage({outputs, errors});
-  process.exit(0);
 }
 
 const sha256 = data => crypto.createHash('sha256').update(data).digest('hex');
@@ -90,11 +90,23 @@ function packLpt(items, nWorkers) {
 
 function runWorker(tsPath, compilerOptions, files) {
   return new Promise((resolve, reject) => {
+    let settled = false;
     const w = new Worker(new URL(import.meta.url), {workerData: {tsPath, compilerOptions, files}});
-    w.on('message', resolve);
-    w.on('error', reject);
+    w.on('message', msg => {
+      settled = true;
+      resolve(msg);
+    });
+    w.on('error', err => {
+      if (!settled) {
+        settled = true;
+        reject(err);
+      }
+    });
     w.on('exit', code => {
-      if (code !== 0) reject(new Error(`transpile worker exited with code ${code}`));
+      if (!settled) {
+        settled = true;
+        reject(new Error(`transpile worker exited with code ${code} without sending a result`));
+      }
     });
   });
 }
@@ -123,11 +135,12 @@ async function main() {
 
   const tsPath = require.resolve('typescript', {paths: [path.dirname(tsconfigPath), process.cwd()]});
   const ts = require(tsPath);
-  if (pinnedVersion && ts.version !== pinnedVersion) {
+  if (pinnedVersion !== null && ts.version !== pinnedVersion) {
     console.error(`Pinned TypeScript ${pinnedVersion} is required, found: ${ts.version}`);
     process.exit(1);
   }
 
+  const scriptSha = sha256(await fs.readFile(fileURLToPath(import.meta.url)));
   const tsconfigBytes = await fs.readFile(tsconfigPath);
   const tsconfigSha = sha256(tsconfigBytes);
   const configRead = ts.readConfigFile(tsconfigPath, ts.sys.readFile);
@@ -169,6 +182,7 @@ async function main() {
     if (
       parsed &&
       parsed.version === ts.version &&
+      parsed.scriptSha === scriptSha &&
       parsed.tsconfigSha === tsconfigSha &&
       parsed.files &&
       typeof parsed.files === 'object' &&
@@ -250,9 +264,9 @@ async function main() {
   // Write deterministic manifest + complete marker.
   const orderedFiles = {};
   for (const key of Object.keys(nextFiles).sort()) orderedFiles[key] = nextFiles[key];
-  const manifestText = JSON.stringify({version: ts.version, tsconfigSha, files: orderedFiles});
+  const manifestText = JSON.stringify({version: ts.version, scriptSha, tsconfigSha, files: orderedFiles});
   await fs.writeFile(manifestPath, manifestText, 'utf8');
   await fs.writeFile(completePath, sha256(manifestText), 'utf8');
 }
 
-await main();
+if (isMainThread) await main();

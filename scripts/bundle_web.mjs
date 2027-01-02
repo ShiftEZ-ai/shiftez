@@ -251,6 +251,9 @@ function planCoalescing(metafile, ignoreEntries) {
     }
     wave = next.sort();
   }
+  if (orderedWaves.reduce((n, w) => n + w.length, 0) !== groupKeys.length) {
+    throw new Error('bundle_web: cycle detected in coalesce group graph');
+  }
   return {byName, orderedWaves};
 }
 

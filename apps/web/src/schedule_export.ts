@@ -80,8 +80,9 @@ export interface ExportHost{
   weekStart?:number;
   /** Draws the view and range asked for behind the dialog, one chunk per week or month when pages break so, and
    *  returns a copy of each (the view on screen as it is, when nothing else is asked); `restore` puts the Schedule back.
-   *  `from` and `to` (Choose dates) draw exactly those days, each chunk clipped to them. */
-  draw(o:{view_id:string|null;range:Print['range'];from?:string;to?:string;chunk:'week'|'month'|null;table:boolean;groups?:boolean;layout?:boolean;stop?:()=>boolean}):Promise<ExportSource[]>;
+   *  `from` and `to` (Choose dates) draw exactly those days, each chunk clipped to them. For group images,
+   *  `groups` lists the views this draw will read, including all picker counts for a preview. */
+  draw(o:{view_id:string|null;range:Print['range'];from?:string;to?:string;chunk:'week'|'month'|null;table:boolean;groups?:string[];layout?:boolean;stop?:()=>boolean}):Promise<ExportSource[]>;
   restore():void;
   /** Coordinators and admins share presets and set the department's default. */
   canShare:boolean;
@@ -1996,7 +1997,7 @@ export function exportDialog(host:ExportHost){
       // The dialog's own status line says it to a screen reader, once.
       const long=setTimeout(()=>{if(stale()||saving)return;const line=elapsed('Drawing the pages',since,cancel);line.removeAttribute('role');waitSays(line);},LONG_DRAW_MS);
       try{
-        const ask={view_id:x.view_id,range:s.range,from:x.from,to:x.to,chunk,table,groups:x.group!==undefined,layout:!!s.layout},active=()=>!bundling&&mine===serial;
+        const ask={view_id:x.view_id,range:s.range,from:x.from,to:x.to,chunk,table,groups:x.group!==undefined?G?.views.map(v=>v.id):undefined,layout:!!s.layout},active=()=>!bundling&&mine===serial;
         // The set drawn, picked back while another set's draw ran (stopped or not): its preview stays, and the Schedule
         // behind is drawn again once that draw ends, or it shows the other set until the dialog closes (issue 2244).
         if(want===drawn&&behind!==want)void hostDraw(ask,active,want).catch(()=>{});
@@ -2089,7 +2090,7 @@ export function exportDialog(host:ExportHost){
         for(;i<n;i++){
           const x=runSets[i];at=i;info[i]={...info[i],state:'drawing',page:''};paintSets();say(files.length+1);
           const want=wantOf(x,print);
-          if(want!==last){const next=await hostDraw({view_id:x.view_id,range:print.range,from:x.from,to:x.to,chunk,table,groups:each,layout:!!print.layout},()=>!closed);if(!next||!next.length||closed)return;raw=next;last=want;}
+          if(want!==last){const next=await hostDraw({view_id:x.view_id,range:print.range,from:x.from,to:x.to,chunk,table,groups:each?ids:undefined,layout:!!print.layout},()=>!closed);if(!next||!next.length||closed)return;raw=next;last=want;}
           drawn='';department||=raw[0]?.department||'';let srcs=withLayout(raw,print.layout,views.length>1);
           if(each){const got=groupSources(raw,x.group!,x.group_name!,ids);
             if(!got){skipped.push(x.group_name!);knownCounts[i]=0;info[i]={...info[i],images:0,days:daysIn(raw),state:'ready',page:''};paintSets();continue;}srcs=got;

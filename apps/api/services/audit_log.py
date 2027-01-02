@@ -1484,6 +1484,11 @@ def subjects(db, department_id, events):
 
 
 def event_action(kind, result):
+    if kind == 'settings.override':
+        setting = result['setting']
+        action = 'reset' if setting['requested_state'] in (None, 'inherit') else 'override'
+        prefix = 'organisation.timezone' if setting['requested_scope_type'] == 'organisation' else 'settings'
+        return f'{prefix}.{action}'
     if result.get('staffing_proposal'):
         return 'rule.propose'
     approval = result.get("approval")
@@ -1508,6 +1513,10 @@ def _closure_detail(db, result):
 
 def subject_detail(db, kind, result, *, department_id=None):
     """Persist only the subject and selected evidence needed to describe the change, never account credentials or private request text."""
+    if kind == 'settings.override':
+        setting = result['setting']
+        return {'setting_key': setting['setting_key'], 'scope_type': setting['requested_scope_type'],
+                'scope_id': setting['requested_scope_id'], 'revision': setting['revision']}
     for key in ('staffing_proposal', 'staffing_decision', 'staffing_proposals'):
         if value := result.get(key):
             entries = value if isinstance(value, list) else [value]

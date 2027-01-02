@@ -413,6 +413,14 @@ def _(h, kind):
     return change(1)
 
 
+@case('settings.override')
+def _(h, _kind):
+    setting = h.get('staff', '/api/settings/timezone')
+    return Change('staff', {'scope_type': 'user', 'scope_id': setting['requested_scope_id'],
+                            'state': 'override', 'value': 'Etc/GMT-11', 'reason': REASON},
+                  {'id': h.seed['department_id'], 'revision': setting['revision']})
+
+
 @case('organisation.settings')
 def _(h, _kind):
     from .conftest import grant_branding_editor

@@ -209,6 +209,7 @@ GET_EXPECTATIONS: dict[str, GetSpec] = {
     "/api/leave-balance-settings": GetSpec(ADMIN),
     "/api/leave-types": GetSpec(ALL),
     "/api/me": GetSpec(ALL),
+    "/api/settings/timezone": GetSpec(ALL - BILLING),
     "/api/me/notification-preferences": GetSpec(ALL),
     "/api/me/notification-preferences/history": GetSpec(ALL),
     "/api/me/profile": GetSpec(frozenset({"staff"}), denied_codes={"admin": "PERSON_REQUIRED"}),

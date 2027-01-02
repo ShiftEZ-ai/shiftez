@@ -1146,9 +1146,19 @@ def create_app(settings: Settings | None = None, engine=None):
         set_oidc_return(response, "")
         return response
 
+    @app.get("/api/settings/timezone", response_model=s.EffectiveDisplayTimezone)
+    def display_timezone(request: Request, scope_type: s.TenantSettingScope | None = None, scope_id: s.ID | None = None):
+        from .services import display_timezones
+        with transaction(engine, snapshot=True) as db:
+            actor = actor_for(request, db)
+            require(set(request.query_params) <= {"scope_type", "scope_id"}
+                    and len(request.query_params.multi_items()) == len(request.query_params),
+                    "SETTING_SCOPE_INVALID", "Specify one setting scope", 422)
+            return display_timezones.read(db, actor, scope_type, scope_id)
+
     @app.get("/api/me")
     def me(request: Request, response: Response):
-        from .services import access, bulk_staged, feature_flags, organisation_settings, releases, support_access, training
+        from .services import access, bulk_staged, display_timezones, feature_flags, organisation_settings, releases, support_access, training
         with transaction(engine) as db:
             actor = actor_for(request, db)
             response.headers[session_header] = actor.session_id
@@ -1156,10 +1166,13 @@ def create_app(settings: Settings | None = None, engine=None):
             department = db.get(m.Department, actor.department_id)
             features, published_releases = feature_flags.enabled_features_and_releases(db, actor.organisation_id)
             build_info = build()
+            organisation_editor = access.can_edit_organisation_settings(db, actor)
             return {"identity_id": actor.identity_id, "display_name": actor.display_name,
                     "department": {**record(department, exclude=("email_settings",)), "leave_reason_display": leave_setting(department, actor)},
                     "organisation": record(org),
-                    "can_edit_organisation_settings": access.can_edit_organisation_settings(db, actor),
+                    "can_edit_organisation_settings": organisation_editor,
+                    "display_timezone_read_scopes": display_timezones.read_scopes(db, actor, organisation_editor),
+                    **display_timezones.session_fields(db, actor, org),
                     "features": features,
                     "clear_leaver_absence_notes": organisation_settings.effective(db, actor.organisation_id).clear_leaver_absence_notes
                     if actor.permits("admin") else None,
@@ -1177,7 +1190,6 @@ def create_app(settings: Settings | None = None, engine=None):
                     "self_approval": independence.my_actions(db, actor),
                     # In a training programme here: their rotations and requests are on Programmes › My training.
                     "trainee": bool(actor.person_id and training.is_trainee(db, actor.department_id, actor.person_id)),
-                    "account": {"username": account.username} if (account := db.scalar(select(m.Account).where(m.Account.identity_id == actor.identity_id))) else None,
                     # Every role (staff read no catalogues) colours duty types the same way: dom.setTypeColours.
                     "duty_types": [{"id": i, "created_at": c.isoformat(), "colour": (d or {}).get("colour") or ""} for i, c, d in db.execute(
                         select(m.AssignmentType.id, m.AssignmentType.created_at, m.AssignmentType.definition)
@@ -6874,6 +6886,7 @@ def create_app(settings: Settings | None = None, engine=None):
                  s.ConditionResolution,
                  s.ConditionResolveBatchInput, s.ConditionResolveBatchResult,
                  s.ConditionDateParseInput, s.ConditionDateParseResult,
+                 s.DisplayTimezoneInput, s.DisplayTimezoneUndo, s.EffectiveDisplayTimezone, s.DisplayTimezoneChange,
                  ]
         return {
             "schema_version": 1,

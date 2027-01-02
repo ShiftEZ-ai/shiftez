@@ -339,6 +339,7 @@ def test_signal_drops_unknown_scope_instead_of_emitting_an_unscoped_change():
     ('membership.create', 'people'), ('catalogue.update', 'catalogue'), ('availability.record', 'availability'),
     ('request.decide', 'requests'), ('swap.confirm', 'swaps'), ('notification.ack_all', 'inbox'),
     ('job.cancel', 'jobs'), ('score_import.check', 'jobs'), ('ai_provider.save', 'settings'),
+    ('settings.override', 'settings'),
     ('role.revoke', 'access'), ('review_route.activate', 'access'), ('feedback.update', 'feedback'),
 ])
 def test_command_writer_families_emit_reader_scope(kind, scope):

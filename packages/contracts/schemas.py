@@ -235,7 +235,7 @@ PERMISSIONS: dict[str, tuple[RoleName, ...]] = {
     **dict.fromkeys(('availability.record', 'availability.retract', 'availability.restore', 'availability.undo_create'), ('coordinator', 'programme_lead')),
     'availability.import': ('coordinator',),
     **dict.fromkeys((
-        'request.undo', 'bulk.apply', 'bulk.staged.drop',
+        'request.undo', 'bulk.apply', 'bulk.staged.drop', 'settings.override',
     ), DEPARTMENT_MEMBER_ROLES),
     # Staging a broad change is itself a write; read-only staff and auditors may not create one.
     'bulk.stage': ('coordinator', 'approver', 'credentialer', 'admin', 'programme_lead', 'operator'),
@@ -684,6 +684,9 @@ class MeSupport(Schema):
     expires_at: AwareDatetime
 
 
+TenantSettingScope = Literal['organisation', 'department', 'location', 'user']
+
+
 class Me(Schema):
     """The signed-in identity and current department returned by GET /api/me."""
     supervision_writes: bool = False
@@ -695,6 +698,9 @@ class Me(Schema):
     department: dict[str, Any]
     organisation: dict[str, Any]
     can_edit_organisation_settings: bool
+    display_timezone: str = Field(description="For non-scheduling timestamps only. Rotas use the organisation timezone.")
+    display_timezone_read_scopes: list[TenantSettingScope] = Field(
+        description="Readable scope types. GET checks the specific record and returns its allowed_actions.")
     # Optional features that are on for this organisation (services/feature_flags.py).
     features: list[str]
     clear_leaver_absence_notes: bool | None = Field(default=None,
@@ -10299,6 +10305,56 @@ class EffectiveHierarchicalSetting(Schema):
     inherited_from: str | None = None
     locked_by: Annotated[str, StringConstraints(max_length=120, pattern=r"^[a-z]+:[^:]{1,100}$")] | None = None
     overridden_at: datetime | None = None
+
+
+TimezoneAction = Literal['override', 'inherit']
+
+
+class DisplayTimezoneInput(HierarchicalSettingInput):
+    """settings.override payload. Bind target_id to the current department and use the requested scope's revision."""
+    setting_key: Literal['timezone'] = 'timezone'
+    scope_type: TenantSettingScope
+    scope_id: ID
+    state: TimezoneAction
+    value: Annotated[str, StringConstraints(min_length=1, max_length=80), AfterValidator(valid_timezone)] | None = None
+    compliance_floor_id: None = None
+
+
+class DisplayTimezoneUndo(Schema):
+    """Replay the returned previous payload with the revision of the change it reverses."""
+    scope_type: TenantSettingScope
+    scope_id: ID
+    undo_of: ID
+    reason: Reason
+
+
+class SettingFloorValidity(Schema):
+    id: ID
+    starts_on: date
+    ends_on: date | None
+    active: bool
+
+
+class EffectiveDisplayTimezone(EffectiveHierarchicalSetting):
+    """scope_type and scope_id name the winner. Revision and allowed actions belong to the requested scope."""
+    setting_key: Literal['timezone']
+    value: str
+    scope_type: Literal['system', 'organisation', 'location', 'department', 'user']
+    scope_id: ID | Literal['system']
+    requested_scope_type: TenantSettingScope
+    requested_scope_id: ID
+    requested_state: HierarchyState | None
+    revision: int = Field(ge=1)
+    source: str
+    legacy_fallback: bool
+    floor: SettingFloorValidity | None
+    allowed_actions: list[TimezoneAction]
+
+
+class DisplayTimezoneChange(Schema):
+    setting: EffectiveDisplayTimezone
+    previous: DisplayTimezoneUndo
+    setting_id: ID
 
 
 class OrganisationDepartment(Schema):

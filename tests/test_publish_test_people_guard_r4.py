@@ -126,6 +126,7 @@ def test_unknown_creator_delivery_fails_closed_and_logs_count(h, caplog):
         caplog.set_level(logging.INFO, logger=audience.__name__)
         deliver_notifications(db, source, roles={real: {"coordinator"}, test: {"approver"}})
         assert set(db.scalars(select(m.Notification.identity_id).where(m.Notification.outbox_id == source.id))) == {test}
+        assert not db.scalar(select(m.AuditEvent.id).where(m.AuditEvent.target_id == source.id))
         real_person, test_person = [m.Person(organisation_id=h.seed["organisation_id"], display_name=name)
                                     for name in ("Synthetic real person", "Synthetic person")]
         db.add_all([real_person, test_person])

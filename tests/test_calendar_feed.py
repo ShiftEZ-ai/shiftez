@@ -8,6 +8,7 @@ import uuid
 import pytest
 from fastapi.testclient import TestClient
 
+from .calendar_feed_support import control_usage_clock
 from .clock_support import freeze_clock
 from apps.api import models as m
 from apps.api.commands import idempotency_hash_input
@@ -323,13 +324,16 @@ def test_conditional_refresh_has_a_strong_content_etag_and_updates_last_used(h, 
     # own tests (test_calendar_feed_usage.py).
     monkeypatch.setattr(calendar_feeds, 'USAGE_WRITE_SECONDS', float('inf'))
     client, path, publication, _ = subscription
+    control_usage_clock(monkeypatch)
+    before = m.now()
+    monkeypatch.setattr('apps.api.services.calendar_feeds.utc_now', lambda: before)
     first = client.get(path)
     tag = first.headers['etag']
     assert first.status_code == 200
     assert tag == '"' + hashlib.sha256(first.content).hexdigest() + '"'
     assert first.headers['cache-control'] == 'private, no-cache'
     assert 'content-encoding' not in first.headers
-    before = aware(h.get('staff', '/api/calendar-feed')['last_used_at'])
+    assert aware(h.get('staff', '/api/calendar-feed')['last_used_at']) == before
     later = before + timedelta(hours=1)
     monkeypatch.setattr('apps.api.services.calendar_feeds.utc_now', lambda: later)
     repeat = client.get(path, headers={'If-None-Match': tag})

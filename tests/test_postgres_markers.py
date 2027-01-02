@@ -1,5 +1,6 @@
 """Database-free test selection excludes every test requiring disposable PostgreSQL."""
 import ast
+from collections import Counter, defaultdict
 import json
 import os
 from pathlib import Path, PurePosixPath
@@ -306,7 +307,9 @@ class Audit:
                    if not {'pg', 'postgres_worker_url', 'postgres_template'} & set(item.fixturenames)]
         config_only = {item.nodeid: item.get_closest_marker('postgres') is not None
                        for item in session.items if postgres_parameter(item) and not needs_postgres(item)}
-        Path(sys.argv[1]).write_text(json.dumps({'dependent': len(dependent), 'dynamic': len(dynamic),
+        cases = [(item.nodeid, item.get_closest_marker('browser') is not None) for item in session.items
+                 if not (item.get_closest_marker('cpu_budget') or item.get_closest_marker('wall_benchmark'))]
+        Path(sys.argv[1]).write_text(json.dumps({'cases': cases, 'paths': audit_args, 'dependent': len(dependent), 'dynamic': len(dynamic),
                                                'config_only': config_only, 'missing': missing}))
 
 audit_args = sys.argv[2:] or ['tests']
@@ -326,11 +329,65 @@ def run_collection_audit(report: Path, *, root: Path = ROOT, changed_files=None,
     )
 
 
+# These seven v2 cases need the separate client build in #6055. Remove the entries with that change.
+# This is an exact comparison against the audit result. It never filters what pytest runs.
+V2_GAPS = {
+    "tests/v2/test_csp_spike.py::test_csp_spike_all_browsers",
+    "tests/v2/test_v2_verifier_suite.py::test_v2_multi_role_live_rbac_and_behavioral_sweep",
+    "tests/v2/test_v2_verifier_suite.py::test_v2_responsive_overflow_phone_scope_and_touch_targets[light]",
+    "tests/v2/test_v2_verifier_suite.py::test_v2_responsive_overflow_phone_scope_and_touch_targets[dark]",
+    "tests/v2/test_v2_verifier_suite.py::test_v2_accessibility_keyboard_identity_and_invalid_form",
+    "tests/v2/test_v2_verifier_suite.py::test_v2_large_department_performance_metrics",
+    "tests/v2/test_walking_slice_e2e.py::test_live_fastapi_v2_walking_slice",
+}
+
+
+def check_shard_coverage(cases, paths):
+    """Compare the real pytest collection with a full plan, including split functions and classes."""
+    from scripts import ci_test_history
+    from scripts.ci_select_tests import Repository
+    from scripts.ci_shard_tests import case_target, parse_slices, plan_shards
+
+    repository = Repository()
+    full = paths == ['tests']
+    files = repository.tests if full else set(paths).intersection(repository.tests)
+    history = ci_test_history.load(ci_test_history.SEED)
+    plan = plan_shards(dict.fromkeys(files, 'full'), history, repository.needs(history),
+                       max_workers=120, target=600, cores=4)
+    by_target = defaultdict(list)
+    for nodeid, browser in cases:
+        bucket = 'browser' if browser else 'tests'
+        by_target[bucket, case_target(nodeid)].append(nodeid)
+    counts = Counter()
+    for bucket, shards in plan.items():
+        for shard in shards:
+            names, slices = parse_slices(shard['full'])
+            for name in names:
+                if name not in slices:
+                    counts[bucket, name] += 1
+                    continue
+                size, numbers = slices[name]
+                for index, nodeid in enumerate(sorted(by_target[bucket, name])):
+                    if index % size + 1 in numbers:
+                        counts[bucket, nodeid] += 1
+    missing = set()
+    for (bucket, target), nodes in by_target.items():
+        count = counts[bucket, target.partition('::')[0]] + counts[bucket, target]
+        for node in nodes:
+            hits = count + (counts[bucket, node] if node != target else 0)
+            assert hits <= 1, f'{node} assigned to {hits} shards'
+            if not hits:
+                missing.add(node)
+    expected = {node for node in V2_GAPS if full or node.partition('::')[0] in paths}
+    assert missing == expected, f'Unassigned cases: {missing - expected}. Stale #6055 entries: {expected - missing}'
+
+
 def test_postgres_fixture_dependencies_have_selectable_marker(tmp_path):
     report = tmp_path / 'postgres-markers.json'
     collected = run_collection_audit(report)
     assert collected.returncode == 0, collected.stdout + collected.stderr
     result = json.loads(report.read_text())
+    check_shard_coverage(result['cases'], result['paths'])
     assert result['dependent'] > 0, 'The audit must collect the real PostgreSQL-dependent tests'
     assert result['dynamic'] > 0, 'The audit must include request.getfixturevalue backend selections'
     oracle = 'tests/test_signin_oidc_security.py::test_provider_configuration_rejects_nonpublic_host_literals[postgres]'

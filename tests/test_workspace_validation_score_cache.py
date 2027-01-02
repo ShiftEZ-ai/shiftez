@@ -182,8 +182,8 @@ def test_projection_returns_independent_values_even_in_activation_memo(baseline_
         assert row.validation == stored
 
 
-def uncached_validation(db, workspace, current_fingerprint=None):
-    """The pre-cache response-byte oracle ignores the optional fingerprint."""
+def uncached_validation(db, workspace, current_fingerprint=None, *, include_score=True):
+    """The pre-cache response-byte oracle ignores the optional fingerprint and score opt-out."""
     validation = normalized_check(workspace.validation) or {}
     score = validation.get('score')
     if (validation.get('scope') != 'command_changes' or isinstance(score, dict)
@@ -227,7 +227,7 @@ def workspace_score_measurements(scale_harness):
                 observations[f'{phase}_{n}'] = metrics
                 bodies[f'{phase}_{n}'] = response.content
         assert all(body == bodies['before_1'] for body in bodies.values())
-        # The windowed findings endpoint consumes the same canonical score cache.
+        # The windowed findings endpoint returns the same bytes without recomputing the unused score.
         path = f'/api/workspaces/{workspace["id"]}/parts?part=validation&start=2026-10-01&end=2026-10-29'
         patch.setattr(service, 'workspace_validation', uncached_validation)
         expected = h.client('coordinator').get(path)

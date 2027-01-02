@@ -1207,6 +1207,75 @@ def test_board_and_calendar_keep_leave_inside_director_membership_dates(r):
     assert not any(e["kind"] == "availability" for e in cal["events"])
 
 
+def test_board_loads_only_requested_rotations_and_attachments(r):
+    from sqlalchemy import event
+    from apps.api import models as m
+
+    h, programme, cohort, types, people, _ = r
+    _, other, _ = other_programme(h, people[0])
+    mentor = h.seed["people"][2]
+    own = h.configure("rotations", {**rotation_value(people[0], cohort, types[0]), "mentor_id": mentor})["record"]
+    peer = h.configure("rotations", {**rotation_value(people[1], cohort, types[0]), "mentor_id": people[0]})["record"]
+    change(h, own, types[1])
+    path = "/api/rotation-board?start=2026-10-01&end=2026-12-01"
+    filtered = path + "&programme_id=" + programme["id"]
+    team = sorted([own["id"], peer["id"]])
+    expected = {"coordinator": team, "staff": [own["id"]], "programme_lead": team, "other_lead": []}
+    before = {role: h.get(role, filtered) for role in expected}
+    assert before["staff"]["rotations"][0]["mentor_id"] == mentor
+    assert before["other_lead"]["people"] == []
+
+    # The same staff member also rotates in a different programme during this window.
+    value = rotation_value(people[0], other, types[0], "2026-11-01", "2026-12-01")
+    extra = h.configure("rotations", {**value, "mentor_id": mentor})["record"]
+    change(h, extra, types[1])
+    assert [row["id"] for row in h.get("coordinator", path)["rotations"]] == [*team, extra["id"]]
+
+    def loaded(row, _context):
+        if isinstance(row, m.Rotation):
+            rotations.append(row.id)
+        else:
+            attachments.append(row.rotation_id)
+
+    event.listen(m.Rotation, "load", loaded)
+    event.listen(m.RotationAttachment, "load", loaded)
+    try:
+        for role, ids in expected.items():
+            rotations, attachments = [], []
+            board = h.get(role, filtered)
+            assert board == before[role]
+            assert [row["id"] for row in board["rotations"]] == ids
+            assert (rotations, sorted(attachments)) == (ids, ids), role
+    finally:
+        event.remove(m.Rotation, "load", loaded)
+        event.remove(m.RotationAttachment, "load", loaded)
+
+
+def test_board_drops_cohort_reassigned_before_name_lookup(r):
+    from sqlalchemy import event, update
+    from apps.api import models as m
+
+    h, programme, cohort, types, people, _ = r
+    other, _, _ = other_programme(h, people[0])
+    rotation = h.configure("rotations", rotation_value(people[0], cohort, types[0]))["record"]
+    path = "/api/rotation-board?start=2026-10-01&end=2026-11-01&programme_id=" + programme["id"]
+    assert [row["id"] for row in h.get("programme_lead", path)["rotations"]] == [rotation["id"]]
+
+    def move_cohort(row, context):
+        # Simulate the newer cohort state visible to the next statement under READ COMMITTED.
+        context.session.connection().execute(
+            update(m.Cohort).where(m.Cohort.id == row.cohort_id).values(programme_id=other["id"]))
+
+    event.listen(m.Rotation, "load", move_cohort)
+    try:
+        board = h.get("programme_lead", path)
+    finally:
+        event.remove(m.Rotation, "load", move_cohort)
+    assert board["rotations"] == []
+    assert board["names"]["cohorts"] == {}
+    assert board["names"]["programmes"] == {programme["id"]: programme["name"]}
+
+
 def test_board_programme_filter_applies_to_pending_changes(r):
     from apps.api import models as m
     from apps.api.db import transaction

@@ -260,12 +260,17 @@ def board(db, actor, start, end, programme_id=None):
     memberships = list(db.scalars(select(M).where(M.department_id == dep, M.starts_on < end, M.ends_on > start, *mine,
                                                   *([M.programme_id == programme_id] if programme_id else [])).order_by(M.starts_on)))
     rot_mine = ([R.person_id.in_({x.person_id for x in memberships})] if led is not None else []) if team else [R.person_id == actor.person_id]
+    cohort_query = select(m.Cohort).where(m.Cohort.department_id == dep)
+    if programme_id:
+        cohort_query = cohort_query.where(m.Cohort.programme_id == programme_id)
+        rot_mine.append(R.cohort_id.in_(cohort_query.with_only_columns(m.Cohort.id)))
     rotations = list(db.scalars(select(R).where(R.department_id == dep, R.starts_on < end, R.ends_on > start, *rot_mine,
                                                 catalogue_scope(db, actor, "rotations", R))
                                 .order_by(R.starts_on, R.id)))
-    cohorts = {c.id: c for c in db.scalars(select(m.Cohort).where(m.Cohort.department_id == dep))}
+    cohorts = {c.id: c for c in db.scalars(cohort_query)}
     if programme_id:
-        rotations = [r for r in rotations if getattr(cohorts.get(r.cohort_id), "programme_id", None) == programme_id]
+        # A cohort can move programmes between the rotation and name reads under READ COMMITTED.
+        rotations = [r for r in rotations if r.cohort_id in cohorts]
     people_ids = {x.person_id for x in memberships} | {r.person_id for r in rotations}
     people = [
         (pid, display_name, p_code)

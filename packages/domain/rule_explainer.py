@@ -524,6 +524,8 @@ def _period_words(rule, line):
     alignment = settings.get('window_alignment')
     window = settings.get('window')
     days = settings.get('window_days')
+    if alignment == 'date_set_occurrence':
+        return 'per date-set occurrence'
     if alignment == 'calendar_month' or window == 'month':
         return 'a month'
     if alignment == 'calendar_week' or window == 'week':

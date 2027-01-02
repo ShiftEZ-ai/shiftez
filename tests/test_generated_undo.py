@@ -10,10 +10,10 @@ from packages.domain.input_manifest import shift_input
 from packages.domain.time import aware
 from tests.rota_strategies import profile
 
-pytestmark = pytest.mark.invariant(guards=(
+pytestmark = [pytest.mark.integration, pytest.mark.invariant(guards=(
     'tests/rota_strategies.py', 'tests/conftest.py', 'requirements/', 'packages/contracts/',
     'packages/domain/input_manifest.py', 'apps/api/services/planning',
-    'apps/api/services/workspace_inputs.py'))
+    'apps/api/services/workspace_inputs.py'))]
 
 DAYS = [f'2026-10-{day:02}' for day in range(4, 9)]
 CLOCKS = [('08:00', '12:00'), ('13:00', '17:00')]

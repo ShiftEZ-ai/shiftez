@@ -2,7 +2,7 @@ import {abortSlot, latestSignal, request} from './api.js';
 import {byLabel, distinct, el, readFailed, select, type Choice} from './dom.js';
 import {skeleton} from './loading.js';
 import {showDay} from './date_picker.js';
-import {selectSearch} from './picker.js';
+import {selectKeywords, selectSearch} from './picker.js';
 import type {PeoplePickerPage} from './generated.js';
 
 type SharedPick = {id: string; name: string};
@@ -164,7 +164,9 @@ export function peoplePickerScope(workspace?: string, localChoices?: (day?: stri
       if (load.signal.aborted) return;
       choices = loaded.sort(byLabel);
       choiceById = new Map(choices.map(choice => [choice.value, choice]));
-      buildTemplate();
+      // A new session may change dates without ever adding a participant.
+      if (fields.size) buildTemplate();
+      else optionsTemplate = null;
       retained = fresh;
       sharing = page.sharing;
       state = 'ready';
@@ -177,10 +179,14 @@ export function peoplePickerScope(workspace?: string, localChoices?: (day?: stri
     settled?.();
   }
 
-  function picker(label: string, {value = '', saved, savedActive = () => true, required = true, emptyLabel}: {
+  function picker(label: string, {value = '', saved, savedActive = () => true, required = true, emptyLabel, deferUntilShown}: {
     value?: string; saved?: Choice; savedActive?: () => boolean; required?: boolean; emptyLabel?: string;
+    /** Only for fields revealed via setHidden(false) before any choice or programmatic value assignment. */
+    deferUntilShown?: boolean;
   } = {}) {
-    const field = select(label, saved ? [saved] : [], value, required, emptyLabel);
+    const field = {...select(label, saved ? [saved] : [], value, required, emptyLabel), setHidden};
+    let deferred = !!deferUntilShown && !required && !saved && !value;
+    if (deferred) field.wrap.hidden = true;
     let current = value, cleared = '', controlled = false, refusedDay = '';
     let sharedPick: SharedPick | undefined;
     const warning = el('small', {class: 'hint', id: field.input.id + '-membership', 'aria-live': 'polite'});
@@ -205,6 +211,8 @@ export function peoplePickerScope(workspace?: string, localChoices?: (day?: stri
       warning.hidden = !warning.textContent;
     };
     const searchSlot = 'people-picker:' + field.input.id;
+    // Controlled supervisors may reuse the same ID for a masked option.
+    selectKeywords(field.input, option => !controlled && state === 'ready' ? choiceById.get(option.value)?.keywords : undefined);
     const closePicker = selectSearch(field.input, () => {
       if (controlled || state !== 'ready') return undefined;
       const kept = activeSavedNonmember();
@@ -220,10 +228,11 @@ export function peoplePickerScope(workspace?: string, localChoices?: (day?: stri
       if (controlled) return;
       closePicker();
       field.input.disabled = state !== 'ready';
-      if (state === 'ready') {
+      if (state === 'ready' && !deferred) {
         const before = field.input.value;
         const nameBefore = field.input.selectedOptions[0]?.label;
         const selected = current;
+        if (!optionsTemplate) buildTemplate();
         if (optionsTemplate) {
           const frag = optionsTemplate.cloneNode(true) as DocumentFragment;
           const hasBlank = choiceById.has('');
@@ -302,12 +311,20 @@ export function peoplePickerScope(workspace?: string, localChoices?: (day?: stri
     };
     fields.add(tracked);
     drawField();
+    function setHidden(hidden: boolean) {
+      if (!hidden && deferred && fields.has(tracked)) {
+        // Populate the same native select before it can receive focus. Rehiding keeps normal dated redraws.
+        deferred = false;
+        drawField();
+      }
+      field.wrap.hidden = hidden;
+    }
     // The supervisor decision replaces both the local list and remote search on a supervised duty.
     const control = (on: boolean) => {
       if (on === controlled) return;
       closePicker();
       controlled = on;
-      if (on) { warning.hidden = true; warning.textContent = ''; }
+      if (on) { deferred = false; warning.hidden = true; warning.textContent = ''; }
       else {
         current = field.input.value;
         if (sharedPick?.id !== current) sharedPick = undefined;

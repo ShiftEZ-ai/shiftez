@@ -2353,6 +2353,7 @@ export async function policyForm(ctx:Context,rotationTypeId='',scope:RuleScope={
         const referenceDays=field('Target is for this many days','number',given.reference_days||28,{required:true,min:1,max:366});
         const workloadMode=select('Workload mode',[{value:'',label:'Standard (limits or target)'},{value:'exact',label:'Exact regular workload'}],given.workload_mode||'',false);
         const prorationBounds=select('Adjust bounds for partial periods',[{value:'',label:'Default (minimums and targets scale up; maximums fixed)'},{value:'none',label:'Neither bound (keep whole)'},{value:'minimum',label:'Minimum only'},{value:'maximum',label:'Maximum only'},{value:'both',label:'Both minimum and maximum'}],given.proration_bounds||'',false);
+        const relief=select('Regular workload exemption dates',options(all(ctx,'date_sets')),given.relief_date_set_id||'',false,'None');
         const prorationBasis=select('Days counted for partial periods',[{value:'',label:'Default (department days)'},{value:'department_days',label:'Department days'},{value:'rotation_weekdays',label:'Rotation weekdays'},{value:'countable_session_days',label:'Countable session days'},{value:'eligible_duty_days',label:'Eligible duty days'}],given.proration_basis||'',false);
         const prorationWeekdays=multi('Working days for partial periods',weekdayOptions(),(given.proration_weekdays||[]).map(String),'Every working day');
         prorationWeekdays.wrap.classList.add('span-2');
@@ -2366,6 +2367,7 @@ export async function policyForm(ctx:Context,rotationTypeId='',scope:RuleScope={
           workloadMode.wrap.hidden=prorationBounds.wrap.hidden=hideExplicit;
           workloadMode.input.disabled=prorationBounds.input.disabled=hideExplicit;
           if(hideExplicit){workloadMode.input.value='';prorationBounds.input.value='';}
+          relief.wrap.hidden=relief.input.disabled=workloadMode.input.value!=='exact'||prorationBounds.input.value!=='both';
           referenceDays.wrap.hidden=!prorate.input.checked;referenceDays.input.disabled=!prorate.input.checked;
           const showRounding=prorate.input.checked||Boolean(prorationBounds.input.value)||Boolean(prorationBasis.input.value);
           rounding.wrap.hidden=!showRounding;rounding.input.disabled=!showRounding;
@@ -2379,7 +2381,7 @@ export async function policyForm(ctx:Context,rotationTypeId='',scope:RuleScope={
         syncQuota();
         for(const w of [types.wrap,participation.wrap])w.classList.add('span-2');
         config.append(limits.wrap,metric.wrap,weekendStart.wrap,weekendDays.wrap,overtime.wrap,types.wrap,participation.wrap,
-          el('fieldset',{class:'span-2 form-grid quota-period'},el('legend',{},'Period'),dateRange('Dates',blockStart,blockEnd),repeat.wrap,windowDays.wrap,prorate.wrap,referenceDays.wrap,workloadMode.wrap,prorationBounds.wrap,prorationBasis.wrap,prorationWeekdays.wrap,rounding.wrap,
+          el('fieldset',{class:'span-2 form-grid quota-period'},el('legend',{},'Period'),dateRange('Dates',blockStart,blockEnd),repeat.wrap,windowDays.wrap,prorate.wrap,referenceDays.wrap,workloadMode.wrap,prorationBounds.wrap,relief.wrap,prorationBasis.wrap,prorationWeekdays.wrap,rounding.wrap,
             el('p',{class:'hint span-2'},'Weeks start on the department’s first day of the week. Duties count on the day they start.')));
         readRule=()=>{
           const basisVal=prorationBasis.input.value;
@@ -2387,6 +2389,7 @@ export async function policyForm(ctx:Context,rotationTypeId='',scope:RuleScope={
           // What other duties change about the number is set on the Rules page; this form keeps it.
           return {kind:value,...Object.fromEntries(Object.entries(given).filter(([key])=>key.startsWith('adjust_'))),...limits.read(),
             ...(basisVal?{proration_basis:basisVal}:{}),
+            ...(!relief.input.disabled&&relief.input.value?{relief_date_set_id:relief.input.value}:{}),
             ...(basisDays.length?{proration_weekdays:basisDays}:{}),
             ...(workloadMode.input.value?{workload_mode:workloadMode.input.value}:{}),
             ...(prorationBounds.input.value?{proration_bounds:prorationBounds.input.value}:{}),

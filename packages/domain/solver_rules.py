@@ -90,7 +90,8 @@ from .rule_serialization import stored_definition
 # 154: bind lead eligibility and handovers to the selected booking form (#6256).
 # 155: bind supervision links and ranked opportunities to eligible booking modes (#6254).
 # 157: explicit eligible-duty quotas use the planned dates across linked rotas (#6248).
-COMPILER_VERSION = 'cp-sat-157'
+# 159: exact regular workload exemptions use nominal days and skip exempt credits (#6248).
+COMPILER_VERSION = 'cp-sat-159'
 PLANNING_LIMITS = {'max_sessions': 1500, 'max_people': 500, 'max_period_days': 31}
 
 

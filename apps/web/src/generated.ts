@@ -989,6 +989,7 @@ export type BlockQuota = {
   "weekend_days"?: number;
   "workload_mode"?: "exact" | null;
   "proration_bounds"?: "none" | "minimum" | "maximum" | "both" | null;
+  "relief_date_set_id"?: string | null;
   "exclude_fixed_schedule"?: boolean;
   "adjust_mode"?: "offset" | "zero" | "skip" | null;
   "adjust_by"?: number | null;
@@ -6170,7 +6171,7 @@ export type PwaUnreadSnapshot = {
 
 export type QuotaExcludedDate = {
   "date": string;
-  "reason": "outside_planned_period" | "not_a_member" | "out_of_scope" | "rotation_away" | "off_duty" | "leave" | "rotation_calendar_closed" | "calendar_closed";
+  "reason": "outside_planned_period" | "not_a_member" | "out_of_scope" | "rotation_away" | "off_duty" | "leave" | "rotation_calendar_closed" | "calendar_closed" | "workload_relief";
 };
 
 export type QuotaProration = {

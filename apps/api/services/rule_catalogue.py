@@ -3469,8 +3469,17 @@ def propose(db, actor, command):
     definition = validated.model_dump(mode="json", exclude={"rule": {"lines"}})
     definition["rule"]["lines"] = [
         _proposal_line(line, was) for line, was in zip(validated.rule.lines, body["lines"])]
-    _, reference_rows = condition_reference_rows(db, actor, Line(conditions=[s.Conditions.model_validate(line[side])
-        for line in definition['rule']['lines'] for side in ('who', 'where') if line.get(side)]))
+    trees = [s.Conditions.model_validate(line[side])
+             for line in definition['rule']['lines'] for side in ('who', 'where') if line.get(side)]
+    # Hold the date sets across both bound copies of every line, including inherited settings.
+    relief = {key for source in (definition['rule'], *definition['rule']['lines'])
+              if (key := source.get('settings', {}).get('block_quota', {}).get('relief_date_set_id'))}
+    if relief:
+        trees.append(Line(field='date_set_ids', values=sorted(relief)))
+    _, reference_rows = condition_reference_rows(db, actor, Line(conditions=trees))
+    if relief:
+        from .date_sets import references
+        references(db, actor, sorted(relief), [], active=True)
     for line in definition["rule"]["lines"]:  # everything a line names belongs to this department
         # None-only lines still replace broader numbers, so their scopes need the same reference admission checks.
         for side in ('who', 'where'):

@@ -8,11 +8,13 @@ import hashlib
 from itertools import chain
 import json
 
+from pydantic import TypeAdapter, ValidationError
+
 from .conditions import (COUNT_BUCKET, _bucket_descriptor, absolute_values, active_rules, multiple_versions,
                          obligation_slot, selector_dependencies, selector_scopes)
 from .serialization import json_default
 from .time import aware, for_the_whole_duty, local_midnight
-from packages.contracts.schemas import GENERATION_RUNTIME_OPTIONS, GenerationOptions, safety_rule
+from packages.contracts.schemas import GENERATION_RUNTIME_OPTIONS, GenerationOptions, Sha256, safety_rule
 
 FORMAT = 3
 QUOTA_ADVICE_VERSION = 2  # Includes live qualifications for projected recurring duties.
@@ -322,7 +324,31 @@ def toolchain(quota_policy_limit):
             'fairness': FAIRNESS_VERSION, 'quota': QUOTA_VERSION, 'quota_policy_limit': quota_policy_limit}
 
 
+_CHECK_COMPONENTS = ('content', 'mandatory_inputs', 'objective_inputs', 'toolchain')
+_DIGEST = TypeAdapter(Sha256)
 FEASIBILITY_COMPONENTS = ('content', 'mandatory_inputs', 'toolchain')
+
+
+def is_digest(value):
+    try:
+        _DIGEST.validate_python(value, strict=True)
+    except ValidationError:
+        return False
+    return True
+
+
+def _check_token(components):
+    return digest({'format': FORMAT, **components})
+
+
+def matches_check_manifest(value, fingerprint):
+    """A stored whole-check token must be reproducible from all its component digests."""
+    if not isinstance(value, dict) or type(value.get('format')) is not int or value['format'] != FORMAT:
+        return False
+    components = value.get('components')
+    return (isinstance(components, dict) and len(components) == len(_CHECK_COMPONENTS)
+            and all(is_digest(components.get(key)) for key in _CHECK_COMPONENTS)
+            and value.get('token') == fingerprint == _check_token(components))
 
 
 def feasibility_token(data):
@@ -335,8 +361,12 @@ def feasibility_digest(version, components):
 
 
 def advice_cache_hint(status):
-    """An old full-token cache cannot tell us whether a minimum applies."""
-    return {'quota_advice': QUOTA_ADVICE_VERSION} if status in ('draft', 'submitted', 'approved') and QUOTA_ADVICE_VERSION else {}
+    """A saved fingerprint cannot prove which quota windows were loaded under different bounds."""
+    from .quotas import snapshot_limits
+
+    if status not in ('draft', 'submitted', 'approved') or not QUOTA_ADVICE_VERSION:
+        return {}
+    return {'quota_advice': [QUOTA_ADVICE_VERSION, *snapshot_limits()]}
 
 
 def live_safety_scope_inputs(data, *, departments=None, people=None):
@@ -695,7 +725,7 @@ def manifest(data, *, content_revision=None, include_sources=True, include_revie
         '_duty_capabilities': skill_ids,
         '_duty_programmes': required_programmes(data, active_shifts, people),
     }
-    sources, components = {}, {'content': {}, 'mandatory_inputs': {}, 'objective_inputs': {}, 'toolchain': {}}
+    sources, components = {}, {key: {} for key in _CHECK_COMPONENTS}
     def add(group, kind, key, value, source=None):
         source_key = kind + ':' + str(key)
         token = digest(value)
@@ -848,7 +878,7 @@ def manifest(data, *, content_revision=None, include_sources=True, include_revie
         dirty_hint['department_revisions'] = sorted(
             [row.get('id'), row.get('revision'), row.get('catalogue_revision')]
             for row in data['_live_safety_departments'])
-    base = {'format': FORMAT, 'components': hashes, 'token': digest({'format': FORMAT, **hashes}),
+    base = {'format': FORMAT, 'components': hashes, 'token': _check_token(hashes),
             'dirty_hint': dirty_hint,
             'sources': sources, 'selection': {'workspace_id': period['id'], 'start': lo.isoformat(), 'end': hi.isoformat(),
                                             'department_ids': sorted(departments), 'person_ids': sorted(people)}}

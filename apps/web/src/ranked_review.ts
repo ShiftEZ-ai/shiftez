@@ -30,8 +30,15 @@ export function rankedTurnDetails(report:RankedTurnReport,title:string,words:{pe
   const reason=(link:RankedTurnRow['links'][number])=>link.reason==='fallback'
     ?(proven?' · Fallback: no order of the whole rota fills earlier tiers more (a rota-wide trade-off)':' · Fallback, not verified')
     :link.reason==='repeat'?(proven?' · Repeat: no order of the whole rota gives fewer repeats (a rota-wide trade-off)':' · Repeat, not verified'):'';
-  const group=(goal:string)=>{const ids=pools.get(goal)?.service_ids||[];
-    return ids.length?'Service group: '+ids.map(words.service).join(', '):'Service group';};
+  const groupCache=new Map<string,string>();
+  const group=(goal:string)=>{
+    const cached=groupCache.get(goal);
+    if(cached!==undefined)return cached;
+    const ids=pools.get(goal)?.service_ids||[];
+    const label=ids.length?'Service group: '+ids.map(words.service).join(', '):'Service group';
+    groupCache.set(goal,label);
+    return label;
+  };
   const host=el('div'),nav=el('div');
   const total=report.row_count??report.rows.length,paged=!!run&&total>report.rows.length;
   const known=paged?total:report.rows.length;

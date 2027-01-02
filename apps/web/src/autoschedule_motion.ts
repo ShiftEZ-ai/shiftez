@@ -19,7 +19,7 @@ const split=(k:string):LivePair=>{const i=k.indexOf('|');return {shift:k.slice(0
 export function diff(shown:ReadonlySet<string>,next:ReadonlySet<string>,day:(shift:string)=>string):Op[]{
   const adds=[...next].filter(k=>!shown.has(k)).map(split),removes=[...shown].filter(k=>!next.has(k)).map(split);
   const addKeys=new Set(adds.map(x=>key(x.shift,x.person))),gone=new Set<string>(),used=new Set<string>(),ops:Op[]=[];
-  const index=(list:LivePair[],by:'shift'|'person')=>{const m=new Map<string,LivePair[]>();for(const x of list)m.set(x[by],[...(m.get(x[by])||[]),x]);return m;};
+  const index=(list:LivePair[],by:'shift'|'person')=>{const m=new Map<string,LivePair[]>();for(const x of list){const bucket=m.get(x[by]);if(bucket)bucket.push(x);else m.set(x[by],[x]);}return m;};
   const addsByShift=index(adds,'shift'),addsByPerson=index(adds,'person'),removesByPerson=index(removes,'person');
   const free=(x:LivePair,set:Set<string>)=>!set.has(key(x.shift,x.person));
   // 1 · Swaps: a left s1 for s2 while b left s2 for s1.

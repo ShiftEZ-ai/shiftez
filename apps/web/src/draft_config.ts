@@ -20,7 +20,11 @@ export const FACTS:readonly {fact:Fact;label:string;tone:BadgeTone}[]=[
   {fact:'kept',label:'Kept',tone:'neutral'},
 ];
 /** The row's facts as the server gave them, in FACTS order. */
-export const rowFacts=(i:ItemFacts)=>FACTS.filter(f=>i[f.fact]);
+export const rowFacts=(i:ItemFacts)=>{
+  const out:(typeof FACTS[number])[]=[];
+  for(const fact of FACTS)if(i[fact.fact])out.push(fact);
+  return out;
+};
 /** The approved default filter (issue 199): changed in this rota or an unanswered department change. A kept item is
  *  answered, so it leaves this view until the department changes it again. */
 export const DEFAULT_FILTER:readonly Fact[]=['own_edit','default_changed'];

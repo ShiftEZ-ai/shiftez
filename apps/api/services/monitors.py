@@ -22,6 +22,9 @@ SERVICE_ALERTS = frozenset({
     "ShiftEZApiTelemetryMissing", "ShiftEZApiErrors", "ShiftEZApiSlow",
     "ShiftEZPoolSaturated", "ShiftEZTrafficSkew", "ShiftEZWorkerTelemetryMissing",
     "ShiftEZDeliveryFailures", "ShiftEZDeliveryRetries",
+    "ShiftEZProviderTelemetryMissing", "ShiftEZSmtpFailures", "ShiftEZMicrosoftFailures",
+    "ShiftEZWebPushFailures", "ShiftEZDeadLetterTelemetryMissing",
+    "ShiftEZJobDeadLetters", "ShiftEZOutboxDeadLetters",
     "ShiftEZWorkerHeartbeatStale", "ShiftEZQueueLag", "ShiftEZWorkerRetries",
 })
 

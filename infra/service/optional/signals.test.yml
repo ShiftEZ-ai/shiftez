@@ -1,0 +1,186 @@
+rule_files:
+  - providers.rules.yml
+  - dead-letters.rules.yml
+evaluation_interval: 1m
+tests:
+  # Idle then below threshold per provider, reset only, transient dead letters, no push job.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="shiftez-worker",instance="a"}'
+        values: '1+0x15'
+      - series: 'worker_provider_failures_total{job="shiftez-worker",instance="a",provider="smtp"}'
+        values: '20+0x7 0+0x7'
+      - series: 'worker_provider_failures_total{job="shiftez-worker",instance="a",provider="microsoft"}'
+        values: '0+0x9 4+0x5'
+      - series: 'worker_provider_failures_total{job="shiftez-worker",instance="a",provider="web_push"}'
+        values: '0+0x9 4+0x5'
+      - series: 'worker_dead_letters{job="shiftez-worker",instance="a",source="jobs"}'
+        values: '0+0x3 1+0x3 0+0x7'
+      - series: 'worker_dead_letters{job="shiftez-worker",instance="a",source="outbox"}'
+        values: '0+0x15'
+      - series: 'worker_dead_letters{job="shiftez-push-worker",source="outbox"}'
+        values: '8+0x15'
+      - series: 'worker_provider_failures_total{job="other",provider="smtp"}'
+        values: '0+20x15'
+      - series: 'worker_provider_failures_total{job="shiftez-worker",provider="unknown"}'
+        values: '0+20x15'
+    promql_expr_test:
+      - expr: 'ALERTS{alertstate="firing"}'
+        eval_time: 7m
+        exp_samples: []
+      - expr: ALERTS
+        eval_time: 15m
+        exp_samples: []
+
+  # Two workers contribute to SMTP, Microsoft restarts, only the push worker fails Web Push.
+  - interval: 1m
+    input_series:
+      - series: 'worker_provider_failures_total{job="shiftez-worker",instance="a",provider="smtp",replica="synthetic"}'
+        values: '0+0x4 2+0x11'
+      - series: 'worker_provider_failures_total{job="shiftez-worker",instance="b",provider="smtp"}'
+        values: '0+0x4 3+0x11'
+      - series: 'worker_provider_failures_total{job="shiftez-worker",instance="a",provider="microsoft"}'
+        values: '50+0x4 5+0x11'
+      - series: 'worker_provider_failures_total{job="shiftez-push-worker",instance="c",provider="web_push"}'
+        values: '0+0x4 5+0x11'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: ShiftEZSmtpFailures
+        exp_alerts: []
+      - eval_time: 7m
+        alertname: ShiftEZSmtpFailures
+        exp_alerts:
+          - exp_labels: {service: shiftez, severity: ticket}
+            exp_annotations: {runbook: 'infra/service/runbook.md#provider-failures'}
+      - eval_time: 7m
+        alertname: ShiftEZMicrosoftFailures
+        exp_alerts:
+          - exp_labels: {service: shiftez, severity: ticket}
+            exp_annotations: {runbook: 'infra/service/runbook.md#provider-failures'}
+      - eval_time: 7m
+        alertname: ShiftEZWebPushFailures
+        exp_alerts:
+          - exp_labels: {service: shiftez, severity: ticket}
+            exp_annotations: {runbook: 'infra/service/runbook.md#provider-failures'}
+    promql_expr_test:
+      - expr: 'ALERTS{alertname=~"ShiftEZ.*Failures"}'
+        eval_time: 16m
+        exp_samples: []
+
+  # Shared records. The jobs replay reaches replica b later, outbox discard follows.
+  - interval: 1m
+    input_series:
+      - series: 'worker_dead_letters{job="shiftez-worker",instance="a",source="jobs"}'
+        values: '3+0x5 0+0x5'
+      - series: 'worker_dead_letters{job="shiftez-worker",instance="b",source="jobs"}'
+        values: '3+0x6 0+0x4'
+      - series: 'worker_dead_letters{job="shiftez-worker",instance="a",source="outbox"}'
+        values: '2+0x9 0+0x1'
+      - series: 'worker_dead_letters{job="shiftez-worker",instance="b",source="outbox"}'
+        values: '2+0x9 0+0x1'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: ShiftEZJobDeadLetters
+        exp_alerts: []
+      - eval_time: 5m
+        alertname: ShiftEZJobDeadLetters
+        exp_alerts:
+          - exp_labels: {service: shiftez, severity: page}
+            exp_annotations: {runbook: 'infra/service/runbook.md#dead-letters', unresolved: '3'}
+      - eval_time: 6m
+        alertname: ShiftEZJobDeadLetters
+        exp_alerts:
+          - exp_labels: {service: shiftez, severity: page}
+            exp_annotations: {runbook: 'infra/service/runbook.md#dead-letters', unresolved: '3'}
+      - eval_time: 7m
+        alertname: ShiftEZJobDeadLetters
+        exp_alerts: []
+      - eval_time: 4m
+        alertname: ShiftEZOutboxDeadLetters
+        exp_alerts: []
+      - eval_time: 9m
+        alertname: ShiftEZOutboxDeadLetters
+        exp_alerts:
+          - exp_labels: {service: shiftez, severity: ticket}
+            exp_annotations: {runbook: 'infra/service/runbook.md#dead-letters', unresolved: '2'}
+      - eval_time: 10m
+        alertname: ShiftEZOutboxDeadLetters
+        exp_alerts: []
+
+  # A complete job worker cannot mask a missing push series or a partial second replica.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="shiftez-worker",instance="a"}'
+        values: '1+0x14'
+      - series: 'up{job="shiftez-worker",instance="b"}'
+        values: '1+0x14'
+      - series: 'up{job="shiftez-push-worker",instance="a"}'
+        values: '1+0x6 0+0x5 1+0x1'
+      - series: 'worker_provider_failures_total{job="shiftez-worker",instance="a",provider="smtp"}'
+        values: '0+0x14'
+      - series: 'worker_provider_failures_total{job="shiftez-worker",instance="a",provider="microsoft"}'
+        values: '0+0x14'
+      - series: 'worker_provider_failures_total{job="shiftez-worker",instance="a",provider="web_push"}'
+        values: '0+0x14'
+      - series: 'worker_provider_failures_total{job="shiftez-worker",instance="b",provider="smtp"}'
+        values: '0+0x14'
+      - series: 'worker_provider_failures_total{job="shiftez-worker",instance="b",provider="microsoft"}'
+        values: '0+0x14'
+      - series: 'worker_provider_failures_total{job="shiftez-worker",instance="b",provider="web_push"}'
+        values: '0+0x14'
+      - series: 'worker_provider_failures_total{job="shiftez-push-worker",instance="a",provider="smtp"}'
+        values: '0+0x14'
+      - series: 'worker_provider_failures_total{job="shiftez-push-worker",instance="a",provider="microsoft"}'
+        values: '0+0x14'
+      - series: 'worker_provider_failures_total{job="shiftez-push-worker",instance="a",provider="unknown"}'
+        values: '0+0x14'
+      - series: 'worker_provider_failures_total{job="shiftez-push-worker",instance="a",provider="web_push"}'
+        values: '_ _ _ _ _ _ 0+0x8'
+      - series: 'worker_dead_letters{job="shiftez-worker",instance="a",source="jobs"}'
+        values: '0+0x14'
+      - series: 'worker_dead_letters{job="shiftez-worker",instance="a",source="outbox"}'
+        values: '0+0x14'
+      - series: 'worker_dead_letters{job="shiftez-worker",instance="b",source="outbox"}'
+        values: '0+0x14'
+      - series: 'worker_dead_letters{job="shiftez-worker",instance="b",source="unknown"}'
+        values: '0+0x14'
+      - series: 'worker_dead_letters{job="shiftez-worker",instance="b",source="jobs"}'
+        values: '_ _ _ _ _ _ 0+0x8'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: ShiftEZProviderTelemetryMissing
+        exp_alerts:
+          - exp_labels: {service: shiftez, severity: page}
+            exp_annotations: {runbook: 'infra/service/runbook.md#telemetry'}
+      - eval_time: 5m
+        alertname: ShiftEZDeadLetterTelemetryMissing
+        exp_alerts:
+          - exp_labels: {service: shiftez, severity: page}
+            exp_annotations: {runbook: 'infra/service/runbook.md#telemetry'}
+      - eval_time: 12m
+        alertname: ShiftEZProviderTelemetryMissing
+        exp_alerts:
+          - exp_labels: {service: shiftez, severity: page}
+            exp_annotations: {runbook: 'infra/service/runbook.md#telemetry'}
+    promql_expr_test:
+      - expr: ALERTS
+        eval_time: 6m
+        exp_samples: []
+      - expr: ALERTS
+        eval_time: 13m
+        exp_samples: []
+
+  # The required worker job disappeared entirely.
+  - interval: 1m
+    input_series: []
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: ShiftEZProviderTelemetryMissing
+        exp_alerts:
+          - exp_labels: {service: shiftez, severity: page}
+            exp_annotations: {runbook: 'infra/service/runbook.md#telemetry'}
+      - eval_time: 5m
+        alertname: ShiftEZDeadLetterTelemetryMissing
+        exp_alerts:
+          - exp_labels: {service: shiftez, severity: page}
+            exp_annotations: {runbook: 'infra/service/runbook.md#telemetry'}

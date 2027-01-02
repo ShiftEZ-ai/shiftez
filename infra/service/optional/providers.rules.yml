@@ -1,0 +1,31 @@
+groups:
+  - name: shiftez-providers
+    rules:
+      - alert: ShiftEZProviderTelemetryMissing
+        expr: |
+          count(
+            absent(up{job="shiftez-worker"})
+            or up{job=~"shiftez-worker|shiftez-push-worker"} == 0
+            or (up{job=~"shiftez-worker|shiftez-push-worker"} unless on(job,instance)
+                (count by (job,instance) (max by (job,instance,provider)
+                  (worker_provider_failures_total{job=~"shiftez-worker|shiftez-push-worker",provider=~"smtp|microsoft|web_push"})) == 3))
+          ) > 0
+        for: 5m
+        labels: {service: shiftez, severity: page}
+        annotations: {runbook: 'infra/service/runbook.md#telemetry'}
+      # The monitor keys each incident by alert name, so keep one name per provider.
+      - alert: ShiftEZSmtpFailures
+        expr: sum(increase(worker_provider_failures_total{job=~"shiftez-worker|shiftez-push-worker",provider="smtp"}[10m])) >= 5
+        for: 2m
+        labels: {service: shiftez, severity: ticket}
+        annotations: {runbook: 'infra/service/runbook.md#provider-failures'}
+      - alert: ShiftEZMicrosoftFailures
+        expr: sum(increase(worker_provider_failures_total{job=~"shiftez-worker|shiftez-push-worker",provider="microsoft"}[10m])) >= 5
+        for: 2m
+        labels: {service: shiftez, severity: ticket}
+        annotations: {runbook: 'infra/service/runbook.md#provider-failures'}
+      - alert: ShiftEZWebPushFailures
+        expr: sum(increase(worker_provider_failures_total{job=~"shiftez-worker|shiftez-push-worker",provider="web_push"}[10m])) >= 5
+        for: 2m
+        labels: {service: shiftez, severity: ticket}
+        annotations: {runbook: 'infra/service/runbook.md#provider-failures'}

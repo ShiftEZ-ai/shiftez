@@ -92,6 +92,7 @@ from .rule_serialization import stored_definition
 # 157: explicit eligible-duty quotas use the planned dates across linked rotas (#6248).
 # 159: exact regular workload exemptions use nominal days and skip exempt credits (#6248).
 # 160: count duties once per date-set occurrence (#6248).
+# 161: allocate separate credits only for opted-in occurrence minima (#6248).
 # 169: preserve planner-chosen roles during rebalance and plan supervision by them (#5585).
 COMPILER_VERSION = 'cp-sat-169'
 PLANNING_LIMITS = {'max_sessions': 1500, 'max_people': 500, 'max_period_days': 31}

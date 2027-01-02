@@ -2,6 +2,7 @@
 import copy
 import json
 import uuid
+from unittest.mock import Mock
 
 import pytest
 
@@ -458,6 +459,104 @@ def test_open_place_short_circuits_on_first_free_eligible_person(monkeypatch):
     assert reason == '6 eligible: eligible people can cover Saturday clinic; plan their duties.'
     # Person 5 has 0 duties and is tried first, short-circuiting after 1 trial instead of testing all 6 people.
     assert trials == 1
+
+
+def _alternating_open_places():
+    people = [_uid('person-0'), _uid('person-1')]
+    main, other = _uid('service-sat-clinic'), _uid('other')
+    return _snapshot(
+        ('A', 'B'), extra_services=[(other, 'Other')],
+        shifts=[{'id': _uid(f's{i}'), 'start': f'2026-10-1{i}T08:00:00+02:00',
+                 'end': f'2026-10-1{i}T12:00:00+02:00', 'service_ids': [service]}
+                for i, service in enumerate((main, other, main))],
+        policies=[
+            _policy('Capacity', {'kind': 'maximum_participants', 'maximum': 0},
+                    scope={'service_ids': [main], 'location_id': _uid('room-main'), 'person_ids': people}),
+            _policy('Restriction', {'kind': 'restriction', 'weekdays': [0]},
+                    scope={'service_ids': [other], 'person_ids': people[:1]}),
+            _policy('Duty cap', {'kind': 'max_consecutive_duty_days', 'maximum': 10,
+                                 'assignment_type_ids': [_uid('type-sat-clinic')]}),
+        ],
+    )
+
+
+@pytest.mark.parametrize('orders', [False, True])
+def test_open_place_trials_prepare_policies_once_without_reusing_results(monkeypatch, orders):
+    from packages.contracts.schemas import RANKED_TURNS
+    from packages.domain import ranked_turns, validation, weekly_rounds
+
+    data = _alternating_open_places()
+    if orders:
+        weekly = PolicyDefinition.model_validate({'rule': {
+            'kind': 'allocation_preference', 'priority': 1, 'session_priority': 1, 'strict_weekly_group': 1,
+        }}, context={'resolved_catalogue_line': True})
+        data['policies'].append(dict(data['policies'][0], id=_uid('weekly'), name='Weekly',
+                                     kind=weekly.rule.kind, definition=weekly.model_dump(mode='json')))
+        data['policies'].append(_policy('Ranked', {
+            'kind': 'balance_goal', 'metric': 'duties', 'aim': RANKED_TURNS,
+            'turn_period': 'rota', 'history_length': 0, 'service_ids': [_uid('service-sat-clinic')],
+            'tiers': [{'conditions': [{'field': 'person_ids', 'op': 'any', 'values': list(data['people'])}]}],
+        }))
+    original = copy.deepcopy(data)
+    setup = Mock(wraps=validation.SetupPolicies)
+    weekly_rules = Mock(wraps=weekly_rounds.strict_rules)
+    ranked = Mock(wraps=ranked_turns.asks_for_ranked_turns)
+    trials = []
+
+    def compare_trial(view, **kwargs):
+        # A fresh trial selects every rule again and has no ranked shortcut.
+        fresh = evaluate(view.view(_has_ranked_turns=None), **{**kwargs, 'trial_cache': {}, 'session_cache': {}})
+        with monkeypatch.context() as m:
+            m.setattr(validation, 'SetupPolicies', setup)
+            m.setattr(weekly_rounds, 'strict_rules', weekly_rules)
+            m.setattr(ranked_turns, 'asks_for_ranked_turns', ranked)
+            actual = evaluate(view, **kwargs)
+        assert actual == fresh
+        assert actual.get('_rounds_pending', False) is orders
+        assert actual.get('_ranked_pending', False) is orders
+        trials.append([row['code'] for row in actual['findings']])
+        return actual
+
+    monkeypatch.setattr(validation, 'evaluate', compare_trial)
+    result = evaluate(data, _skip_rounds=True)
+    assert data == original
+    blocked = ['SCOPED_PARTICIPANT_LIMIT']
+    assert trials == [blocked, blocked, [], blocked, blocked]
+    assert ['limit_blocks' in row['cause'] for row in result['findings']] == [True, False, True]
+    assert (setup.call_count, weekly_rules.call_count, ranked.call_count) == (2, 1, 0)
+
+
+def test_trial_policy_setup_does_not_follow_changed_facts_or_rule_views(monkeypatch):
+    from packages.domain import validation
+    from packages.domain.conditions import EvaluationSnapshot
+
+    data = _alternating_open_places()
+    room, parent = _uid('room-main'), _uid('parent')
+    data['locations'][parent] = dict(data['locations'][room], id=parent)
+    data['policies'][0]['definition']['scope']['location_id'] = parent
+    shift = data['shifts'][0]
+    shift['participants'] = [dict(person_id=_uid('person-0'), id=_uid('seat'), start=shift['start'], end=shift['end'],
+                                  participation='staff', overtime=False, team_lead=False)]
+    data.update(shifts=[shift], focus_ids=[shift['id']])
+    outside = EvaluationSnapshot(validation.prepare_assignment_trials(data))
+    locations = {**data['locations'], room: dict(data['locations'][room], parent_id=parent)}
+    inside = EvaluationSnapshot({**outside, 'locations': locations})
+    reduced = inside.view(_counted_policies=[])
+    active = [_policy('Unavailable', {'kind': 'restriction'}, scope={'person_ids': [_uid('person-0')]})]
+    changed = EvaluationSnapshot({**reduced, 'policies': active, '_active_policies': active})
+    cache = {'policy_setup_token': inside.fact_token}
+    setup = Mock(wraps=validation.SetupPolicies)
+    blocked = ['SCOPED_PARTICIPANT_LIMIT']
+    for view, codes in ((inside, blocked), (outside, []), (inside, blocked), (reduced, []),
+                        (changed, ['RESTRICTION']), (inside, blocked)):
+        expected = evaluate(view, trial_cache={}, explain_findings=False)
+        with monkeypatch.context() as m:
+            m.setattr(validation, 'SetupPolicies', setup)
+            actual = evaluate(view, trial_cache=cache, explain_findings=False)
+        assert actual == expected
+        assert [row['code'] for row in actual['findings']] == codes
+    # Only the return from the other location hierarchy can reuse the original indexes.
+    assert setup.call_count == 10
 
 
 def test_api_parity_between_fix_list_and_fill_options_and_personal_fact_privacy(h):

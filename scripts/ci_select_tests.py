@@ -71,7 +71,7 @@ WEB_POSSIBLE = re.compile(r"\bh\b|\bpg\b|harness|TestClient|create_app|\bclient\
 FULL_RUNS = ("merge_group", "push", "schedule", "workflow_dispatch")
 # A pull request that changes one of these runs every test file, as with the full-ci label: the paths that need a
 # review, and the parts of the worker, the data model, the job queue and the rules whose faults show far from the change.
-# A name ending in "/" covers the whole directory. tests/test_ci_select_tests.py checks that every path exists.
+# A name ending in "/" covers the whole directory. tests/test_ci_guard_lists.py checks that every path exists.
 FULL_CI_EXTRA_PATHS = (
     "apps/worker/",
     "tests/conftest.py",
@@ -134,7 +134,7 @@ COLD_AREAS = {
 # guarded subsystem changes: SQL query-count / N+1 / payload-byte caps, web cold-bundle isolation & work bounds, and
 # memory / listener-leak / O(1) DOM-patch ceilings. Wall-clock and CPU-seconds benchmarks remain strictly excluded by
 # ci_shard_tests.MARKS ("not (browser or cpu_budget or wall_benchmark)").
-# tests/test_ci_select_tests.py checks that every file and prefix exists, stays non-browser, and has core counter tests.
+# tests/test_ci_guard_lists.py checks that every file and prefix exists, stays non-browser, and has core counter tests.
 PERF_COUNTER_GUARDS = {
     # SQL query-count / N+1 / read-bound / payload-byte caps
     "tests/test_read_latency_guards.py": ("apps/api/", "packages/domain/"),
@@ -201,6 +201,16 @@ PERF_COUNTER_GUARDS = {
     "tests/test_client_event_stream_unwatch.py": ("apps/web/",),
     "tests/test_client_planner_bounds_and_coverage_index.py": ("apps/web/",),
     "tests/test_client_rules_workbench_perf.py": ("apps/web/",),
+}
+
+# Short guards that broke main because the run of the pull request left them out, with the paths they check; "" is any path.
+# They run on top of the time budget and are not ranked, so they never push out another test. Keep them short.
+EXTRA_GUARDS = {
+    "tests/test_ci_guard_lists.py": ("",),
+    "tests/test_css_has_selector_guard.py": (WEB_PUBLIC,),
+    "tests/test_web_has_selectors.py": (WEB_PUBLIC,),
+    # Runs the generator in a subprocess, so no recorded use connects it to a route or a schema.
+    "tests/v2/test_gate_0c_prep.py": ("apps/api/", "packages/contracts/", "apps/web-v2/", "scripts/generate_web_v2_contracts.py"),
 }
 
 
@@ -431,12 +441,12 @@ class Repository:
         return answer
 
 
-def perf_counter_tests(changed, repository):
-    """Deterministic performance-counter tests that run in full whenever any guarded path changes."""
+def guards_of(changed, repository, table):
+    """The tests of a table of guards that run in full, because this change touches one of them or a path it guards."""
     if not changed:
         return set()
     return {
-        path for path, prefixes in PERF_COUNTER_GUARDS.items()
+        path for path, prefixes in table.items()
         if path in repository.text and (path in changed or any(name.startswith(prefixes) for name in changed))
     }
 
@@ -531,7 +541,7 @@ def select(changed, repository, history, budget, edited="", python_budget=None, 
         elif not is_browser(path):  # A browser file has no unit layer, and an empty shard would start a browser.
             chosen[path] = "unit"
     chosen.update((path, "full") for path in changed if path in repository.tests)
-    chosen.update((path, "full") for path in perf_counter_tests(changed, repository))
+    chosen.update((path, "full") for path in guards_of(changed, repository, PERF_COUNTER_GUARDS))
 
     cost = durations(history)  # What plan_shards() packs, or a plan would take longer than its budget says.
     if force_test_importers:
@@ -546,7 +556,8 @@ def select(changed, repository, history, budget, edited="", python_budget=None, 
     users = {source: set(history["sources"].get(source, ())) for source in sources}
     edited = words(edited)
     distances = repository.distances([path for path in sources if path.endswith(".py")])
-    python_tests = [test for test in repository.tests if not is_browser(test)]
+    extra = guards_of(changed, repository, EXTRA_GUARDS)
+    python_tests = [test for test in repository.tests if not is_browser(test) and test not in extra]
     scores = relevance(python_tests, sources, edited, repository, users, cost)
     rank = {}
     for test in python_tests:
@@ -595,7 +606,7 @@ def select(changed, repository, history, budget, edited="", python_budget=None, 
                         chosen.setdefault(f"tests/test_{name}.py", "unit")
     # Whatever the budget, and last: they must neither be left out nor push out a test chosen above. plan_shards() gives
     # them their share of the workers.
-    chosen.update(dict.fromkeys(client_tests(changed, repository), "full"))
+    chosen.update(dict.fromkeys(client_tests(changed, repository) | extra, "full"))
     skipped = sum(test not in chosen for test in rank)
     print(f"{len(chosen)} test files for {len(changed)} changed files; {skipped} distant matches left to main")
     return chosen

@@ -80,7 +80,7 @@ import type {RepeatedTime} from './repeated_times.js';
 let rankCodeClashes:ReadOutcome<RankCodeClash[]>|null=null;
 let plannerViewsLast:SavedView<any>[]=[];
 import {lostQuestion,textFile} from './text_file.js';
-import {notReadable,notAnswered,knowRevision,UnavailableChange,keptReads,forgetReads,probeWorkers,workersKnown,reprobeWorkers,serverChecking,transientRead,serverRefused,get,rotaMeta,rotaWhole,forgetRotaRead,forgetInflight,request,newest,background,freshBackground,leavePage,pageReadSignal,readsAsked,onUndone,undoInPlace,applyUndone,type Undone,command,READ_ONLY_COMMANDS,takeUndo,login,logout,instant,download,clearSessionState,readAfresh,ApiError,sessionChanged,ownErrors,sessionKey,savingNow,signingOutNow,readsDone,WITHDRAWN,knownRevision,onSessionReset,awaitingApproval,withdrawApprovals,identify,rotateIfDue,ROTATED,sessionRecovery,probeSession,guardDraftEdits,awaitJob,ROTA_DECISIONS,redoDraft,undoLatestDraft,serverHealth,automatic,ownSavingNow,ownUnconfirmedNow,unconfirmedRotaIds,unconfirmedMark,unconfirmedReceipts,settleUnconfirmed,clearUnconfirmedSave,stepSaveBlock,isStepBlockingSave,confirmingNow,savingWords,updatingNow,UPDATING_WORDS,openingPage,applyWrote,APPLY_CONFIRMED,clientHeaders,readOutcome,outcomeData,type ReadOutcome,committedCommand,SAVE_OUTCOME} from './api.js';
+import {moveSession,sessionMoved,sessionMoving,dropReads,notReadable,notAnswered,knowRevision,UnavailableChange,keptReads,forgetReads,probeWorkers,workersKnown,reprobeWorkers,serverChecking,transientRead,serverRefused,get,rotaMeta,rotaWhole,forgetRotaRead,forgetInflight,request,newest,background,freshBackground,leavePage,pageReadSignal,readsAsked,onUndone,undoInPlace,applyUndone,type Undone,command,READ_ONLY_COMMANDS,takeUndo,login,logout,instant,download,clearSessionState,readAfresh,ApiError,sessionChanged,ownErrors,sessionKey,savingNow,signingOutNow,readsDone,WITHDRAWN,knownRevision,onSessionReset,awaitingApproval,withdrawApprovals,identify,rotateIfDue,ROTATED,sessionRecovery,probeSession,guardDraftEdits,awaitJob,ROTA_DECISIONS,redoDraft,undoLatestDraft,serverHealth,automatic,ownSavingNow,ownUnconfirmedNow,unconfirmedRotaIds,unconfirmedMark,unconfirmedReceipts,settleUnconfirmed,clearUnconfirmedSave,stepSaveBlock,isStepBlockingSave,confirmingNow,savingWords,updatingNow,UPDATING_WORDS,openingPage,applyWrote,APPLY_CONFIRMED,clientHeaders,readOutcome,outcomeData,type ReadOutcome,committedCommand,SAVE_OUTCOME} from './api.js';
 import {brand,brandLogo,applyBranding,parseBranding,documentTitle} from './brand.js';
 import {bulkSelection,setBulkContext,registry,editRoles,collectionAction,commandConfirmation,type BulkAction,type SelectionValue} from './bulk.js';
 import {relatedPage,refreshRelated} from './bulk_children.js';
@@ -1305,7 +1305,7 @@ function movedSession(){
 }
 /** A support session must be ended server-side before the shell leaves it. */
 async function leaveSupportSession(){
-  await request('/api/support-access/leave',{method:'POST'});
+  await moveSession(signal=>request('/api/support-access/leave',{method:'POST',signal}));
   movedSession();
 }
 
@@ -1470,7 +1470,7 @@ function bootScreen(...content:HTMLElement[]){
   setTimeout(()=>shell.classList.remove('starting'),SHOW_AFTER);return shell;
 }
 export async function signOut(tellTabs=true,why=''){
-  if(signingOutNow())return;  // a second click: the sign-out under way answers it
+  if(signingOutNow()&&!sessionMoving())return;  // a second click: the sign-out under way answers it
   clearAuthorizeRequest();forgetSession();void signedOut();clearOfflineDuties();clearPrefs();try{localStorage.removeItem(ROTATED);}catch{/* nothing kept */}forgetPhoneContinue();clearTableViews();forgetRecent();forgetPanelWidths();forgetDeviceMemory();
   // Each name on its own: a refusal of one still tells the tabs that read the other (a restored tab still asks the server).
   ownSignOutAt=String(Date.now());try{localStorage.setItem(SIGNED_OUT_AT,ownSignOutAt);}catch{/* not kept */}
@@ -3054,7 +3054,7 @@ function warmPages(){
 /** `denied`: a read of this refresh was refused before its draw (refreshOnce); told as one refused in the draw. */
 function renderPage(live=false,readsBefore?:number,denied?:unknown){retireManualPress();noteVisit();return latestRender=drawPage(live,readsBefore,denied);}
 async function drawPage(live=false,readsBefore?:number,denied?:unknown){
-  if(!me||booting)return;const renderStarted=performance.now();if(view!=='schedule')watchPanelJob('');windowOnScreen=false;if(view!=='access')accessRead=null;redrawOwed=false;const readsAtStart=readsDone(),askedAtStart=readsAsked(),savesAtStart=ownSaveCount;const currentMain=document.querySelector<HTMLElement>('#main');captureTableScroll(currentMain);captureConfigNavScroll(currentMain);const serial=++renderSerial;buildingPage(null);const waitToolbar=view==='schedule'&&!schedSubPage()&&view===renderedView?awaitAdoptionPrefix('schedule:'):()=>{};reuseFor=reusePlanner?serial:0;reusePlanner=false;pendingLeave=null;if(view!=='rules'){revealRules=[];draftChoice=null;draftMaps=new Map();}
+  if(!me||booting||leavingCover?.isConnected)return;const renderStarted=performance.now();if(view!=='schedule')watchPanelJob('');windowOnScreen=false;if(view!=='access')accessRead=null;redrawOwed=false;const readsAtStart=readsDone(),askedAtStart=readsAsked(),savesAtStart=ownSaveCount;const currentMain=document.querySelector<HTMLElement>('#main');captureTableScroll(currentMain);captureConfigNavScroll(currentMain);const serial=++renderSerial;buildingPage(null);const waitToolbar=view==='schedule'&&!schedSubPage()&&view===renderedView?awaitAdoptionPrefix('schedule:'):()=>{};reuseFor=reusePlanner?serial:0;reusePlanner=false;pendingLeave=null;if(view!=='rules'){revealRules=[];draftChoice=null;draftMaps=new Map();}
   if(againStep!==pageStep()){againStep=pageStep();againAnew();}
   const changedPage=view!==renderedView,active=document.activeElement as HTMLElement|null,rulesRead=rulesAhead;rulesAhead=null;
   if(changedPage)configNavScroll=null;
@@ -15160,12 +15160,24 @@ function selfApprovedPanel(){
 // drops counts lost connections and lost roles: an answer to a read started before the last one says neither Connected
 // nor what the roles are (onPulse).
 let polling=false,drops=0,reconnectQueued=false,connectionInterrupted=false;
+/** A support page that is being left, refused before Leave has its answer: nothing of that organisation stays on it. This is
+ *  no sign-out: the answer still moves the page on, and Sign out goes ahead of it. */
+let leavingCover:HTMLElement|null=null;
+const leavingSupport=()=>!!me?.support&&sessionMoving()&&signingOutNow();
+function coverLeaving(){
+  if(!leavingSupport()||leavingCover?.isConnected)return;
+  dropReads();renderSerial++;dropHoverCard();closePopover();closeDialogs();closeDock();clearOfflineDuties();document.querySelector('#toast-tray')?.replaceChildren();
+  leavingCover=bootScreen(el('h1',{},'Leaving support access…'),el('div',{class:'actions'},button('Sign out',()=>void signOut())));
+  root.replaceChildren(leavingCover);leavingCover.focus();documentTitle('Leaving support access');
+}
+window.addEventListener('session-refused-moving',coverLeaving);
 window.addEventListener('session-expired',e=>{const code=(e as CustomEvent).detail?.code;
-  refusedSession=sessionKey();
+  refusedSession=sessionKey();coverLeaving();
   // Revoked access starts over; an ended session keeps the page for the same account (maintenance).
   if(!me||signingOutNow())return;
   // However a support session ends, nothing of that organisation stays on the page.
-  if(me.support){void signOut(true,SIGNED_OUT.SUPPORT_ENDED);return;}
+  // Left in another tab, the browser is back in the operator's own session: a sign-out from here would end that one.
+  if(me.support){if(sessionMoved())movedSession();else void signOut(true,SIGNED_OUT.SUPPORT_ENDED);return;}
   const over=code==='ACCESS_REVOKED'||code==='FORBIDDEN',who=recoveryAccountKey(me),covers=!resuming();
   if(over)root.replaceChildren(bootScreen());  // the page goes at once, before the sign-in form waits on the server
   void showLogin(SIGNED_OUT[code]||'Your session ended. Sign in to continue where you left off.',over?'':who);

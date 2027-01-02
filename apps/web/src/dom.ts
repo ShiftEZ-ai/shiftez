@@ -4,7 +4,7 @@ import {adoptPicker,closeOrphanPicker,enhanceSelects,openPicker,LONG_LIST} from 
 import {sameControl,type ControlKey} from './focus_key.js';
 import type {NotPerson,Catalogues} from './types.js';
 import type {TableViewDefaults} from './generated.js';
-import {ApiError,notReadable,UnavailableChange,get,onSessionReset,sessionChanged,sessionKey,takeUndo,unexpectedError,savingWords,awaitingApproval,staffingApprovalWaiting,withdrawApprovals,redoable,redoDraft,ownErrors,maybeSavedKind,foundMeanwhile,savedAfterAll,ownSavesSent,SAVED_AFTER_ALL,SAVED_WITHOUT_EDITS,STILL_UNCONFIRMED,detailWords,type Undone} from './api.js';
+import {ApiError,notReadable,UnavailableChange,get,onSessionReset,pageReadSignal,sessionChanged,sessionKey,takeUndo,unexpectedError,savingWords,awaitingApproval,staffingApprovalWaiting,withdrawApprovals,redoable,redoDraft,ownErrors,maybeSavedKind,foundMeanwhile,savedAfterAll,ownSavesSent,SAVED_AFTER_ALL,SAVED_WITHOUT_EDITS,STILL_UNCONFIRMED,detailWords,type Undone} from './api.js';
 import {fieldRules,dateInput,dateTimeInput,timeInput,dayOf,showDay,dateController,dateValue,watchDateForm,lastIncludedDate} from './date_picker.js';
 import {busy,dropOffPage,LIVE_CLEAR_MS,observeSize,retrying,say,READ_TIMEOUT,setSizeBatch,sizeMounted} from './loading.js';
 import {tableColumnMenus} from './table_menu.js';
@@ -898,7 +898,7 @@ export const failedNote=(failed:string,e:unknown,retry?:()=>void,what?:string)=>
   const late=e instanceof ApiError&&e.code==='READ_TIMEOUT',message=late?(e as Error).message:failed,calm=late||busyReply(e);
   const n=note(message,calm?'warning':'error',e);n.classList.add('read-failed');
   if(calm)say(message);  // the error tone is an alert already
-  if(retry)n.firstChild!.after(' ',button('Retry',()=>{const host=n.parentElement;retrying(retry)();if(host)focusWhenLoaded(host,n);},'secondary small',what?{'aria-label':`Retry loading ${what}`}:{}));
+  if(retry)n.firstChild!.after(' ',retryButton(n,retry,what));
   return n;
 };
 /** A page's own list read again in place (a live change, a search, Show more) failed: app.ts draws a refusal as the whole
@@ -941,7 +941,7 @@ export function unavailableNote(name:string,error:unknown,options:UnavailableOpt
     if(compact)n.classList.add('is-compact');
     n.setAttribute('role','status');
     say(message);
-    if(retry)n.append(' ',button('Retry',()=>{const host=n.parentElement;retrying(retry)();if(host)focusWhenLoaded(host,n);},'secondary small',what?{'aria-label':`Retry loading ${what}`}:{}));
+    if(retry)n.append(' ',retryButton(n,retry,what));
     return n;
   }
   const n=failedNote(full,error,retry,what);
@@ -949,17 +949,36 @@ export function unavailableNote(name:string,error:unknown,options:UnavailableOpt
   if(compact)n.classList.add('is-compact');
   return n;
 }
+function retryButton(failed:HTMLElement,retry:()=>void,what?:string){
+  const b=button('Retry',()=>{
+    // retrying releases shared reads, so even that first step belongs only to a live button.
+    if(!b.isConnected||b.parentElement!==failed)return;
+    const host=failed.parentElement,page=pageReadSignal();
+    retrying(retry)();
+    if(host)focusWhenLoaded(host,failed,page);
+  },'secondary small',what?{'aria-label':`Retry loading ${what}`}:{});
+  return b;
+}
 /** DL-045: after a Retry, focus goes to the area once it has loaded (its skeleton gone), or to the next Retry if it
  *  failed again; never left on a button that was removed. */
-function focusWhenLoaded(host:HTMLElement,failed:HTMLElement){
-  const watch=new MutationObserver(()=>{
-    if(!host.isConnected){stop();return;}
-    if(failed.isConnected||host.querySelector('.loading[aria-busy="true"]'))return;
-    stop();const at=document.activeElement;if(at&&at!==document.body&&at.isConnected)return;  // placed already by the area
+function focusWhenLoaded(host:HTMLElement,failed:HTMLElement,page:AbortSignal){
+  const settled=()=>{
+    if(page.aborted||!host.isConnected)return true;
+    if(failed.isConnected||host.querySelector('.loading[aria-busy="true"]'))return false;
+    const at=document.activeElement;
+    if(at&&at!==document.body&&at.isConnected)return true;  // placed already by the area or the person
     const again=host.querySelector<HTMLElement>('.read-failed button');
-    if(again)again.focus();else{if(!host.hasAttribute('tabindex'))host.tabIndex=-1;focusQuietly(host);}});
-  const end=setTimeout(()=>stop(),READ_TIMEOUT*2),stop=()=>{watch.disconnect();clearTimeout(end);};
+    if(again)again.focus();else{if(!host.hasAttribute('tabindex'))host.tabIndex=-1;focusQuietly(host);}
+    return true;
+  };
+  if(settled())return;  // Retry may have drawn the answer or replaced the area synchronously.
+  const watch=new MutationObserver(()=>{if(settled())stop();});
+  const end=setTimeout(stop,READ_TIMEOUT*2);
+  function stop(){watch.disconnect();clearTimeout(end);page.removeEventListener('abort',stop);}
+  page.addEventListener('abort',stop);
   watch.observe(host,{childList:true,subtree:true,attributes:true,attributeFilter:['aria-busy']});
+  // Replacing the host changes its parent's children without changing the host itself.
+  if(host.parentElement)watch.observe(host.parentElement,{childList:true});
 }
 // The title is an h2: empty states sit directly under the page's h1 (or a dialog's h2 title, which is harmless).
 /** The one phone breakpoint, the width of app.css `@media (max-width:720px)`. Scripts read this,

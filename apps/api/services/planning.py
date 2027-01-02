@@ -2326,10 +2326,27 @@ def write_shift(db, actor, workspace, value, existing=None, series_id=None, batc
         if key not in known:
             known[key] = person_access(db, actor, object_id) if cls is m.Person else scoped(db, cls, object_id, actor)
         return known[key]
+
+    def needs_read(cls, object_id):
+        return (cls, object_id) not in known and db.identity_key(cls, object_id) not in db.identity_map
+
     # Keep checked rows alive for this batch; reads must not flush one pending session at a time.
     with db.no_autoflush:
+        # Hold strong references for SQLAlchemy's weak identity map. Only checked() admits rows to
+        # the batch, in request order, including when a lookup misses or a row is pending deletion.
+        if needs_read(m.AssignmentType, value.assignment_type_id) and needs_read(m.Location, value.location_id):
+            _type_location = db.execute(
+                select(m.AssignmentType, m.Location)
+                .join(m.Location, m.Location.department_id == m.AssignmentType.department_id)
+                .where(m.AssignmentType.department_id == actor.department_id,
+                       m.AssignmentType.id == value.assignment_type_id, m.Location.id == value.location_id)
+            ).one_or_none()
         typ = checked(m.AssignmentType, value.assignment_type_id)
         checked(m.Location, value.location_id)
+        missing = [sid for sid in value.service_ids if needs_read(m.Service, sid)]
+        if len(missing) > 1:
+            _services = db.scalars(select(m.Service).where(
+                m.Service.department_id == actor.department_id, m.Service.id.in_(missing))).all()
         for service_id in value.service_ids:
             checked(m.Service, service_id)
         if 'organisation' not in known:

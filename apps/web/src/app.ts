@@ -3157,7 +3157,7 @@ async function drawPage(live=false,readsBefore?:number,denied?:unknown){
   const sk=keep||homeNow||previous.length?null:pageSkeleton();
   // A redraw of the page on screen keeps its card while that page stays usable; the swap below brings it to the new copy.
   const waitDrafts=!keep&&!changedPage&&view==='schedule'?awaitPickerAdoption(PLANNER_DRAFTS):()=>{};
-  dragWorkspace=null;dragSource=null;if(!keep&&!homeNow){dropHoverCard();if(!changedPage&&view==='schedule'&&active&&active.closest('.topbar,#main')){if(active.matches(FOCUS_CONTROLS))lostFocus=controlKey(active);lostCause=active.closest<HTMLElement>('[data-cause]')?.getAttribute('data-cause')||null;}shell();}const main=document.querySelector<HTMLElement>('#main')!;
+  resetDragWorkspace();if(!keep&&!homeNow){dropHoverCard();if(!changedPage&&view==='schedule'&&active&&active.closest('.topbar,#main')){if(active.matches(FOCUS_CONTROLS))lostFocus=controlKey(active);lostCause=active.closest<HTMLElement>('[data-cause]')?.getAttribute('data-cause')||null;}shell();}const main=document.querySelector<HTMLElement>('#main')!;
   main.classList.toggle('page-planner',view==='schedule'&&!schedSubPage());  // the Fix list is a list: the window scrolls it
   if(main.classList.contains('page-contained')!==(view==='rules')){toggleClass(main,'page-contained',view==='rules');syncContainedLayout(main);restackToasts();}  // a message still shown gives this page its room
   syncSelectionBars();
@@ -3554,7 +3554,7 @@ const findingsBlock=(evaluation:Evaluation|null|undefined,source:CheckSource={},
 
 // Drag one person onto another to exchange (draft.swap), or onto an open place to move (draft.move), draft only.
 let dragWorkspace:WorkspaceData|null=null;
-let dragSource:{assignment:string;shift:string;person:string}|null=null;
+let dragSource:{assignment:string;node:HTMLElement;watch:MutationObserver;cancelCheck:number;hover:Parameters<typeof canDropMoveTarget>[3]}|null=null;
 // Auto-schedule proposal shown on the grid (not saved until applied through the reviewed flow).
 let proposal:{job_id:string;workspace_id:string;additions:Row[];removals:Row[];job:Row;workspace_revision:number;session:number}|null=null;
 function dnd(node:HTMLElement,p:Row,who:string){
@@ -3576,36 +3576,60 @@ const dropTargetNode=(e:Event):{kind:'swap'|'move'|'cell';node:HTMLElement}|null
   const cell=dragSource?dropCell(e):null;if(cell)return {kind:'cell',node:cell};
   return null;
 };
-// dragend goes to the dragged name itself (once): a redraw during the drag detaches it, and its end never reaches the document.
-document.addEventListener('dragstart',e=>{const node=dragNode(e);if(!node)return;dropHoverCard();
-  dragSource={assignment:node.dataset.assignment!,shift:node.dataset.shift||'',person:node.dataset.person||''};
-  e.dataTransfer?.setData('application/x-rota-assignment',node.dataset.assignment!);e.dataTransfer!.effectAllowed='link';node.classList.add('dragging');document.body.classList.add('is-dragging');
-  node.addEventListener('dragend',()=>{dragSource=null;node.classList.remove('dragging');document.body.classList.remove('is-dragging');document.querySelectorAll('.drop-target').forEach(n=>n.classList.remove('drop-target'));},{once:true});});
-/** The cell's sessions with an open place for the person being dragged; worked out once per cell, not at every move over it. */
-let cellSeen:{node:HTMLElement;assignment:string;data:WorkspaceData;open:string[]}|null=null;
-function cellOpen(node:HTMLElement,assignment:string):string[]{
-  const data=heldDraft(dragWorkspace!);
-  if(cellSeen?.node!==node||cellSeen.assignment!==assignment||cellSeen.data!==data)
-    cellSeen={node,assignment,data,open:cellSessions(node).filter(id=>canDropMoveTarget(data,assignment,id))};
-  return cellSeen.open;
+function endDrag(){
+  if(!dragSource)return;
+  const {node,watch,cancelCheck}=dragSource;dragSource=null;
+  window.clearTimeout(cancelCheck);watch.disconnect();node.removeEventListener('dragend',endDrag);
+  node.classList.remove('dragging');document.body.classList.remove('is-dragging');
+  document.querySelectorAll('.drop-target').forEach(n=>n.classList.remove('drop-target'));
 }
-document.addEventListener('dragover',e=>{if(!e.dataTransfer?.types.includes('application/x-rota-assignment'))return;
+function resetDragWorkspace(){endDrag();dragWorkspace=null;}
+onSessionReset(resetDragWorkspace);
+window.addEventListener('pagehide',endDrag);
+document.addEventListener('dragstart',e=>{
+  endDrag();
+  const node=dragNode(e);if(!node||!dragWorkspace||!e.dataTransfer||e.defaultPrevented)return;
+  dropHoverCard();
+  const assignment=node.dataset.assignment!;
+  e.dataTransfer.setData('application/x-rota-assignment',assignment);e.dataTransfer.effectAllowed='link';
+  // A redraw can detach the dragged name without a dragend reaching the document.
+  const watch=new MutationObserver(()=>{if(!node.isConnected||node.dataset.assignment!==assignment)endDrag();});
+  watch.observe(document.body,{childList:true,subtree:true});
+  watch.observe(node,{attributeFilter:['data-assignment']});
+  // Native event dispatch can run microtasks between listeners. Wait until even a later window listener
+  // has had its chance to cancel dragstart (in which case the browser sends no dragend).
+  const cancelCheck=window.setTimeout(()=>{if(e.defaultPrevented&&dragSource?.watch===watch)endDrag();},0);
+  dragSource={assignment,node,watch,cancelCheck,hover:{}};
+  node.addEventListener('dragend',endDrag);
+  node.classList.add('dragging');document.body.classList.add('is-dragging');
+});
+document.addEventListener('dragover',e=>{
+  if(!dragWorkspace||!dragSource||!e.dataTransfer?.types.includes('application/x-rota-assignment'))return;
   const hit=dropTargetNode(e);if(!hit)return;
-  if(hit.kind==='cell'){if(!dragWorkspace||!dragSource)return;
-    // Every cell takes the drop, so that one with no open place can say why. Only a cell that has one lights up.
-    e.preventDefault();e.dataTransfer.dropEffect='link';if(cellOpen(hit.node,dragSource.assignment).length)hit.node.classList.add('drop-target');return;}
-  if(hit.kind==='move'&&(!dragWorkspace||!dragSource||!canDropMoveTarget(heldDraft(dragWorkspace),dragSource.assignment,hit.node.dataset.shift||'')))return;
-  e.preventDefault();e.dataTransfer.dropEffect='link';hit.node.classList.add('drop-target');});
+  const {assignment,hover}=dragSource;
+  if(hit.kind!=='swap'){
+    const data=heldDraft(dragWorkspace),canMove=(id:string)=>canDropMoveTarget(data,assignment,id,hover);
+    const open=hit.kind==='cell'?cellSessions(hit.node).some(canMove):canMove(hit.node.dataset.shift||'');
+    hit.node.classList.toggle('drop-target',open);
+    // Every cell takes the drop, so that one with no open place can say why.
+    if(!open&&hit.kind==='move')return;
+  }else hit.node.classList.add('drop-target');
+  e.preventDefault();e.dataTransfer.dropEffect='link';
+});
 document.addEventListener('dragleave',e=>{const hit=dropTargetNode(e);if(hit&&!hit.node.contains(e.relatedTarget as Node|null))hit.node.classList.remove('drop-target');});
-document.addEventListener('drop',e=>{const hit=dropTargetNode(e);if(!hit)return;hit.node.classList.remove('drop-target');
-  const first=e.dataTransfer?.getData('application/x-rota-assignment')||dragSource?.assignment||'';if(!first||!dragWorkspace)return;
-  if(hit.kind==='swap'){e.preventDefault();if(first!==hit.node.dataset.assignment)swapDialog(heldDraft(dragWorkspace),first,hit.node.dataset.assignment!);return;}
-  if(hit.kind==='cell'){e.preventDefault();const data=heldDraft(dragWorkspace),open=cellOpen(hit.node,first);cellSeen=null;
-    if(open.length){moveAssignmentDialog(ctx(),data,first,open[0]);return;}
-    const why=dropWords(data,first,cellSessions(hit.node));if(why)notify(why,'info');return;}
-  const targetShift=hit.node.dataset.shift||'',live=heldDraft(dragWorkspace);
-  if(!canDropMoveTarget(live,first,targetShift))return;
-  e.preventDefault();moveAssignmentDialog(ctx(),live,first,targetShift);});
+document.addEventListener('drop',e=>{
+  if(!dragWorkspace||!dragSource)return;
+  const hit=dropTargetNode(e),{assignment:first,node}=dragSource;
+  endDrag();
+  if(!hit||!first||!node.isConnected||node.dataset.assignment!==first)return;
+  const data=heldDraft(dragWorkspace);
+  if(hit.kind==='swap'){e.preventDefault();if(first!==hit.node.dataset.assignment)swapDialog(data,first,hit.node.dataset.assignment!);return;}
+  // Read the cell and validate again at drop. Only this synchronous search shares its fresh coverage.
+  const ids=hit.kind==='cell'?cellSessions(hit.node):[hit.node.dataset.shift||''],fresh={};
+  const target=ids.find(id=>canDropMoveTarget(data,first,id,fresh));
+  if(target){e.preventDefault();moveAssignmentDialog(ctx(),data,first,target);return;}
+  if(hit.kind==='cell'){e.preventDefault();const why=dropWords(data,first,ids);if(why)notify(why,'info');}
+});
 let selectionUpdate:(()=>void)|null=null;
 function updateSelectionBar(){selectionUpdate?.();}
 // A saved planner view keeps the view, its filters and how the week grid is shown.

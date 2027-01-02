@@ -149,6 +149,114 @@ console.log(JSON.stringify({
     assert got['uncheckedIds'] == ['s-open-1', 's-open-2']
 
 
+def test_drag_reuses_only_hover_coverage_and_rechecks_the_drop(client_modules):
+    from tests.test_client_app_fragments import cut
+
+    source = (client_modules / 'app.js').read_text(encoding='utf-8')
+    held = cut(source, r'\n(const heldDraft = .*?; \};)\n')
+    handlers = cut(source, r'\n(let dragWorkspace = .*?)\nlet selectionUpdate')
+    got = run_node(client_modules, r"""
+import assert from 'node:assert/strict';
+{
+const {canDropMoveTarget,dropWords}=await import(PLANNER_TOOLS);
+const {setCheckEnded}=await import(new URL('planner_logic.js',PLANNER_WEEK));
+const {withSaving}=await import(new URL('saving_shown.js',PLANNER_WEEK));
+const scheduleCache={drafts:new Map()},moves=[],swaps=[],notes=[],counts=[],ctx=()=>({}),dropHoverCard=()=>{};
+const swapDialog=(data,from,to)=>swaps.push([data,from,to]);
+const moveAssignmentDialog=(_,data,from,to)=>moves.push([from,to]),notify=msg=>notes.push(msg);
+let reset,detached,afterDispatch;
+const onSessionReset=fn=>reset=fn;
+globalThis.window=Object.assign(new EventTarget(),{setTimeout(fn){afterDispatch=fn;return 1;},clearTimeout(){afterDispatch=null;}});
+document.addEventListener=body.addEventListener.bind(body);
+globalThis.MutationObserver=class{constructor(fn){this.fn=fn;} observe(){detached=this.fn;} disconnect(){detached=null;}};
+""" + held + '\n' + handlers + r"""
+const make=attrs=>{const n=new N('button');for(const [k,v] of Object.entries(attrs))n.setAttribute(k,v);body.append(n);return n;};
+const chip=make({class:'draggable','data-assignment':'a'}),move=make({'data-move-target':'','data-shift':'1'});
+const week=make({class:'wk-cell','data-session':'2'}),month=make({class:'wl-day','data-drop-sessions':'3'});
+const dt={types:[],setData(k,v){this.types=[k];this.value=v;},getData(){return this.value;}};
+const fire=(n,type)=>n.dispatchEvent(Object.assign(new Event(type,{bubbles:true,cancelable:true}),{dataTransfer:dt}));
+const start=()=>fire(chip,'dragstart'),over=n=>{fire(n,'dragover');return n.classList.contains('drop-target');};
+let scans=0;
+for(const size of [84,8960]){
+  const shifts=Array.from({length:size},(_,i)=>({id:String(i),participants:[]}));
+  shifts.at(-1).participants=[{id:'a',person_id:'p'}];
+  const coverage=shifts.map(s=>({shift_id:s.id,required:1,status:'gap',places_open:1}));
+  coverage[Symbol.iterator]=function(){scans++;return Array.prototype.values.call(this);};
+  dragWorkspace={workspace:{id:'w',status:'draft',revision:1,validation:{coverage,findings:[]}},shifts};
+  scans=0;start();
+  for(let i=0;i<24;i++){
+    const n=[move,week,move,month][i%4];
+    assert.ok(over(n));fire(n,'dragleave');
+  }
+  const hovers=scans;
+  fire(move,'drop');fire(chip,'dragend');
+  counts.push([hovers,scans]);
+  assert.deepEqual(moves.pop(),['a','1']);
+  start();assert.ok(over(week));assert.equal(scans,hovers+2);shifts[2].locked=true;
+  fire(week,'drop');fire(chip,'dragend');
+  assert.deepEqual(moves,[]);assert.match(notes.pop(),/locked/);
+  if(size===8960){
+    // A full day: more hovers still read every candidate's lock but never rescan unrelated sessions.
+    let reads=0;
+    shifts[0]={get id(){reads++;return '0';},get participants(){reads++;return [];}};
+    const day=shifts.slice(-65,-1);
+    month.dataset.dropSessions=day.map(s=>s.id).join(' ');day.forEach(s=>s.locked=true);
+    start();assert.ok(!over(month));const initial=reads;
+    for(let i=0;i<23;i++)assert.ok(!over(month));
+    assert.equal(reads,initial);
+    shifts[size-2]={...day.at(-1),locked:false};assert.ok(over(month));
+    fire(chip,'dragend');continue;
+  }
+
+  // Same cell, same revision. Read its current sessions and both ends of the move each time.
+  month.dataset.dropSessions='2';start();assert.ok(!over(month));
+  month.dataset.dropSessions='2 3 4';assert.ok(over(month));
+  shifts.at(-1).locked=true;assert.ok(!over(month));shifts.at(-1).locked=false;
+  shifts[1].participants.push({person_id:'p'});assert.ok(!over(move));shifts[1].participants=[];
+  shifts[3].locked=true;fire(month,'drop');assert.deepEqual(moves.pop(),['a','4']);month.dataset.dropSessions='3';
+  // A real edit replaces one coverage row without changing the length of either list.
+  const {applyEditDelta}=await import(EDIT_DELTA);
+  const held=applyEditDelta(dragWorkspace,{workspace:{id:'w',revision:2},delta:{base_revision:1,revision:2,
+    current_fingerprint:'new',coverage:{shift_ids:['1'],items:[{shift_id:'1',required:1,places_open:0}]}}});
+  assert.equal(held.workspace.validation.coverage.length,coverage.length);
+  start();assert.ok(over(move));scheduleCache.drafts.set('w',held);assert.ok(!over(move));
+  const v=held.workspace.validation;
+  v.coverage=coverage;assert.ok(over(move));
+  v.coverage=[];assert.ok(!over(move));
+  v.findings=[{code:'SCOPED_COVERAGE_GAP',severity:'error',detail:{affected_shift_ids:['1'],required:1}}];
+  assert.ok(over(move));
+  v.stale_shift_ids=['1'];assert.ok(!over(move));
+  setCheckEnded(()=>true);assert.ok(over(move));setCheckEnded(()=>false);
+  v.findings=[];v.stale_shift_ids=[];
+  v.coverage=[{shift_id:'1',required:1,available_eligible:1}];assert.ok(over(move));
+  held.participantsFiltered=true;assert.ok(!over(move));held.participantsFiltered=false;assert.ok(over(move));
+  held.shifts=shifts.map(s=>s.id==='1'?{...s,participants:[{person_id:'q'}]}:s);assert.ok(!over(move));
+  scheduleCache.drafts.clear();assert.ok(over(move));
+  coverage[1].places_open=0;fire(move,'drop');assert.deepEqual(moves,[]);coverage[1].places_open=1;
+  // A redraw detaches the source even when no dragend reaches the document.
+  start();assert.ok(over(move));chip.remove();detached();assert.ok(!body.classList.contains('is-dragging'));assert.ok(!over(move));
+  body.append(chip);start();assert.ok(over(move));fire(chip,'dragend');assert.ok(!over(move));
+  // Native dispatch can run a microtask checkpoint before the event reaches a later window listener.
+  const cancelled=Object.assign(new Event('dragstart',{bubbles:true,cancelable:true}),{dataTransfer:dt});
+  chip.dispatchEvent(cancelled);await Promise.resolve();cancelled.preventDefault();afterDispatch?.();
+  assert.ok(!body.classList.contains('is-dragging'));assert.equal(detached,null);
+  const other=make({class:'draggable','data-assignment':'b'});
+  shifts[5].participants=[{id:'b',person_id:'q'}];
+  start();assert.ok(over(other));fire(other,'drop');assert.deepEqual(swaps,[[dragWorkspace,'a','b']]);
+  start();chip.dataset.assignment='replacement';detached();fire(other,'drop');assert.equal(swaps.length,1);
+  chip.dataset.assignment='a';start();assert.ok(over(move));resetDragWorkspace();fire(move,'drop');
+  assert.deepEqual(moves,[]);assert.equal(detached,null);assert.equal(afterDispatch,null);
+  dragWorkspace=held;held.shifts=shifts;held.workspace.validation={coverage,findings:[]};
+  start();assert.ok(over(move));window.dispatchEvent(new Event('pagehide'));assert.ok(!over(move));
+  start();assert.ok(over(move));reset();fire(move,'drop');
+  assert.deepEqual(moves,[]);assert.ok(!body.classList.contains('is-dragging'));
+}
+await new Promise(setImmediate);assert.deepEqual(failures,[]);console.log(JSON.stringify(counts));process.exit(0);
+}
+""")
+    assert got == [[1, 2], [1, 2]]
+
+
 def test_person_menu_and_open_place_drop_target_gating(client_modules):
     got = run_node(client_modules, r"""
 globalThis.window=Object.assign(new EventTarget(),{setTimeout,clearTimeout,innerHeight:900,innerWidth:1440,scrollY:0});

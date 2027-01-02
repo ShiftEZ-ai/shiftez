@@ -85,7 +85,7 @@ def startup_script(client_modules):
     startup = (client_modules / 'startup.js').read_text(encoding='utf-8')
     for module in ('loading_clock', 'boot_reads'):
         code = (client_modules / f'{module}.js').read_text(encoding='utf-8').replace('export const', 'const')
-        startup, imports = re.subn(rf"^import .* from './{module}\.js';$", lambda _: code, startup, flags=re.M)
+        startup, imports = re.subn(rf"^import .* from './{module}\.js';$", lambda _, code=code: code, startup, flags=re.M)
         assert imports == 1
     return startup
 

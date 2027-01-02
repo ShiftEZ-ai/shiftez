@@ -436,6 +436,48 @@ const hooks={zone:'UTC',name:id=>'Staff '+id,place:()=>'Room',sessions:()=>[duty
 """
 
 
+def test_published_replacement_isolates_each_name_without_marking_the_command(client_modules):
+    from tests.test_client_read_recovery import run as run_with_dom
+    run_with_dom(client_modules, SOMEBODY_STAYS + r"""
+const names={A:'سلمى ١',B:'سالم ٢',C:'ليلى ٣',T:'علي ٤'};
+hooks.name=id=>names[id];
+duty.absence_reports=[{assignment_id:'as-A',person_id:'A',status:'approved'}];
+const candidate={person_id:'C',display_name:names.C,status:'ok',findings:[],week_hours:0,rota_hours:0,fills:true,
+  supervision:{proposal:{supervisor_person_id:'B'},choices:[]},
+  handover:{supervision:[{person_id:'T',display_name:names.T,supervisor_person_id:'B',choices:[{person_id:'B',display_name:names.B}]}]}};
+const reply=body=>new Response(JSON.stringify(body),{status:200,headers:{'content-type':'application/json'}});
+let sent;
+globalThis.fetch=async(url,init)=>{
+  if(String(url).includes('fill-options'))return reply({candidates:[candidate]});
+  const {kind,payload}=JSON.parse(init.body),urgent_route={active:false,approver_count:0};
+  if(kind==='publication.changes.prepare')return reply({workspace:{id:'hidden',revision:2},changes:[],shifts:[duty],urgent_route});
+  sent=payload;
+  const change={...payload,id:'c1',status:'draft',role:'trainee',overtime_left:true,records_absence:false};
+  return reply({change,changes:[change],workspace:{id:'hidden',revision:3},validation:{},urgent_route});};
+const panel=document.createElement('section'),root=document.createElement('div');panel.append(root);main.replaceChildren(panel);
+const open=()=>m.publishedSession({panel,body:root,setHead(){},clean(){}},duty,'pub-1',hooks,()=>document.createElement('div'));
+const runs=selector=>root.querySelector(selector).querySelectorAll('bdi').map(n=>n.textContent).filter(text=>Object.values(names).includes(text));
+open();
+assert.deepEqual(runs('.notice'),[names.A]);
+assert.equal(root.querySelector('.notice').getAttribute('role'),'note');
+assert.equal(root.querySelector('.notice').textContent,names.A+' reported absent · needs cover');
+root.querySelectorAll('button').find(b=>b.textContent==='Replace '+names.A+'…').click();
+const assign=()=>root.querySelectorAll('button').find(b=>b.getAttribute('aria-label')==='Assign '+names.C);
+await until(assign);assign().click();await until(()=>root.querySelector('.pc-told'));
+assert.equal(sent.reason,names.C+' replaces '+names.A);
+assert.equal(sent.absence_reason,undefined);
+const was=()=>root.querySelector('.change-summary').querySelector('p').textContent;
+assert.equal(was(),'Was'+names.A+' · No new absence will be recorded');
+assert.deepEqual(runs('.change-summary'),[names.A,names.C,names.B,names.T,names.B]);
+assert.ok(root.textContent.includes(names.C+' · Trainee · supervised by '+names.B+' · as ordinary work, it was overtime before'));
+assert.deepEqual(runs('.pc-told'),[names.C,names.A,names.B,names.T]);
+assert.equal(root.querySelector('.pc-told').textContent,names.C+', '+names.A+', '+names.B+' and '+names.T+' are told once it is approved.');
+open();
+assert.equal(was(),'Was'+names.A+' · No new absence will be recorded');
+assert.deepEqual(runs('.change-summary'),[names.A,names.C]);
+""")
+
+
 def test_a_change_says_who_supervises_somebody_who_stays(client_modules):
     from tests.test_client_read_recovery import run as run_with_dom
     run_with_dom(client_modules, SOMEBODY_STAYS + r"""

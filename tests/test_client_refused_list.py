@@ -133,19 +133,71 @@ process.exit(0);
     assert got == ['PAGE_LEFT', 2, 3, 4]
 
 
+def list_loader(source):
+    """The app's catalogue reader with its real permission and hydration checks, isolated from page rendering."""
+    return r"""
+let me,catalogues={people:[]},catalogueReads=0,catalogueApplied=0,catalogueDirty=0,catalogueClean=0,retiredRules,effectiveSources,retiredVisit=0;
+const listsRefused=new WeakSet(),missingCatalogueIds=new Set(),sessionKey=()=>me.identity_id;
+const setTypeColours=()=>{},setRankColours=()=>{};
+""" + '\n'.join([*(cut(source, rf'\n(const {name} = [^\n]*;)\n') for name in ('LIST_ROLES', 'permits', 'may', 'hydrated')),
+                 cut(source, r'\n(async function loadLists\(.*?\n\})\n')])
+
+
+def test_department_lists_preserve_contacts_without_a_directory_read(client_modules):
+    source = (client_modules / 'app.js').read_text(encoding='utf-8')
+    got = node(f"const {{ApiError,notReadable}}=await import({json.dumps((client_modules / 'api.js').as_uri())});"
+               f"const {{cataloguePath}}=await import({json.dumps((client_modules / 'boot_reads.js').as_uri())});"
+               f"const {{hasAccess,grants,CAPABILITY}}=await import({json.dumps((client_modules / 'dom.js').as_uri())});"
+               + list_loader(source) + r"""
+const paths=[],out={},people=[{id:'blank',directory_section:'Team'}, {id:'custom',contacts:[{value:'5550103'}]},
+  {id:'retired',active:false,work_phone:'5550104'}];
+let reply, directory={people:[{id:'blank',directory_section:'Directory',work_phone:'5550101'}]};
+const background=async path=>{paths.push(path);if(path!=='/api/directory')return reply;
+  if(directory instanceof Error)throw directory;return directory;};
+for(const role of ['admin','coordinator']){
+  me={identity_id:role,roles:[role]};catalogues={people:[]};
+  reply={people,_versions:{people:'v1'}};await loadLists();
+  const cold=catalogues.people===people;
+  reply={_versions:{people:'v1',policies:'p'}};await loadLists(true);
+  const held=catalogues.people===people;
+  reply={people,_versions:{people:'v2',policies:'p'}};await loadLists();
+  out[role]=[paths.splice(0),cold,held,catalogues.people===people];
+}
+// The original scope governs a late answer, even when the next account would need a directory read.
+let finish;reply=new Promise(resolve=>{finish=resolve;});
+const older=loadLists(true);me={identity_id:'other',roles:['credentialer']};catalogues={people:[]};
+finish({people,_versions:{people:'old'}});out.late=[await older,paths.splice(0),catalogues.people];
+for(const role of ['approver','credentialer','auditor','programme_lead']){
+  me={identity_id:role,roles:[role]};catalogues={people:[]};
+  reply={people:[{id:'blank',title:'Original'}],_versions:{people:'v1'}};await loadLists(true);
+  out[role]=[paths.splice(0),catalogues.people];
+}
+directory=new ApiError('FORBIDDEN','Synthetic refusal',403);reply={people:[{id:'blank'}],_versions:{people:'v2'}};
+const error=await loadLists(true).catch(e=>e);
+out.refused=[paths,listsRefused.has(error),catalogues];
+console.log(JSON.stringify(out));process.exit(0);""")
+    for role in ('admin', 'coordinator'):
+        assert got[role] == [['/api/catalogues?boot=true&people_scope=department',
+                              '/api/catalogues?known=v1&people_scope=department',
+                              '/api/catalogues?known=v1,p&people_scope=department'], True, True, True]
+    assert got['late'] == [False, ['/api/catalogues?known=v2,p&people_scope=department'], []]
+    for role in ('approver', 'credentialer', 'auditor', 'programme_lead'):
+        assert got[role] == [['/api/directory', '/api/catalogues?'],
+                             [{'id': 'blank', 'title': 'Original', 'directory_section': 'Directory', 'work_phone': '5550101'}]]
+    assert got['refused'] == [['/api/catalogues?known=v1', '/api/directory'], True, {'people': []}]
+
+
 def test_shared_lists_go_from_memory_only_when_refused_and_are_asked_for_by_those_who_may_read_them(client_modules):
     """A read this role never had changes nothing: the lists are not asked for, and refused leave types are not a failure."""
     source = (client_modules / 'app.js').read_text(encoding='utf-8')
-    parts = [cut(source, rf'\n({name}.*?\n\}})\n') for name in (r'async function loadCatalogues\(', r'async function loadLists\(')]
+    parts = [list_loader(source), cut(source, r'\n(async function loadCatalogues\(.*?\n\})\n')]
     parts.append(cut(source, r'\n(const leaveTypesRead = .*?;)\n(?:async )?function'))
     got = node(f"const {{ApiError,notReadable}}=await import({json.dumps((client_modules / 'api.js').as_uri())});"
                f"const {{cataloguePath}}=await import({json.dumps((client_modules / 'boot_reads.js').as_uri())});"
-               f"const {{hasAccess,CAPABILITY}}=await import({json.dumps((client_modules / 'dom.js').as_uri())});" + r"""
-const LIST_ROLES=[CAPABILITY.ADMIN,CAPABILITY.COORDINATOR,CAPABILITY.APPROVER,CAPABILITY.CREDENTIALER,CAPABILITY.AUDITOR,CAPABILITY.PROGRAMME_LEAD];
-let me,catalogueReads=0,catalogueApplied=0,catalogueDirty=0,catalogueClean=0,catalogues,retiredRules,effectiveSources,retiredVisit=0,asked,answers;
+               f"const {{hasAccess,grants,CAPABILITY}}=await import({json.dumps((client_modules / 'dom.js').as_uri())});" + r"""
+let asked,answers;
 const billingOnly=()=>me?.roles?.length===1&&me.roles[0]==='billing',billingAccount=()=>billingOnly(),allowed=id=>id==='configuration'||!billingOnly();
-const listsRefused=new WeakSet(),missingCatalogueIds=new Set(),permits=(...ks)=>ks.some(k=>hasAccess(me.roles,k)),sessionKey=()=>'s',hydrated=()=>true,may=()=>false;
-const setTypeColours=()=>{},setRankColours=()=>{},setLeaveTypes=()=>{},setLeaveTypesUnread=()=>{};
+const setLeaveTypes=()=>{},setLeaveTypesUnread=()=>{};
 let hold=null;const background=async path=>{if(hold){const h=hold;hold=null;try{return await h(path);}finally{}}asked.push(path.split('?')[0]);const a=answers[path.split('?')[0]];if(a instanceof Error)throw a;return a||{people:[]};};
 """ + '\n'.join(parts) + r"""
 const refused=status=>new ApiError(status===403?'FORBIDDEN':status===404?'NOT_FOUND':'DATABASE_UNAVAILABLE','Synthetic failure.',status);

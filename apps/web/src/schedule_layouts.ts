@@ -7,7 +7,7 @@ import {bucketsOf} from './schedule_axes.js';
 import {isTime} from './schedule_dimensions.js';
 import {openPlacesOf} from './schedule.js';
 import {displayName,distinctNames,fullNameOf,paperLabels} from './person_label.js';
-import {wbIcon} from './wb_icons.js';
+import {wbIcon} from './icons.js';
 import {wbDim,type Dims} from './wb_dims.js';
 import {checksShown,dayNumbers,factsOf,planned,planningShown,type DayNumbers,weekdayOf,type LayoutBoard,type OpenKind,type Shown} from './schedule_layout.js';
 import {monthLayout} from './schedule_month.js';
@@ -89,10 +89,15 @@ export function awayByDay(leave:readonly {person_id:string;start:string;end:stri
 }
 /** What the page's footer says of the layout drawn. */
 export interface Drawn{/** The layout's own switch, beside the key. */tools?:HTMLElement;/** Year: days that need attention. */attention?:number;/** Day: sessions that differ from what is published. */changes?:number}
+function filteredSessions(given:LayoutsInput,f:ReturnType<typeof factsOf>){
+  if(!given.only?.open&&!given.only?.fix)return given.sessions;
+  const cover=given.only.open?coverOf(given.data):null;
+  return given.sessions.filter(s=>waitsForCheck(given.data.workspace,s)||(!cover||!!cover.get(s.id)?.gap)&&(!given.only?.fix||f.of(s).must.length>0));
+}
 export function patchLayout(host:HTMLElement,given:LayoutsInput,dryRun=false,planOut?:{commit?:()=>boolean}):boolean{
   const patch=getSchedulePatcher(host);
   if(!patch||given.view.layout!=='month'||given.paper)return false;
-  const f=factsOf(given),cover=coverOf(given.data),kept=given.sessions.filter(s=>waitsForCheck(given.data.workspace,s)||(!given.only?.open||!!cover.get(s.id)?.gap)&&(!given.only?.fix||f.of(s).must.length>0));
+  const f=factsOf(given),kept=filteredSessions(given,f);
   const i={...given,sessions:inDays(planned(given,kept),given.days,given.zone,false)},{view:v}=i;
   if(!i.sessions.length)return false;
   const b=boardOf(i),around=f.byDay(planned(given,kept));
@@ -119,7 +124,7 @@ export function drawLayout(host:HTMLElement,given:LayoutsInput):Drawn{
     const rotaId=String(given.data.workspace.id);
     given={...given,data:withSaving(given.data),sessions:rowsWithSaving(given.sessions,rotaId)};
   }
-  const f=factsOf(given),cover=coverOf(given.data),kept=given.sessions.filter(s=>waitsForCheck(given.data.workspace,s)||(!given.only?.open||!!cover.get(s.id)?.gap)&&(!given.only?.fix||f.of(s).must.length>0)),flat=given.view.layout==='month'||given.view.layout==='board';
+  const f=factsOf(given),kept=filteredSessions(given,f),flat=given.view.layout==='month'||given.view.layout==='board';
   const i={...given,sessions:inDays(flat?planned(given,kept):kept,given.days,given.zone,given.view.layout==='hours')},{view:v,dims}=i,b=boardOf(i);if(v.layout!=='year')weekView.kept=i.sessions.map(s=>String(s.id));host.classList.add('wl-host');host.classList.toggle('wl-paper',!!i.paper);
   if(v.size.text)host.style.setProperty('--wl-text',v.size.text+'px');
   if(v.layout==='year'){if(i.year)return yearLayout(host,b,i.year.days,{year:i.year.of,show:v.yearShow,setShow:show=>i.change(x=>{x.yearShow=show;}),drafts:i.year.drafts,create:i.paper?undefined:i.year.create,checks:i.year.checks});return {};}
@@ -140,7 +145,14 @@ export function drawLayout(host:HTMLElement,given:LayoutsInput):Drawn{
       return {fix:checks?(e.sessions_to_fix??0)+(e.away?.to_fix??0):0,have,need,short,over:planning&&!short&&have>need,pct:need?Math.min(100,Math.round(have/need*100)):0,sessions:e.sessions,old:e.sessions_waiting??0};};
     const drawn=hoursLayout(host,b,{window:v.window,props:v.props,still:i.paper,week:i.paper?undefined:weekAround(i.days[0],b.weekStart),numbers,later:i.week?.days.then(d=>{others=d;})});if(none)host.append(none);return drawn;}
   // Coverage and Board: their columns are days, buckets of days (week, weekday, month) or the values of a dimension.
-  const by=v.columns==='day'||v.columns==='date'?'day':v.columns,places=new Map((i.ctx.catalogues.locations||[]).map(l=>[String(l.id),labelOf(l)]));
+  const by=v.columns==='day'||v.columns==='date'?'day':v.columns;
+  const board=(columns?:{shown:Shown;sessions:Row[]}[])=>{
+    const props=v.props?.length?propertiesOf(v.props,'card'):null;
+    boardLayout(host,b,{still:i.paper,written:props?s=>itemWords(itemParts(b.ctx,s,'',b.zone,props,{only:CARD_WORDS})).join(' · '):undefined,compare:v.sort.length?dims.compare:undefined,columns});
+    return {};
+  };
+  // The status Board makes its own columns from the drawn sessions' facts.
+  if(v.layout==='board'&&by==='status')return board();
   let columns:CoverColumn[],columnOf:(s:Row)=>string;
   if(by==='day'){columns=dayColumns(b);columnOf=s=>factsOf(b).of(s).day;}
   else if(isTime(by)){const buckets=bucketsOf([...i.days],by,b.weekStart,i.zone,i.today);columns=buckets.list.map(c=>({key:c.key,head:c.head,sub:c.sub,label:c.label}));columnOf=s=>buckets.of(factsOf(b).of(s).day);}
@@ -149,8 +161,7 @@ export function drawLayout(host:HTMLElement,given:LayoutsInput):Drawn{
     const dim=isTime(by as string)||by==='day'?null:by as WbDim,put=new Map<string,Row[]>();
     for(const s of i.sessions){const k=columnOf(s),l=put.get(k);if(l)l.push(s);else put.set(k,[s]);}
     const shown=(c:CoverColumn):Shown=>{const icon=dim&&dims.icon(dim,c.key);return {key:c.key,name:c.label,hue:dim?dims.hue(dim,c.key):'slate',icon:()=>icon?wbIcon(icon,12):null,person:c.person};};
-    const props=v.props?.length?propertiesOf(v.props,'card'):null;
-    boardLayout(host,b,{still:i.paper,written:props?s=>itemWords(itemParts(b.ctx,s,'',b.zone,props,{only:CARD_WORDS})).join(' · '):undefined,compare:v.sort.length?dims.compare:undefined,columns:by==='status'?undefined:columns.filter(c=>put.has(c.key)).map(c=>({shown:shown(c),sessions:put.get(c.key)!}))});return {};}
+    return board(columns.filter(c=>put.has(c.key)).map(c=>({shown:shown(c),sessions:put.get(c.key)!})));}
   // A group is kept by its name, as the Week and People grids keep it: closed in one, it can be opened in the other.
   const toggle=(k:string)=>i.change(x=>{const name=dims.name(v.group as WbDim,k),had=x.flipped.includes(k)||x.flipped.includes(name);x.flipped=had?x.flipped.filter(f=>f!==k&&f!==name):[...x.flipped,name];},{showing:true});
   if(v.layout==='grid'){
@@ -159,6 +170,7 @@ export function drawLayout(host:HTMLElement,given:LayoutsInput):Drawn{
     matrixLayout(host,b,{still:i.paper,view:v,dims,columns:by==='day'?i.days.map(day):columns,columnsOf:(s,p)=>dim?dims.keys(dim,s,p):[columnOf(s)],
       toggle});return {};}
   // Rows of duties say their time and place too; any other rows are the view's own.
+  const places=new Map((i.ctx.catalogues.locations||[]).map(l=>[String(l.id),labelOf(l)]));
   const rows=v.rows,rowDim=rows!=='none'&&rows!=='duty'&&rows!=='type'&&!wbDim(rows).person?rows:null;
   const shut=new Set(dims.groups(i.sessions).filter(g=>!dims.isOpen(g)).map(g=>g.key));
   coverageLayout(host,b,{still:i.paper,columns,columnOf,place:s=>places.get(String(s.location_id))||'',totals:v.totals?.length!==0,shut:k=>shut.has(k),lines:rowDim?list=>dims.groups(list,rowDim).filter(g=>g.sessions.length).map(g=>({key:g.key,duty:b.shown!(rowDim,g.key),time:'',start:0,place:'',sessions:g.sessions})):undefined,

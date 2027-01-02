@@ -1,7 +1,6 @@
 """maintenance: dated governance effects, explicit grant expiry and fail-closed preference policy."""
 import copy
 from datetime import date, timedelta
-from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest

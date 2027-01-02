@@ -1487,17 +1487,41 @@ await tick(900);await settle();assert.equal(writes.length,sent?2:1,'nor is it se
 """)
 
 
-@pytest.mark.parametrize('kind', DIALOG_KINDS)
-def test_a_repeat_that_was_never_sent_does_not_say_that_nothing_was_saved(client_modules, kind):
-    """The first press may be stored: its answer never came. That the same change was not sent once more settles nothing."""
-    run(client_modules, f"const kind='{kind}';" + UNANSWERED + r"""
-await unanswered('First');const before=writes.length,earlier=hold();
+QUEUED_REPEAT = r"""
+const before=writes.length,earlier=hold(),reads=asked.length;
 second=async()=>{await earlier.promise;return refusal(409,'STALE_REVISION');};
 const quick=api.command('shift.action',{workspace_id:'w1',shift_ids:['s1'],action:'lock',reason:'Quick'},undefined,4).catch(e=>e);
 await until(()=>writes.length===before+1);submit(form);await settle();assert.equal(writes.length,before+1);
 globalThis.document.cookie='';api.clearSessionState();earlier.send();await quick;await done();await settle();
 assert.ok(!closed);assert.equal(writes.length,before+1,'what waited never left the page');
+assert.equal(asked.length,reads,'no previous receipt is queried');
+"""
+
+
+@pytest.mark.parametrize('kind', DIALOG_KINDS)
+def test_a_repeat_that_was_never_sent_does_not_say_that_nothing_was_saved(client_modules, kind):
+    """The first press may be stored: its answer never came. That the same change was not sent once more settles nothing."""
+    run(client_modules, f"const kind='{kind}';" + UNANSWERED + "await unanswered('First');" + QUEUED_REPEAT + r"""
 assert.match(alerts()[0],/^Couldn’t confirm whether it saved/);assert.doesNotMatch(form.textContent,/nothing was saved/i);
+""")
+
+
+@pytest.mark.parametrize('kind', DIALOG_KINDS)
+def test_a_queued_repeat_after_a_server_fault_keeps_the_first_outcome_open(client_modules, kind):
+    run(client_modules, f"const kind='{kind}';" + UNANSWERED + r"""
+silent=false;first=()=>{store();return refusal(500,'INTERNAL_ERROR');};
+change(reason,'First');await press();assert.equal(stored.length,1);assert.equal(writes.length,1);
+""" + QUEUED_REPEAT + r"""
+assert.deepEqual(alerts(),[api.UNCONFIRMED_MESSAGE]);assert.equal(stored.length,1);
+""")
+
+
+def test_a_queued_repeat_after_a_definitive_missing_receipt_is_unsent(client_modules):
+    run(client_modules, "const kind='shift.copy';" + UNANSWERED + r"""
+commits=false;await unanswered('First');ahead+=api.SAVE_TIMEOUT_MS;
+assert.deepEqual(await api.settleUnconfirmed(),{saved:0,unsaved:1});
+""" + QUEUED_REPEAT + r"""
+assert.deepEqual(alerts(),['Your sign-in was renewed before this change was sent, so nothing was saved. Save again to send it.']);
 """)
 
 

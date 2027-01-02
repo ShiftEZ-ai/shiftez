@@ -1,5 +1,6 @@
 """A 150-staff department whose colleagues all hold a return duty at one time: the swap picker's scale fixture."""
 from datetime import date, timedelta
+from itertools import product
 
 from sqlalchemy import insert, select
 
@@ -20,13 +21,13 @@ def day(n=0):
     return (SOON + timedelta(days=n)).isoformat()
 
 
-def seed_department_swap_fixture(h):
+def seed_department_swap_fixture(h, *, shared_offer=False, return_days=1):
     """Build a 150-staff department with two proposer duties and known eligible and ineligible colleagues."""
     identity(h, 'staff_two', ['staff'], h.seed['people'][1])
     identity(h, 'staff_three', ['staff'], h.seed['people'][2])
     with transaction(h.app.state.engine, write=True) as db:
         db.get(m.Location, h.seed['locations'][0]).capacity = 1000
-    w = h.workspace('Department swap picker rota', day(0), day(7))
+    w = h.workspace('Department swap picker rota', day(0), day(6 + return_days))
     w = h.shift(w, f'{day(0)}T08:00:00+02:00', f'{day(0)}T12:00:00+02:00', people=[h.seed['people'][0]])['workspace']
     with transaction(h.app.state.engine, write=True) as db:
         names = [f'Fictional colleague {i}' for i in range(1, 145)] + [ZOE, DUTY_ONE_BLOCKED, ALWAYS_BLOCKED]
@@ -50,6 +51,9 @@ def seed_department_swap_fixture(h):
 
         template = db.scalar(select(m.Shift).where(m.Shift.workspace_id == w['id']))
         duty1_id = db.scalar(select(m.Assignment.id).where(m.Assignment.shift_id == template.id))
+        if shared_offer:
+            db.add(m.Assignment(shift_id=template.id, person_id=by_name[DUTY_ONE_BLOCKED],
+                                start=template.start, end=template.end))
 
         duty2_start = template.start + timedelta(days=3)
         duty2_end = template.end + timedelta(days=3)
@@ -66,12 +70,12 @@ def seed_department_swap_fixture(h):
         db.flush()
         duty2_id = duty2_assignment.id
 
-        return_start = template.start + timedelta(days=5)
-        return_end = template.end + timedelta(days=5)
         shifts, assignments, services = [], [], []
-        for person_id in all_people:
+        for offset, person_id in product(range(return_days), all_people):
             if person_id in (proposer, by_name[ALWAYS_BLOCKED]):
                 continue
+            return_start = template.start + timedelta(days=5 + offset)
+            return_end = template.end + timedelta(days=5 + offset)
             shift_id = m.uid()
             shifts.append({
                 'id': shift_id, 'workspace_id': w['id'],

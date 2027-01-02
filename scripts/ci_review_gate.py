@@ -29,6 +29,7 @@ CRITICAL_PATHS = (
     # CI and deploy security
     "scripts/check_tenancy.py",
     "scripts/ci_lkgr_revert.py",
+    "scripts/ci_retry.py",
     "scripts/ci_review_gate.py",
     "scripts/ci_select_tests.py",
     "scripts/ci_shard_tests.py",

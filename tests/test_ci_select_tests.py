@@ -1,11 +1,13 @@
 """A pull request runs the invariant guards, the tests it changes and the tests closest to its changed code."""
 from collections import defaultdict
+from fnmatch import fnmatchcase
 import hashlib
 import io
 import json
 import os
 from pathlib import Path
 import re
+import shlex
 import subprocess
 import sys
 from types import SimpleNamespace
@@ -14,7 +16,7 @@ import pytest
 import yaml
 
 from packages.web_assets import COMPILED
-from scripts import ci_select_tests, ci_test_history
+from scripts import ci_first_stage, ci_select_tests, ci_test_history
 from scripts.ci_select_tests import Repository, invariant_guards, select, worker_limit
 from scripts.ci_shard_tests import durations, load_plan, matrix, plan_shards
 
@@ -1081,7 +1083,8 @@ def test_the_full_ci_label_runs_every_test_like_a_full_run(planned, repository, 
     assert api_calls == [] and "::warning::" not in output
 
     _, _, pushed = planned(tmp_path, [], given=False, **{**FULL_CI, "EVENT_NAME": "push", "FULL_CI": "false",
-                                                          "CI_ORG_CONCURRENCY": ""})
+                                                          "CI_ORG_CONCURRENCY": "", "CI_PR_FIRST_STAGE_MINUTES": "20"})
+    assert pushed["first"] == []
     assert pushed == plan
 
 
@@ -2233,7 +2236,7 @@ def test_red_main_guard_runs_only_after_the_gate_fails_on_main():
     # The write token reaches only the steps that call GitHub, never the retried tests.
     assert guard["steps"][0]["with"] == {"fetch-depth": 0, "persist-credentials": False}
     assert [step["name"] for step in guard["steps"] if "GH_TOKEN" in step.get("env", {})] == [
-        "Fetch current main", "List open pull requests and issues", "Open the revert pull request or the alert"]
+        "Collect failed tests", "Fetch current main", "List open pull requests and issues", "Open the revert pull request or the alert"]
 
 
 def test_workflow_scripts_never_interpolate_expressions():
@@ -2244,7 +2247,8 @@ def test_workflow_scripts_never_interpolate_expressions():
 
 @pytest.mark.parametrize("job", ["tests", "browser", "first"])
 def test_only_failed_main_and_pull_request_shards_upload_their_failed_tests(job):
-    steps = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))["jobs"][job]["steps"]
+    jobs = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))["jobs"]
+    steps = jobs[job]["steps"]
     wanted = "(github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main'))"
     run, = [step for step in steps if step.get("name") == "Run shard"]
     assert run["env"]["CI_FAILED_NODEIDS"] == (
@@ -2252,11 +2256,36 @@ def test_only_failed_main_and_pull_request_shards_upload_their_failed_tests(job)
         "runner.temp, github.job, matrix.shard) || '' }}")
     note, upload = steps[steps.index(run) + 1:][:2]
     assert note["if"] == upload["if"] == f"failure() && {wanted}"
-    assert upload["with"]["name"] == "failed-nodeids-${{ github.job }}-${{ matrix.shard }}"
+    # On "Re-run failed jobs", a now-passing shard leaves its old artifact behind.
+    download, = [step for step in jobs["red-main-guard"]["steps"] if step.get("id") == "download"]
+    pattern = download["with"]["pattern"].replace("${{ github.run_attempt }}", "2")
+    name = upload["with"]["name"].replace("${{ github.job }}", job)
+    assert fnmatchcase(name.replace("${{ github.run_attempt }}", "2").replace("${{ matrix.shard }}", "1"), pattern)
+    assert not fnmatchcase(name.replace("${{ github.run_attempt }}", "1").replace("${{ matrix.shard }}", "2"), pattern)
+    assert upload["with"]["name"] == "failed-nodeids-${{ github.run_attempt }}-${{ github.job }}-${{ matrix.shard }}"
     # The guard tells the shards apart by the file names, because a single artifact gets no folder of its own.
     assert upload["with"]["path"] == "${{ runner.temp }}/failed-nodeids-${{ github.job }}-${{ matrix.shard }}.txt"
     assert note["run"] == 'touch "$RUNNER_TEMP/failed-nodeids-$GITHUB_JOB-$SHARD.txt"'
     assert upload["with"]["retention-days"] == 3
+
+
+@pytest.mark.parametrize("job", ["tests", "browser", "first"])
+def test_pull_request_hints_read_failed_shards_from_both_attempts(job, tmp_path):
+    jobs = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))["jobs"]
+    upload, = [step["with"] for step in jobs[job]["steps"] if step.get("with", {}).get("name", "").startswith("failed-nodeids-")]
+    hint, = [step for step in jobs["plan"]["steps"] if step.get("name") == "Find tests that failed earlier in this pull request"]
+    args = shlex.split(hint["run"])
+    pattern = args[args.index("--pattern") + 1]
+    artifact = upload["name"].replace("${{ github.job }}", job).replace("${{ matrix.shard }}", "1")
+    filename = Path(upload["path"]).name.replace("${{ github.job }}", job).replace("${{ matrix.shard }}", "1")
+    for attempt in ("1", "2"):
+        # A rerun keeps the old artifact, with the same file name inside it.
+        name = artifact.replace("${{ github.run_attempt }}", attempt)
+        assert fnmatchcase(name, pattern)
+        folder = tmp_path / "123" / name
+        folder.mkdir(parents=True)
+        (folder / filename).write_text(f"tests/test_a.py::test_{attempt}\n", encoding="utf-8")
+    assert ci_first_stage.read_failed(tmp_path) == {("tests/test_a.py", "test_1"), ("tests/test_a.py", "test_2")}
 
 
 def test_perf_counter_shards_still_exclude_cpu_budget_and_wall_benchmark_timing_tests(repository, seed):

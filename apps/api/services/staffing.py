@@ -17,9 +17,9 @@ from sqlalchemy.orm import defer
 from apps.api import models as m
 from apps.api.auth import require_role
 from apps.api.errors import require
-from apps.api.snapshots import (context_draft_hint, currency_match, domain_snapshot, fingerprints,
-                                 hint_with_event_local_date, occurrences_unchanged_since, preparation_stamp,
-                                 snapshot_hash)
+from apps.api.snapshots import (cheap_fingerprints, context_draft_hint, currency_match, domain_snapshot, fingerprints,
+                                 hint_with_event_local_date, holds_escaped_nul, occurrences_unchanged_since,
+                                 preparation_stamp, snapshot_hash)
 from packages.contracts import schemas as s
 from packages.domain.solver_summary import REASON_KIND  # reason tags shared with the auto-schedule summary
 from packages.domain.assignment_override import assignment_override_allowed
@@ -39,7 +39,7 @@ from packages.domain.participation import depends_on, hand_over
 from packages.domain.validation import evaluate, finding_observations, prepare_assignment_trials
 from packages.domain.validation_scope import edit_scope, reason_peers
 from .common import scoped, expected
-from .planner_tools import PLANNER_ROLES, assignment_stamp
+from .planner_tools import PLANNER_ROLES, assignment_stamp, assignment_stamp_available
 
 MAX_SCOPE_SHIFTS = 1000
 MAX_DIRECTORY_MATCHES = 10000
@@ -452,8 +452,7 @@ def _staffing_index_key(db, actor, workspace, *, allow_read_only_in_write_tx=Fal
         stamp['change_list_revision'] = base_pub_cl_rev
     policy_rows.sort(key=lambda r: r[0])
     pub_rows.sort(key=lambda r: r[0])
-    quota_limits = (quota_policy_limit(), _quotas.MAX_POLICIES, _quotas.MAX_ROWS,
-                    _quotas.MAX_SUBJECTS, _quotas.MAX_SUBJECT_CONTEXTS)
+    quota_limits = _quotas.cache_limits(quota_policy_limit())
     engine_ref, pool_ref = _engine_refs(db)
     key = (
         engine_ref,
@@ -1297,7 +1296,7 @@ def fill_options_workspace(db, actor, value, *, queued=False):
 
 def _fill_options_scope(db, workspace, value):
     """Read one snapshot and resolve the exact replacement seat."""
-    source = domain_snapshot(db, workspace, include_manifest_sources=False)
+    source = domain_snapshot(db, workspace, include_manifest_sources=False, cache_write=False)
     focus_ids = [row['id'] for row in source['shifts'] if row.get('workspace_id') == workspace.id]
     require(len(focus_ids) <= MAX_SCOPE_SHIFTS * 2, 'STAFFING_SCOPE_LIMIT',
             'Narrow the planning period to use staffing options.', 409)
@@ -1317,14 +1316,31 @@ def _fill_options_scope(db, workspace, value):
     return source, shift, replaced, focus_ids
 
 
+def _queued_fingerprint(db, workspace):
+    """A cold projection can still have a current whole-rota check. Leave its findings deferred."""
+    from packages.domain.input_manifest import is_digest, matches_check_manifest
+
+    tokens = fingerprints(db, [workspace], checks={workspace.id: {}}, rebuild=lambda _: False, reload=False)
+    token = tokens.get(workspace.id)
+    if token is not None and is_digest(token):
+        return token
+    check = m.Workspace.validation
+    row = db.execute(select(check['input_manifest'], check['fingerprint'].as_string(), check['scope'].as_string())
+                     .where(m.Workspace.id == workspace.id, m.Workspace.department_id == workspace.department_id,
+                            ~holds_escaped_nul(db, check))).one_or_none()
+    if row is None:
+        return None
+    manifest, fingerprint, scope = row
+    if scope or not matches_check_manifest(manifest, fingerprint):
+        return None
+    return cheap_fingerprints(db, [workspace], checks={workspace.id: {'input_manifest': manifest}}).get(workspace.id)
+
+
 def fill_options_job_scope(db, actor, value: s.FillOptionsInput, *, reuse_projection=False):
     """Validate the queued request and bind it to its semantic fingerprint."""
     workspace = fill_options_workspace(db, actor, value, queued=True)
-    # The opened schedule has already projected this fingerprint. Recurring
-    # protected events may change the snapshot on the clock alone.
-    if reuse_projection and assignment_stamp(db, workspace, value.shift_id):
-        token = fingerprints(db, [workspace], checks={workspace.id: {}}, rebuild=lambda _: False, reload=False)
-        if fingerprint := token.get(workspace.id):
+    if reuse_projection and assignment_stamp_available(db, workspace):
+        if fingerprint := _queued_fingerprint(db, workspace):
             shift = m.Shift
             own = shift.workspace_id == workspace.id
             # The draft snapshot's own sessions are exactly the stored draft rows.

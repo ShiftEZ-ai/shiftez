@@ -1495,15 +1495,18 @@ def create_app(settings: Settings | None = None, engine=None):
 
     @app.get("/api/schedule/days")
     def schedule_days(request: Request, response: Response, start: s.date, end: s.date, include_colleagues: bool = False,
+                      include_warnings: bool = True,
                       collection_filter: s.CollectionFilter = Depends(parse_collection_filter("schedule"))):
-        """One summary per source per day. Staff may opt into department published duties."""
+        """One summary per source per day. Staff may opt into department published duties.
+        include_warnings=false omits individual warning rows while preserving counts and fingerprints."""
         from .services import schedule_view
         with transaction(engine) as db:
             actor = actor_for(request, db)
             require_role(actor, "staff", *s.PERMISSIONS['schedule.read_team'])
             require(start < end and (end - start).days <= 400, "VALUE_INVALID", "Ask for 1 to 400 days (end is the day after the last)")
             tag, body = schedule_view.days(db, actor, start, end, request.headers.get("if-none-match"),
-                                           collection_filter=collection_filter, include_colleagues=include_colleagues)
+                                           collection_filter=collection_filter, include_colleagues=include_colleagues,
+                                           include_warnings=include_warnings)
         if body is None:
             return Response(status_code=304, headers={"ETag": tag})
         from .serialization import fast_json_response

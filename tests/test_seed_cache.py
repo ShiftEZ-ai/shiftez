@@ -13,7 +13,7 @@ import packages.domain.time as clock
 from packages.domain.time import aware
 
 from tests.conftest import sqlite_harness
-from tests.browser_seed import capture_state, authenticated, storage_state
+from tests.browser_seed import capture_state, authenticated, harness_storage_state, storage_state
 
 
 def test_seed_reuse_clones_data_and_never_overwrites_composed_setup(tmp_path, database_template, scenario_cache):
@@ -100,6 +100,40 @@ def test_storage_state_requires_a_proved_seeded_session(monkeypatch):
     state = storage_state('http://fixture', {'rota_session': 'synthetic'})
     assert state == {'cookies': [{'name': 'rota_session', 'value': 'synthetic', 'url': 'http://fixture'}],
                      'origins': []}
+
+
+def test_harness_storage_state_isolates_browser_sessions_and_rejects_revoked(tmp_path, database_template):
+    fixture = sqlite_harness(tmp_path, database_template, app_on_use=True)
+    h = next(fixture)
+    try:
+        # Never triggers AppOnUse._built() when no client exists yet.
+        assert harness_storage_state('http://127.0.0.1:8000', h, 'coordinator') is None
+        assert h.app._app is None
+
+        # Once a harness client already exists, browser sign-in gets a private Session row:
+        # signing out or expiring the browser session never revokes h.clients[role].
+        h.workspace('Cookie reuse fixture')
+        first = harness_storage_state('http://127.0.0.1:8000', h, 'coordinator')
+        second = harness_storage_state('http://127.0.0.1:8000', h, 'coordinator')
+        assert first is not None and second is not None
+        first_cookies = {c['name']: c['value'] for c in first['cookies']}
+        second_cookies = {c['name']: c['value'] for c in second['cookies']}
+        assert first_cookies.get('rota_session') and first_cookies.get('rota_csrf')
+        assert first_cookies['rota_session'] != h.clients['coordinator'].cookies['rota_session']
+        assert first_cookies['rota_session'] != second_cookies['rota_session']
+        assert storage_state('http://127.0.0.1:8000', first_cookies, harness=h, role='coordinator') is not None
+        assert h.get('coordinator', '/api/me')['display_name']
+
+        # Custom server_env disables harness session reuse (live server may use different auth/session env).
+        h.server_env = {'ROTA_SESSION_IDLE_MINUTES': '2'}
+        assert harness_storage_state('http://127.0.0.1:8000', h, 'coordinator') is None
+        del h.server_env
+
+        # A logged-out/revoked client session is rejected and falls back to real login.
+        assert h.client('coordinator').post('/auth/logout').status_code == 200
+        assert harness_storage_state('http://127.0.0.1:8000', h, 'coordinator') is None
+    finally:
+        fixture.close()
 
 
 @pytest.mark.parametrize('module,name', [('test_browser_bulk_changes','permission_overlap'),

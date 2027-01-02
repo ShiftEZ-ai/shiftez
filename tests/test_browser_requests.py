@@ -49,20 +49,12 @@ def published(h, people=None, days=1):
     return h.publish(w)['publication_id']
 
 
-def _sign_in_themed(browser, origin, role, viewport, theme):
-    context = new_context(browser, viewport, color_scheme=theme)
+def _sign_in_themed(browser, origin, role, viewport, theme, *, route=None):
+    context, page = sign_in(
+        browser, origin, role, viewport, color_scheme=theme, route=route,
+        init_scripts=(f"try{{localStorage.setItem('rota.prefs',JSON.stringify({{forms:'all',theme:{json.dumps(theme)}}}))}}catch(e){{}}",),
+    )
     try:
-        cookies = getattr(getattr(browser, 'harness', None), 'browser_auth', {}).get(role, {})
-        if not authenticated(context, origin, cookies):
-            reply = context.request.post(origin + '/auth/login', data={'username': role, 'password': TEST_PASSWORD}, headers={'origin': origin})
-            assert reply.ok, f'Sign-in failed (HTTP {reply.status})'
-        context.add_init_script(f"try{{localStorage.setItem('rota.prefs',JSON.stringify({{forms:'all',theme:{json.dumps(theme)}}}))}}catch(e){{}}")
-        page = context.new_page()
-        if os.getenv('PW_CPU_THROTTLE'):
-            context.new_cdp_session(page).send('Emulation.setCPUThrottlingRate', {'rate': float(os.environ['PW_CPU_THROTTLE'])})
-        page.goto(origin, wait_until='domcontentloaded')
-        expect(page.get_by_role('button', name=re.compile(r'^Account menu, '))).to_be_visible(timeout=20000)
-        expect(page.locator('#main[data-loaded-view]')).to_have_count(1, timeout=PAGE_LOAD_MS)
         expect(page.locator('html')).to_have_attribute('data-theme', theme)
         return context, page
     except BaseException:
@@ -508,10 +500,9 @@ def test_an_obsolete_search_cannot_hold_the_skeleton_over_a_newer_empty_answer(b
     """search A is held, newer search B answers empty (No matching requests at once, not a
     skeleton while A is on its way); A settling afterwards changes nothing."""
     leave(h)
-    context, page = sign_in(browser, live_server, 'staff')
+    context, page = sign_in(browser, live_server, 'staff', route='requests')
     held = []
     try:
-        navigate(page, 'requests')
         expect(rows(page)).to_have_count(1)
 
         def hold_a(route):
@@ -1094,11 +1085,10 @@ def test_bulk_decision_and_undo_use_one_command_each(browser, live_server, h, ro
     """A held batch answer keeps the list waiting; one command decides all, and its one Undo puts all back."""
     from .test_browser import route_fetch
     _bulk_decision_requests(h, source)
-    context, page = sign_in(browser, live_server, role)
+    context, page = sign_in(browser, live_server, role, route='requests?status=waiting' if source == 'request' else 'requests')
     held, commands = [], []
     draining = False
     try:
-        navigate(page, 'requests?status=waiting' if source == 'request' else 'requests')
         if source != 'request':
             whole_list(page)  # decided rows leave Waiting for you; the whole list shows their decision
         nav_count = page.locator('#department-nav [data-route=requests] .nav-count')
@@ -1169,12 +1159,11 @@ def test_a_pre_save_requests_reload_cannot_replace_confirmed_decisions(browser, 
     from .test_browser import route_fetch
     for n in range(3):
         leave(h, 'coordinator', h.seed['people'][1], day(n))
-    context, page = sign_in(browser, live_server, 'approver')
+    context, page = sign_in(browser, live_server, 'approver', route='requests')
     held = []
     draining = False
     captured = False
     try:
-        navigate(page, 'requests')
         whole_list(page)  # the whole list, not the decider's Waiting for you
         def hold_search(route):
             nonlocal captured
@@ -1221,10 +1210,9 @@ def test_bulk_refusal_reports_no_committed_decisions(browser, live_server, h):
     from .test_browser import route_fetch
     for n in range(3):
         leave(h, 'coordinator', h.seed['people'][1], day(1 + n))
-    context, page = sign_in(browser, live_server, 'approver')
+    context, page = sign_in(browser, live_server, 'approver', route='requests')
     submitted = []
     try:
-        navigate(page, 'requests')
         whole_list(page)  # the whole list, not the decider's Waiting for you
         def refuse_second(route):
             value = route.request.post_data_json
@@ -1748,10 +1736,9 @@ def test_request_type_change_keeps_person(browser, live_server, h):
 def test_cleared_search_shows_loading_not_empty(browser, live_server, h):
     """LIVE-48: while the list reads again after a search is cleared, it never says "Nothing to review"."""
     leave(h)
-    context, page = sign_in(browser, live_server, 'approver')
+    context, page = sign_in(browser, live_server, 'approver', route='requests')
     held = []
     try:
-        navigate(page, 'requests')
         whole_list(page)  # the whole list, not the decider's Waiting for you
         search = page.get_by_role('searchbox', name='Search requests')
         search.fill('zzzz-nothing')
@@ -2189,9 +2176,8 @@ def test_wish_calendar_shows_open_state_and_points_keep_one_row(browser, live_se
     """Issue 3156: the Wish calendar tool opens a panel, so while it is open it carries the shared open mark (accent ring
     and tint) with aria-expanded, and neither once closed; the points bar and its words share one row, the words on one
     line, on a phone too, in the toolbar and in the open calendar."""
-    context, page = _sign_in_themed(browser, live_server, 'staff', {'width': width, 'height': 900}, theme)
+    context, page = _sign_in_themed(browser, live_server, 'staff', {'width': width, 'height': 900}, theme, route='requests')
     try:
-        navigate(page, 'requests')
         points = page.locator('#main').get_by_role('group', name='Wish points', exact=True)
         calendar = points.get_by_role('button', name='Wish calendar', exact=True)
         expect(points.get_by_role('meter')).to_be_visible()
@@ -2275,9 +2261,8 @@ def test_leave_form_hint_names_published_duty_on_a_phone(browser, live_server, h
     h.publish(w)
     with transaction(h.app.state.engine, write=True) as db:
         db.execute(delete(m.Membership).where(m.Membership.person_id == staff_id))
-    context, page = _sign_in_themed(browser, live_server, 'staff', PHONE, 'light')
+    context, page = _sign_in_themed(browser, live_server, 'staff', PHONE, 'light', route='requests')
     try:
-        navigate(page, 'requests')
         dialog = new_request(page, 'Leave')
         clash = dialog.locator('.request-clash')
         # Initial default date (today) immediately names the published duty instead of saying no duty.
@@ -2304,9 +2289,8 @@ def test_phone_requests_card_person_row_alignment(browser, live_server, h):
     """At 390px dark mode, the Person label in a Requests card aligns vertically with the person link text while
     preserving the 44px phone touch target."""
     leave(h)
-    context, page = _sign_in_themed(browser, live_server, 'coordinator', PHONE, 'dark')
+    context, page = _sign_in_themed(browser, live_server, 'coordinator', PHONE, 'dark', route='requests')
     try:
-        navigate(page, 'requests')
         whole_list(page)
         card = page.locator('.dt-card').first
         expect(card).to_be_visible()

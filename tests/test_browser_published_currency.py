@@ -119,7 +119,7 @@ def reading(browser, live_server, h):
     _, pub = rota(h)
     binding = reader(h)
     with Other(browser, live_server, 'admin') as admin:
-        context, page = sign_in(browser, live_server, 'temporary-reader', viewport=WIDE)
+        context, page = sign_in(browser, live_server, 'temporary-reader', viewport=WIDE, route='schedule/week/2026-10-06?edit=none')
         page.saved = []
         page.on('download', lambda d: page.saved.append(d.suggested_filename))
         page.end = lambda: revoke(admin, binding)
@@ -173,7 +173,7 @@ def test_losing_every_role_leaves_nothing_of_the_rota(browser, live_server, h):
     rota(h)
     binding = reader(h, roles=('coordinator',))
     with Other(browser, live_server, 'admin') as admin:
-        context, page = sign_in(browser, live_server, 'temporary-reader', viewport=WIDE)
+        context, page = sign_in(browser, live_server, 'temporary-reader', viewport=WIDE, route='schedule/week/2026-10-06?edit=none')
         week(page, h)
         dialog = open_export(page)
         revoke(admin, binding)
@@ -221,7 +221,7 @@ def test_an_export_of_a_withdrawn_draft_closes(browser, live_server, h):
     w = h.shift(h.workspace('Draft rota'), at(6), at(6, 12), people=[h.seed['people'][0]])['workspace']
     w = h.lifecycle(w, 'submit')['workspace']
     with Other(browser, live_server, 'coordinator') as other:
-        context, page = sign_in(browser, live_server, 'approver', viewport=WIDE)
+        context, page = sign_in(browser, live_server, 'approver', viewport=WIDE, route=f"schedule/week/2026-10-06?edit={w['id']}")
         saved = []
         page.on('download', lambda d: saved.append(d))
         show(page, f"schedule/week/2026-10-06?edit={w['id']}")
@@ -237,7 +237,7 @@ def amending(browser, live_server, h):
     """A coordinator's page and another one's session that publishes the amendment (person 0's duty goes to person 2)."""
     old, pub = rota(h)
     with Other(browser, live_server, 'coordinator') as other:
-        context, page = sign_in(browser, live_server, 'coordinator', viewport=WIDE)
+        context, page = sign_in(browser, live_server, 'coordinator', viewport=WIDE, route='schedule/week/2026-10-06?edit=none')
         w = moved(h, pub)
         page.publish = lambda: publish(other, w)
         page.publication, page.rota = pub, old

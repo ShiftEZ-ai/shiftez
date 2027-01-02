@@ -544,7 +544,8 @@ def browser(chromium,request,schedule_look):
                     notifications=whole or request.config.getoption("browser_engine")!="chromium")
     traced=Traced(clocked,Path(folder) if folder else None,re.sub(r"[^\w.-]+","_",request.node.nodeid)[-150:],request.node,
                   close_browser=getattr(chromium, "close", None))
-    traced.harness=request.getfixturevalue('h') if 'h' in request.fixturenames else None
+    traced.harness=(request.getfixturevalue('h') if 'h' in request.fixturenames
+                    else (request.getfixturevalue('pg') if 'pg' in request.fixturenames else None))
     yield traced
     for context in list(traced.open):
         if chromium.alive():
@@ -917,10 +918,12 @@ def fix_list_reply(route,body):
     return route.fulfill(json=body)
 
 
-def open_app(context,origin,route=None):
+def open_app(context,origin,route=None,*,on_page=None):
     """The app's first page. PW_CPU_THROTTLE=4: it runs as on a 4x slower CPU (a busy CI runner) without loading this machine."""
     page=context.new_page()
     if os.getenv("PW_CPU_THROTTLE"):context.new_cdp_session(page).send("Emulation.setCPUThrottlingRate",{"rate":float(os.environ["PW_CPU_THROTTLE"])})
+    if on_page is not None:
+        on_page(page)
     # App readiness is asserted by the caller; unrelated resources need not finish loading first.
     target=f"{origin}/#{route.lstrip('#')}" if route else origin
     page.goto(target,wait_until="domcontentloaded")
@@ -939,32 +942,36 @@ def no_opening_hours(h):
         db.query(m.OperatingCalendar).filter_by(name='Demo departmental working days').delete()
 
 
-def sign_in(browser,origin,role,viewport=None,*,credentials=None,route=None,**options):
-    """Open a signed-in page, reusing proved seeded session state when available.
+def sign_in(browser,origin,role,viewport=None,*,credentials=None,route=None,reuse_session=True,alert=False,init_scripts=(),on_page=None,**options):
+    """Open a signed-in page, reusing proved harness or seeded session state when available.
 
-    Explicit credentials still use the real login endpoint. The form itself is exercised by
-    ``sign_in_with_form`` and the account and session tests.
+    Explicit credentials, custom ``storage_state``, or ``reuse_session=False`` still use the real
+    login endpoint. The form itself is exercised by ``sign_in_with_form`` and the account and
+    session tests.
     """
-    from tests.browser_seed import storage_state
+    from tests.browser_seed import harness_storage_state
     harness = getattr(browser, 'harness', None)
-    cookies = getattr(harness, 'browser_auth', {}).get(role, {})
-    seeded_state = None if credentials is not None else storage_state(origin, cookies, harness=harness, role=role)
+    seeded_state = (harness_storage_state(origin, harness, role)
+                    if (credentials is None and reuse_session and 'storage_state' not in options) else None)
     if seeded_state is not None:
-        options.setdefault('storage_state', seeded_state)
+        options['storage_state'] = seeded_state
     context=new_context(browser,viewport,**options)
     try:
         if seeded_state is None:
             username,password=credentials if credentials is not None else (role,TEST_PASSWORD)
             reply=context.request.post(origin+"/auth/login",data={"username":username,"password":password},headers={"origin":origin})
             assert reply.ok,f"Sign-in failed (HTTP {reply.status})"
+        for script in init_scripts:
+            context.add_init_script(script)
         if route is not None:
             context.add_init_script("try{if(!localStorage.getItem('rota.prefs'))localStorage.setItem('rota.prefs',JSON.stringify({forms:'all'}))}catch(e){}")
-            page=open_app(context,origin,route=route)
+            page=open_app(context,origin,route=route,on_page=on_page)
             expect(page.get_by_role("button",name=re.compile(r"^Account menu, "))).to_be_visible(timeout=20000)
             expect_loaded(page,route)
-            expect(page.locator("#main [role=alert]")).to_have_count(0)
+            if not alert:
+                expect(page.locator("#main [role=alert]")).to_have_count(0)
             return context,page
-        return _signed_in(context,open_app(context,origin))
+        return _signed_in(context,open_app(context,origin,on_page=on_page))
     except BaseException:
         context.close()
         raise

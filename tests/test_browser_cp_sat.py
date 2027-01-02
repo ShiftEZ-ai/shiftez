@@ -92,8 +92,7 @@ def test_late_scheduling_panel_and_scroll_keep_actions_clear_of_toasts(browser, 
 
 def test_planner_configures_generates_and_applies_cp_sat(browser, cp_server, h):
     workspace = h.shift(h.workspace('FM clinic planning'), people=[])['workspace']
-    context, page = sign_in(browser, cp_server, 'coordinator')
-    navigate(page, 'planner')
+    context, page = sign_in(browser, cp_server, 'coordinator', route='planner')
     open_scheduling(page)
     open_rota(page, workspace['id'])
     panel = page.locator('#auto-panel')
@@ -587,8 +586,7 @@ def test_planner_groups_location_conflicts_with_capacity(browser, cp_server, h):
     workspace = h.shift(h.workspace('FM room capacity check'), people=[])['workspace']
     workspace = h.shift(workspace, people=[])['workspace']
     h.shift(workspace, people=[])
-    context, page = sign_in(browser, cp_server, 'coordinator')
-    navigate(page, 'planner')
+    context, page = sign_in(browser, cp_server, 'coordinator', route='planner')
     open_scheduling(page)
     open_rota(page, workspace['id'])
     page.get_by_role('button', name='Run auto-schedule', exact=True).click()
@@ -610,8 +608,7 @@ def test_rule_what_if_keeps_saved_limit_and_assignments_unchanged(browser, cp_se
         'name': 'FM daily hours', 'owner': 'FM coordinator', 'source': 'What-if scenario',
         'starts_on': '2026-01-01', 'definition': {'rule': {'kind': 'restriction', 'weekdays': [6]} if change == 'rule_days' else {'kind': 'max_hours', 'hours': 1, 'window': 'day'}}})['record']
     before = h.snapshot(workspace)
-    context, page = sign_in(browser, cp_server, 'coordinator')
-    navigate(page, 'rules')
+    context, page = sign_in(browser, cp_server, 'coordinator', route='rules')
     page.locator('.rule-item').filter(has_text=policy['name']).locator('.rl-actions [aria-label^="More for"]').click()  # the row's More menu
     page.get_by_role('menuitem', name='Check rule against rotas', exact=True).click()
     page.get_by_role('button', name='Check a change', exact=True).click()
@@ -671,8 +668,7 @@ def test_rule_review_checks_and_independent_activation(browser, cp_server, h, bl
     policy = h.command('coordinator', 'policy.create', {
         'name': 'Monday protected teaching', 'owner': 'FM coordinator', 'source': 'Review scenario',
         'starts_on': '2026-01-01', 'definition': {'rule': {'kind': 'restriction', 'weekdays': [6] if blocks else [0]}}})['record']
-    context, page = sign_in(browser, cp_server, 'coordinator')
-    navigate(page, 'rules')
+    context, page = sign_in(browser, cp_server, 'coordinator', route='rules')
     page.locator('.rule-item').filter(has_text=policy['name']).locator('.rl-actions [aria-label^="More for"]').click()  # the row's More menu
     page.get_by_role('menuitem', name='Check rule against rotas', exact=True).click()
     page.get_by_role('button', name='Check all affected rotas', exact=True).click()
@@ -698,8 +694,7 @@ def test_rule_review_checks_and_independent_activation(browser, cp_server, h, bl
         outcome = no_new_label(result)
         expect(page.get_by_role('cell', name=outcome, exact=True)).to_be_visible(timeout=15000)
     context.close()
-    context, page = sign_in(browser, cp_server, 'approver')
-    navigate(page, 'rules')
+    context, page = sign_in(browser, cp_server, 'approver', route='rules')
     page.get_by_role('button', name='Review', exact=True).click()
     expect(page.get_by_role('cell', name=outcome, exact=True)).to_be_visible()
     page.get_by_label('Use completed checks for approval', exact=True).check()
@@ -732,8 +727,7 @@ def test_activation_available_before_and_during_an_optional_check(browser, cp_se
     policy = h.command('coordinator', 'policy.create', {
         'name': 'Monday protected teaching', 'owner': 'FM coordinator', 'source': 'Review scenario',
         'starts_on': '2026-01-01', 'definition': {'rule': {'kind': 'restriction', 'weekdays': [0]}}})['record']
-    context, page = sign_in(browser, cp_server, 'approver')
-    navigate(page, 'rules')
+    context, page = sign_in(browser, cp_server, 'approver', route='rules')
     page.get_by_role('button', name='Review', exact=True).click()
     dialog = page.get_by_role('dialog')
     expect(dialog.get_by_role('cell', name='Not checked', exact=True)).to_be_visible()
@@ -766,8 +760,7 @@ def test_planner_explicit_incomplete_proposal_cannot_pass_review(browser, cp_ser
     typ = h.configure('assignment_types', {'name': 'FM shortage clinic', 'starts_on': '2020-01-01',
         'definition': {'requirements': [{'minimum': 10}]}})['record']['id']
     workspace = h.shift(h.workspace('FM staffing shortage'), typ=typ, people=[])['workspace']
-    context, page = sign_in(browser, cp_server, 'coordinator')
-    open_rota(page, workspace['id'])
+    context, page = sign_in(browser, cp_server, 'coordinator', route="planner/" + (workspace['id']))
     open_scheduling(page)
     page.get_by_role('button', name='Run auto-schedule', exact=True).click()
     expect(page.locator('#auto-panel').get_by_role('progressbar')).to_be_visible()
@@ -796,8 +789,7 @@ def test_planner_explicit_incomplete_proposal_cannot_pass_review(browser, cp_ser
 def test_shortage_review_keeps_interval_and_does_not_claim_zero_blockers(browser, cp_server, h):
     restriction = h.policy({'kind': 'restriction', 'weekdays': [6]})
     workspace = h.shift(h.workspace('FM Sunday shortage evidence'), people=[])['workspace']
-    context, page = sign_in(browser, cp_server, 'coordinator')
-    navigate(page, 'planner')
+    context, page = sign_in(browser, cp_server, 'coordinator', route='planner')
     open_scheduling(page)
     open_rota(page, workspace['id'])
     page.get_by_role('button', name='Run auto-schedule', exact=True).click()
@@ -840,8 +832,7 @@ def test_whole_run_candidates_say_each_session_and_readable_dates(browser, cp_se
                               'ends_on': '2026-10-11', 'department_available': False}, role='coordinator')
     w = h.shift(h.workspace('FM candidates evidence'), people=[])['workspace']
     w = h.shift(w, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', people=[])['workspace']
-    context, page = sign_in(browser, cp_server, 'coordinator')
-    open_rota(page, w['id'])
+    context, page = sign_in(browser, cp_server, 'coordinator', route="planner/" + (w['id']))
     open_scheduling(page)
     page.get_by_role('button', name='Run auto-schedule', exact=True).click()
     expect(page.locator('#auto-panel').get_by_role('progressbar')).to_be_visible()
@@ -866,8 +857,7 @@ def test_auto_schedule_shows_staged_progress_then_what_the_proposal_achieves(bro
     from packages.domain.cp_sat import generate
     workspace = h.shift(h.workspace('FM progress journey'), people=[])['workspace']
     workspace = h.shift(workspace, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', people=[])['workspace']
-    context, page = sign_in(browser, cp_server, 'coordinator')
-    navigate(page, 'planner')
+    context, page = sign_in(browser, cp_server, 'coordinator', route='planner')
     open_scheduling(page)
     open_rota(page, workspace['id'])
     page.get_by_role('button', name='Run auto-schedule', exact=True).click()
@@ -1290,9 +1280,8 @@ def test_auto_schedule_use_suggested_person_and_allow_an_exception(browser, cp_s
     w = h.shift(h.workspace('FM one-click fixes'), typ=typ, people=[])['workspace']
     w = h.shift(w, typ=pair, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', people=[])['workspace']
     w = h.shift(w, typ=pair, start='2026-10-05T13:00:00+02:00', end='2026-10-05T17:00:00+02:00', people=[])['workspace']
-    context, page = sign_in(browser, cp_server, 'coordinator')
+    context, page = sign_in(browser, cp_server, 'coordinator', route='planner')
     try:
-        navigate(page, 'planner')
         open_scheduling(page)
         open_rota(page, w['id'])
         review = _review(page, h, w)
@@ -1355,9 +1344,8 @@ def test_unchanged_advisory_candidate_shows_equal_before_after_scores(browser, c
     h.policy({'kind': 'max_duties', 'maximum': 1, 'window': 'week'}, severity='advisory')
     w = h.shift(h.workspace('Unchanged advisory comparison'))['workspace']
     w = h.shift(w, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00')['workspace']
-    context, page = sign_in(browser, cp_server, 'coordinator', {'width': 1440, 'height': 900})
+    context, page = sign_in(browser, cp_server, 'coordinator', {'width': 1440, 'height': 900}, route="planner/" + (w['id']))
     try:
-        open_rota(page, w['id'])
         open_scheduling(page)
         panel = page.locator('#auto-panel')
         auto_setup(panel)

@@ -133,7 +133,7 @@ def test_continue_never_continues_another_run_that_took_its_place_during_the_pre
 def test_a_top_bar_press_acts_once_on_its_own_button_only(browser, live_server, h, replaced, pointer):
     """The top bar is drawn again at once, so its press moves to the same button drawn again. After a touch the browser
     also sends a click of its own, to whatever lies there: that is no second press, and none of another rota's button."""
-    context, page = sign_in(browser, live_server, 'admin', has_touch=pointer == 'touch')
+    context, page = sign_in(browser, live_server, 'admin', has_touch=pointer == 'touch', route='configuration')
     try:
         open_config(page, 'Department details')
         page.evaluate("""async () => {const {keepPresses} = await importBundle('dom.js'); window.ran = []; window.taps = 0;
@@ -168,7 +168,7 @@ def test_a_top_bar_press_acts_once_on_its_own_button_only(browser, live_server, 
 def test_a_second_finger_leaves_the_first_ones_press_alone(browser, live_server, h):
     """One finger holds a message's Undo, another goes down on the page and up again: the message stays under the first
     finger, and its letting go still counts, once."""
-    context, page = sign_in(browser, live_server, 'admin', has_touch=True)
+    context, page = sign_in(browser, live_server, 'admin', has_touch=True, route='configuration')
     try:
         open_config(page, 'Department details')
         page.evaluate("""async () => {const {notify} = await importBundle('dom.js'); window.ran = 0;
@@ -1501,9 +1501,8 @@ def test_a_held_press_on_an_empty_table_row_survives_shared_datatable_refresh(br
     """Issue #5587: holding a press on an empty part of a .dt-open row on People while an async table.refresh()
     arrives (with no per-screen whenPressEnds wrapper) defers the table redraw until release so the row opens on the
     first release with zero lost-press notice."""
-    context, page = sign_in(browser, live_server, 'admin', viewport={'width': 1440, 'height': 900}, has_touch=pointer == 'touch')
+    context, page = sign_in(browser, live_server, 'admin', viewport={'width': 1440, 'height': 900}, has_touch=pointer == 'touch', route='people')
     try:
-        navigate(page, 'people')
         expect(page.locator('[data-table="people"] tbody tr.dt-open[data-row]').first).to_be_visible()
         reads_settled(page)
         # Trigger People's background /api/access load (which calls table.refresh() directly) and hold it in flight,

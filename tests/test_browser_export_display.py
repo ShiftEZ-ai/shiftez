@@ -229,9 +229,9 @@ def test_png_selected_quality_is_exact_at_both_device_densities(browser, live_se
 
 def test_multipage_png_saves_only_the_chosen_page_and_keeps_dialog(browser, live_server, h, tmp_path):
     _checked_rota(h)
-    context, page = sign_in(browser, live_server, 'coordinator')
+    context, page = sign_in(browser, live_server, 'coordinator', route='schedule/week')
     try:
-        navigate(page, 'schedule/week'); settled(page)
+        settled(page)
         dialog, preview = open_export(page)
         dialog.get_by_label('Range', exact=True).select_option('2weeks')
         dialog.get_by_label('Scale', exact=True).select_option('fit_page')
@@ -320,9 +320,9 @@ def test_multipage_png_all_pages_saves_one_zip_with_every_page(browser, live_ser
 
 def test_key_repeats_on_every_page_and_goes_with_include_key(browser, live_server, h):
     _checked_rota(h)
-    context, page = sign_in(browser, live_server, 'coordinator')
+    context, page = sign_in(browser, live_server, 'coordinator', route='schedule/month')
     try:
-        navigate(page, 'schedule/month'); settled(page)
+        settled(page)
         dialog, preview = open_export(page)
         # One view, no page breaks, drawn large: its week bands run over several pages of a single chunk.
         dialog.get_by_label('Scale', exact=True).select_option('custom')
@@ -347,9 +347,9 @@ def test_key_repeats_on_every_page_and_goes_with_include_key(browser, live_serve
 @pytest.mark.parametrize('layout', ['week', 'day', 'people', 'list'])
 def test_csv_uses_the_original_dates_filter_and_person_search(browser, live_server, h, tmp_path, layout):
     service, place = _csv_rota(h)
-    context, page = sign_in(browser, live_server, 'coordinator')
+    context, page = sign_in(browser, live_server, 'coordinator', route='schedule/' + layout + '/2026-10-04')
     try:
-        navigate(page, 'schedule/' + layout + '/2026-10-04'); settled(page)
+        settled(page)
         filter_by(page.locator('.planner-toolbar'), 'Service', [service])
         search = page.get_by_role('searchbox', name='Search people' if layout == 'people' else 'Search sessions', exact=True)
         downloads = []
@@ -507,9 +507,9 @@ def test_export_axes_properties_density_and_wrapping_reach_searchable_output(bro
     import pypdfium2
 
     _checked_rota(h)
-    context, page = sign_in(browser, live_server, 'coordinator')
+    context, page = sign_in(browser, live_server, 'coordinator', route='schedule/week')
     try:
-        navigate(page, 'schedule/week'); settled(page)
+        settled(page)
         before = screen_state(page)
         dialog, preview = open_export(page)
         panel = adjust(page, dialog)
@@ -562,9 +562,9 @@ def test_export_axes_properties_density_and_wrapping_reach_searchable_output(bro
 def test_tags_are_opt_in_ordered_by_id_and_follow_rename_recolour(browser, live_server, h, tmp_path):
     layout = 'month'
     tags = _tagged_rota(h)
-    context, page = sign_in(browser, live_server, 'coordinator')
+    context, page = sign_in(browser, live_server, 'coordinator', route='schedule/' + layout)
     try:
-        navigate(page, 'schedule/' + layout); settled(page)
+        settled(page)
         show_names(page, 'full')
         view = page.locator('#schedule-view')
         expect(view.locator('.pchip-tags')).to_have_count(0)
@@ -641,9 +641,9 @@ def test_tags_are_opt_in_ordered_by_id_and_follow_rename_recolour(browser, live_
 
 def test_preset_quality_reload_revision_history_and_undo(browser, live_server, h):
     _checked_rota(h)
-    context, page = sign_in(browser, live_server, 'coordinator')
+    context, page = sign_in(browser, live_server, 'coordinator', route='schedule/week')
     try:
-        navigate(page, 'schedule/week'); settled(page)
+        settled(page)
         dialog, _ = open_export(page)
         format_as(dialog, 'Image (PNG)')
         dialog.get_by_role('radiogroup', name='Image quality').get_by_role('radio', name=PRINT_IMAGE_DPI[300], exact=True).click()
@@ -777,9 +777,9 @@ def test_week_prints_whole_words_whole_counts_and_few_pages(browser, live_server
     and PDF use (one renderer)."""
     scheme = 'dark'  # the paper stays light
     w = busy_week(h)
-    context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900}, color_scheme=scheme)
+    context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900}, color_scheme=scheme, route=f"schedule/week/2026-10-04?edit={w['id']}")
     try:
-        navigate(page, f"schedule/week/2026-10-04?edit={w['id']}"); settled(page)
+        settled(page)
         dialog, preview = open_export(page)
         pages = preview.locator('.export-page')
         expect(pages.first.locator('.pchip-name').first).to_be_visible()
@@ -873,9 +873,9 @@ def test_department_week_prints_on_few_pages_and_fits_one_page_when_asked(browse
     recorded (print_pages) and the budget is generous until CI has measured it, then measured plus a margin. Fit on one
     page puts it on one page; its zoom is recorded (print_fit_zoom) to judge legibility."""
     w = department_week(h)
-    context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900})
+    context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900}, route=f"schedule/week/2026-10-04?edit={w['id']}")
     try:
-        navigate(page, f"schedule/week/2026-10-04?edit={w['id']}"); settled(page)
+        settled(page)
         dialog, preview = open_export(page)
         pages = preview.locator('.export-page')
         expect(pages.first.locator('.pchip-name').first).to_be_visible()
@@ -933,9 +933,9 @@ def test_printed_names_are_never_cut_or_ellipsized(browser, live_server, h):
     """maintenance: on a printed or exported page a person's name is never cut. No ellipsis, no line clamp, no clipped word:
     it wraps between whole words on as many lines as it needs. There is no setting that cuts it (DL-014)."""
     w = busy_week(h)
-    context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900})
+    context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900}, route=f"schedule/week/2026-10-04?edit={w['id']}")
     try:
-        navigate(page, f"schedule/week/2026-10-04?edit={w['id']}"); settled(page)
+        settled(page)
         dialog, preview = open_export(page)
         expect(preview.locator('.export-page .pchip-name').first).to_be_visible()
         expect(dialog.get_by_role('radiogroup', name='Long names')).to_have_count(0)
@@ -975,9 +975,9 @@ def test_clinics_flow_onto_the_first_page(browser, live_server, h):
     when taller than a sheet) and a clinic heading with its first row (never last on a page), so short clinics flow and fill the
     page."""
     w = small_clinics(h)
-    context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900})
+    context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900}, route=f"schedule/week/2026-10-04?edit={w['id']}")
     try:
-        navigate(page, f"schedule/week/2026-10-04?edit={w['id']}"); settled(page)
+        settled(page)
         dialog, preview = open_export(page)
         first = preview.locator('.export-page').first
         expect(first.locator('.pchip-name').first).to_be_visible()

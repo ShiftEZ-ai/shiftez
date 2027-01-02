@@ -654,9 +654,8 @@ def test_compare_drafts_shows_parts_goals_and_people(browser, live_server, h):
 @pytest.fixture
 def big_department_dashboard(browser, live_server, h):
     _big_department(h)
-    context, page = sign_in(browser, live_server, 'coordinator')
+    context, page = sign_in(browser, live_server, 'coordinator', route='insights/fairness')
     try:
-        navigate(page,'insights/fairness')
         page.get_by_label('Period', exact=True).select_option('custom')
         page.get_by_label('From', exact=True).fill('2025-10-01')
         page.get_by_label('Until (included)', exact=True).fill('2026-09-30')
@@ -728,9 +727,8 @@ CONTRAST = """td => {
 
 def test_heatmap_numbers_are_legible_in_both_themes(browser, published_server):
     """Every heat level keeps its number at 4.5:1 or better, light and dark."""
-    context, page = sign_in(browser, published_server, 'coordinator')
+    context, page = sign_in(browser, published_server, 'coordinator', route='insights/fairness')
     try:
-        navigate(page,'insights/fairness')
         october(page)
         cell = section(page, 'exposure').get_by_role('button', name='Staff 01(test) with Staff 02(test): 2')
         for scheme in ('light', 'dark'):
@@ -1050,9 +1048,8 @@ def test_schedule_score_shows_an_amended_publication_without_plotting_a_score(br
     original = h.get('coordinator', '/api/fairness/goals?starts_on=2026-10-01&ends_on=2026-11-01')['score_trend']
     amended = publish_amendment(h, original[-1]['publication_id'])
     name = h.get('coordinator', '/api/publications/' + amended)['snapshot']['workspace']['name']
-    context, page = sign_in(browser, live_server, 'coordinator')
+    context, page = sign_in(browser, live_server, 'coordinator', route='insights/fairness')
     try:
-        navigate(page, 'insights/fairness')
         october(page)
         score = section(page, 'score')
         # This rota's own score is the figure itself, said once; the amended one beside it has none.
@@ -1281,9 +1278,8 @@ def test_january_chart_label_singular_counts_and_full_goal_subtitle_at_1440(brow
                         {'person_id': b, 'start': '2027-01-04T08:00:00+03:00', 'end': '2027-01-04T12:00:00+03:00'}])['workspace']
     w = h.shift(w, '2027-01-05T08:00:00+03:00', '2027-01-05T12:00:00+03:00', people=[b, c])['workspace']
     h.publish(w)
-    context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': 1440, 'height': 900})
+    context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': 1440, 'height': 900}, route='insights/fairness')
     try:
-        navigate(page, 'insights/fairness')
         page.get_by_label('Period', exact=True).select_option('custom')
         page.get_by_label('From', exact=True).fill('2027-01-01')
         page.get_by_label('Until (included)', exact=True).fill('2027-01-31')
@@ -1314,9 +1310,8 @@ def test_january_chart_label_singular_counts_and_full_goal_subtitle_at_1440(brow
 def test_reversed_custom_dates_show_visible_error_and_single_state(browser, published_server, width):
     """#2733: entering an end date before the start date shows a visible inline error in the toolbar and one clear
     invalid-range state instead of six blank heading-only cards; fixing the date restores the report."""
-    context, page = sign_in(browser, published_server, 'coordinator', viewport={'width': width, 'height': 900})
+    context, page = sign_in(browser, published_server, 'coordinator', viewport={'width': width, 'height': 900}, route='insights/fairness')
     try:
-        navigate(page, 'insights/fairness')
         october(page)
         expect(section(page, 'distribution').locator('.fx-drow')).to_have_count(3)
         until = page.get_by_label('Until (included)', exact=True)

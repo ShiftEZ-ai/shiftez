@@ -71,22 +71,12 @@ def shot(page, name):
         page.screenshot(path=str(output / (name + '.png')), full_page=True)
 
 
-def _sign_in_themed(browser, origin, role, viewport, theme, *, on_page=None):
-    context = new_context(browser, viewport, color_scheme=theme)
+def _sign_in_themed(browser, origin, role, viewport, theme, *, on_page=None, route=None):
+    context, page = sign_in(
+        browser, origin, role, viewport, color_scheme=theme, route=route, on_page=on_page,
+        init_scripts=(f"try{{localStorage.setItem('rota.prefs',JSON.stringify({{forms:'all',theme:{json.dumps(theme)}}}))}}catch(e){{}}",),
+    )
     try:
-        cookies = getattr(getattr(browser, 'harness', None), 'browser_auth', {}).get(role, {})
-        if not authenticated(context, origin, cookies):
-            reply = context.request.post(origin + '/auth/login', data={'username': role, 'password': TEST_PASSWORD}, headers={'origin': origin})
-            assert reply.ok, f'Sign-in failed (HTTP {reply.status})'
-        context.add_init_script(f"try{{localStorage.setItem('rota.prefs',JSON.stringify({{forms:'all',theme:{json.dumps(theme)}}}))}}catch(e){{}}")
-        page = context.new_page()
-        if os.getenv('PW_CPU_THROTTLE'):
-            context.new_cdp_session(page).send('Emulation.setCPUThrottlingRate', {'rate': float(os.environ['PW_CPU_THROTTLE'])})
-        if on_page:
-            on_page(page)
-        page.goto(origin, wait_until='domcontentloaded')
-        expect(page.get_by_role('button', name=re.compile(r'^Account menu, '))).to_be_visible(timeout=20000)
-        expect(page.locator('#main[data-loaded-view]')).to_have_count(1, timeout=PAGE_LOAD_MS)
         expect(page.locator('html')).to_have_attribute('data-theme', theme)
         return context, page
     except BaseException:
@@ -306,7 +296,7 @@ def test_work_absence_shows_the_note_the_leave_reason_setting_allows(browser, li
     related(h)
     setting(h, 'details')
     for role, own in [('coordinator', False), ('staff', True)]:
-        context, page = sign_in(browser, live_server, role)
+        context, page = sign_in(browser, live_server, role, route='people')
         try:
             panel = open_person(page, person(h))
             panel.get_by_role('tab', name='Schedule', exact=True).click()
@@ -324,7 +314,7 @@ def test_work_absence_shows_the_note_the_leave_reason_setting_allows(browser, li
 def test_person_skills_show_clinic_scope_for_self_records(browser, live_server, h):
     """Staff read their own record; a credentialer's, from the catalogue, is in test_confirmed_grant_…."""
     p, clinic = _person_skills_fixture(h)
-    context, page = _sign_in_themed(browser, live_server, 'staff', {'width': 390, 'height': 900}, 'dark')
+    context, page = _sign_in_themed(browser, live_server, 'staff', {'width': 390, 'height': 900}, 'dark', route='people')
     try:
         panel = open_person(page, p)
         skills = section(panel, 'Skills')
@@ -343,7 +333,7 @@ def test_published_eligibility_impact_is_a_warning_with_undo(browser, live_serve
 
     two_person_duty_amendment(h)
     name = next(row['name'] for row in h.get('credentialer', '/api/catalogues')['services'] if row['id'] == h.seed['services'][0])
-    context, page = sign_in(browser, live_server, 'credentialer')
+    context, page = sign_in(browser, live_server, 'credentialer', route='people')
     try:
         panel = open_person(page, person(h))
         section(panel, 'Clinics').get_by_role('button', name=f'End {name}', exact=True).click()
@@ -370,7 +360,7 @@ def test_revoking_a_skill_opens_the_affected_published_duties(browser, live_serv
     p = person(h)
     skill = next(row for row in h.get('credentialer', '/api/catalogues')['capabilities']
                  if row['id'] == h.seed['supervisor_capability'])
-    context, page = sign_in(browser, live_server, 'credentialer')
+    context, page = sign_in(browser, live_server, 'credentialer', route='people')
     try:
         panel = open_person(page, p)
         section(panel, 'Skills').get_by_role('button', name=f"Revoke {skill['name']}", exact=True).click()
@@ -569,7 +559,7 @@ def test_granting_a_skill_opens_the_affected_published_duties(browser, live_serv
 @pytest.mark.parametrize('role,width,theme', [('approver', 1440, 'dark'), ('auditor', 390, 'light')])
 def test_person_rules_show_only_their_exceptions_and_preserve_approval_authority(browser, live_server, h, role, width, theme):
     p, policy, own, unrelated = _person_rules_exceptions_fixture(h)
-    context, page = _sign_in_themed(browser, live_server, role, {'width': width, 'height': 900}, theme)
+    context, page = _sign_in_themed(browser, live_server, role, {'width': width, 'height': 900}, theme, route='people')
     try:
         panel = open_person(page, p)
         panel.get_by_role('tab', name='Rules', exact=True).click()
@@ -632,7 +622,7 @@ def test_person_exception_approval_respects_aliases_self_and_explicit_permission
                     'reason': 'Exception for the reviewer'})['record']
     independent = h.command('coordinator', 'exception.create', {**payload, 'person_id': beneficiary['id'],
                             'reason': 'Independent request for a colleague'})['record']
-    context, page = sign_in(browser, live_server, 'profile_exception_alias')
+    context, page = sign_in(browser, live_server, 'profile_exception_alias', route='people')
     try:
         panel = open_person(page, beneficiary)
         panel.get_by_role('tab', name='Rules', exact=True).click()
@@ -680,7 +670,7 @@ def test_person_hub_journeys_to_each_source_and_back(browser, live_server, h, wi
     request = _related_with_an_older_rotation(h)
     p, mentor = person(h), person(h, 1)
     clinic = next(s['name'] for s in h.get('coordinator', '/api/catalogues')['services'] if s['id'] == h.seed['services'][0])
-    context, page = _sign_in_themed(browser, live_server, 'coordinator', {'width': width, 'height': 900}, theme)
+    context, page = _sign_in_themed(browser, live_server, 'coordinator', {'width': width, 'height': 900}, theme, route='people')
     try:
         panel = open_person(page, p)
         expect_tabs(panel.get_by_role('tab'), ['Overview', 'Schedule', 'Team', W, L, 'Rules', 'Quotas & offers'])
@@ -738,7 +728,7 @@ def test_person_hub_journeys_to_each_source_and_back(browser, live_server, h, wi
 @pytest.mark.parametrize('action', ['restore-request', 'keep-user-focus', 'close-panel', 'leave-page'])
 def test_back_to_person_keeps_focus_intent_while_requests_load(browser, live_server, h, action):
     request, p = related(h), person(h)
-    context, page = sign_in(browser, live_server, 'coordinator', {'width': 390, 'height': 900})
+    context, page = sign_in(browser, live_server, 'coordinator', {'width': 390, 'height': 900}, route='people')
     try:
         panel = open_person(page, p)
         panel.get_by_role('tab', name=L, exact=True).click()
@@ -783,7 +773,7 @@ def test_back_to_person_keeps_focus_intent_while_requests_load(browser, live_ser
 
 def test_work_and_history_loading_failure_retry_and_empty(browser, live_server, h):
     stranger = h.configure('people', {'display_name': 'Profile empty colleague'})['record']
-    context, page = sign_in(browser, live_server, developer(h), {'width': 390, 'height': 900})
+    context, page = sign_in(browser, live_server, developer(h), {'width': 390, 'height': 900}, route='people')
     try:
         panel = open_person(page, stranger)
         expect(section(panel, 'Rank')).to_contain_text('None')
@@ -818,7 +808,7 @@ def test_work_and_history_loading_failure_retry_and_empty(browser, live_server, 
     # S-11: a read-only viewer (people_scope=active, so the person must hold a current rank to appear)
     # sees no empty Clinics, Skills or Programmes sections reading "None".
     add_current_rank(h, stranger['id'])
-    context, page = sign_in(browser, live_server, 'auditor')
+    context, page = sign_in(browser, live_server, 'auditor', route='people')
     try:
         panel = open_person(page, stranger)
         expect(section(panel, 'Rank')).to_be_visible()
@@ -902,9 +892,8 @@ def test_person_work_schedule_action_clears_old_draft_source_and_survives_reload
     p = person(h)
     publication = h.get('coordinator', '/api/publications')['publications'][0]['id']
     draft = h.workspace('Different profile source draft', day(30), day(37))
-    context, page = sign_in(browser, live_server, 'coordinator')
+    context, page = sign_in(browser, live_server, 'coordinator', route=f'schedule/week/{day(30)}?edit={draft["id"]}&source={publication}')
     try:
-        navigate(page, f'schedule/week/{day(30)}?edit={draft["id"]}&source={publication}')
         expect(page).to_have_url(re.compile('source=' + publication))
         panel = open_person(page, p)
         panel.get_by_role('tab', name='Schedule', exact=True).click()
@@ -1000,7 +989,7 @@ def test_person_history_pages_subject_changes_not_changes_by_that_person(browser
         db.add(m.AuditEvent(department_id=h.seed['department_id'],
             actor_id=h.seed['identities']['staff'], action='catalogue.update', target_id=h.seed['people'][1],
             reason='Unrelated subject by this person', detail={'catalogue': 'people'}, correlation_id='profile-other'))
-    context, page = sign_in(browser, live_server, 'auditor')
+    context, page = sign_in(browser, live_server, 'auditor', route='people')
     try:
         panel = open_person(page, p)
         panel.get_by_role('tab', name='History', exact=True).click()
@@ -1054,7 +1043,7 @@ def test_person_history_pages_sign_ins_in_the_selected_dates(browser, live_serve
             created_at=inside + timedelta(minutes=30), action='catalogue.update', target_id=p['id'],
             reason='Change between sign-ins', detail={'catalogue': 'people'}, correlation_id='profile-sign-in-range'))
 
-    context, page = sign_in(browser, live_server, developer(h))
+    context, page = sign_in(browser, live_server, developer(h), route='people')
     try:
         panel = open_person(page, p)
         panel.get_by_role('tab', name='History', exact=True).click()

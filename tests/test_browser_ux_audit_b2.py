@@ -38,10 +38,8 @@ def schedule_read(url):
     return date.fromisoformat(query['end'][0]) - date.fromisoformat(query['start'][0]) > timedelta(days=1)
 
 
-def themed(browser, origin, role, viewport, theme):
-    context, page = sign_in(browser, origin, role, viewport=viewport)
-    page.emulate_media(color_scheme=theme)
-    return context, page
+def themed(browser, origin, role, viewport, theme, *, route=None):
+    return sign_in(browser, origin, role, viewport=viewport, color_scheme=theme, route=route)
 
 
 def two_sessions(h, name='Lock rota'):
@@ -119,9 +117,8 @@ def test_rapid_draft_locks_and_undos_follow_each_saved_revision(browser, live_se
 def test_locking_is_one_click_with_undo_and_shows_where_it_is(browser, live_server, h):
     viewport, theme = DESKTOP[0]
     w = two_sessions(h)
-    context, page = themed(browser, live_server, 'coordinator', viewport, theme)
+    context, page = themed(browser, live_server, 'coordinator', viewport, theme, route="planner/" + (w['id']))
     try:
-        open_rota(page, w['id'])
         # The session panel: Lock, no reason, no impact preview; Undo in the message.
         page.locator(DRAFT_CHIP).first.click()
         panel = page.locator('.wk-panel')
@@ -206,9 +203,8 @@ def test_a_right_click_menu_stays_on_its_session_when_a_refresh_redraws_the_sche
     was replaced). The menu stays open on the same person's place, the focus inside it, and it is filled again for the
     session as it is now: locked elsewhere meanwhile, it offers Unlock, never the Lock it was opened with."""
     w = two_sessions(h, 'Kept menu rota')
-    context, page = themed(browser, live_server, 'coordinator', *DESKTOP[0])
+    context, page = themed(browser, live_server, 'coordinator', *DESKTOP[0], route="planner/" + (w['id']))
     try:
-        open_rota(page, w['id'])
         chip = page.locator(DRAFT_CHIP).first
         expect(chip).to_be_visible()
         # A draft opens on its window: its first menu reads it whole; the refresh below then reads the whole rota again.
@@ -249,9 +245,8 @@ def test_a_right_click_menu_stays_on_its_session_when_a_refresh_redraws_the_sche
 def test_draft_button_says_submit_for_review_and_the_logo_goes_home(browser, live_server, h):
     viewport, theme = DESKTOP[1]
     w = two_sessions(h, 'Submit rota')
-    context, page = themed(browser, live_server, 'coordinator', viewport, theme)
+    context, page = themed(browser, live_server, 'coordinator', viewport, theme, route="planner/" + (w['id']))
     try:
-        open_rota(page, w['id'])
         expect(page.get_by_role('button', name='Publish…', exact=True)).to_have_count(0)
         page.get_by_role('button', name='Submit for review…', exact=True).click()
         dialog = page.get_by_role('dialog', name='Submit Submit rota for review')
@@ -267,9 +262,8 @@ def test_draft_button_says_submit_for_review_and_the_logo_goes_home(browser, liv
 
 
 def test_lists_never_keep_a_typed_search_and_say_when_rows_are_hidden(browser, live_server, h):
-    context, page = sign_in(browser, live_server, 'admin')
+    context, page = sign_in(browser, live_server, 'admin', route='people')
     try:
-        navigate(page, 'people')
         table = page.locator('#main .dt').first
         strip = table.locator('.dt-filtered')
         expect(strip).to_be_hidden()
@@ -288,9 +282,8 @@ def test_lists_never_keep_a_typed_search_and_say_when_rows_are_hidden(browser, l
 
 def test_coordinator_records_leave_in_one_place_with_a_type_and_dates_that_follow(browser, live_server, h):
     viewport, theme = DESKTOP[1]
-    context, page = themed(browser, live_server, 'coordinator', viewport, theme)
+    context, page = themed(browser, live_server, 'coordinator', viewport, theme, route='requests')
     try:
-        navigate(page, 'requests')
         page.get_by_role('button', name='New request', exact=True).click()
         dialog = page.get_by_role('dialog', name='New request')
         expect(dialog.get_by_role('radio', name=re.compile('^Record leave or absence'))).to_be_visible()
@@ -324,9 +317,8 @@ def test_own_request_says_someone_else_decides(browser, live_server, h):
         db.add(m.RoleBinding(identity_id=h.seed['identities']['staff'], department_id=department, role='approver', starts_on=date(2020, 1, 1)))
     made = h.command('staff', 'request.create', {'person_id': h.seed['people'][0], 'kind': 'leave', 'start': '2026-10-20T00:00:00+02:00',
                                                  'end': '2026-10-21T00:00:00+02:00', 'private_reason': 'Own leave'})['record']
-    context, page = sign_in(browser, live_server, 'staff', viewport=PHONE)
+    context, page = sign_in(browser, live_server, 'staff', viewport=PHONE, route=f"requests?open={made['id']}")
     try:
-        navigate(page, f"requests?open={made['id']}")
         panel = page.locator('.request-panel')
         expect(panel).to_contain_text("Another approver decides: you can't approve your own request")
         expect(panel.get_by_role('button', name='Approve', exact=True)).to_have_count(0)
@@ -886,9 +878,8 @@ def test_linked_programme_lead_opens_published_duty_without_staff_leave_read(bro
 
 def test_resolve_issues_offers_find_someone_for_an_open_place(browser, live_server, h):
     w = h.lifecycle(h.shift(h.workspace('Gap rota'), people=[])['workspace'], 'validate')['workspace']
-    context, page = sign_in(browser, live_server, 'coordinator')
+    context, page = sign_in(browser, live_server, 'coordinator', route=f"schedule/issues?draft={w['id']}&view=checks")
     try:
-        navigate(page, f"schedule/issues?draft={w['id']}&view=checks")
         page.locator('#main tbody tr[data-row]').first.get_by_role('checkbox').check()
         bar = page.get_by_role('toolbar', name='Bulk actions')
         expect(bar.get_by_role('button', name='Replace…')).to_have_count(0)
@@ -901,9 +892,8 @@ def test_resolve_issues_offers_find_someone_for_an_open_place(browser, live_serv
 
 def test_new_draft_after_a_whole_month_is_the_next_whole_month(browser, live_server, h):
     h.workspace('October', start='2026-10-01', end='2026-11-01')
-    context, page = sign_in(browser, live_server, 'coordinator')
+    context, page = sign_in(browser, live_server, 'coordinator', route='schedule')
     try:
-        navigate(page, 'schedule')
         page.get_by_role('button', name=re.compile('^(New rota|Switch draft · |Choose a draft)')).first.click()
         expect(page.get_by_role('dialog', name=re.compile('^(New rota|Drafts)$'))).to_be_visible()
         if not page.get_by_role('dialog', name='New rota', exact=True).count():
@@ -919,9 +909,8 @@ def test_new_draft_after_a_whole_month_is_the_next_whole_month(browser, live_ser
 def test_opening_a_rule_changes_nothing_until_turned_on(browser, live_server, h):
     viewport, theme = DESKTOP[0]
     flag(h)
-    context, page = themed(browser, live_server, 'coordinator', viewport, theme)
+    context, page = themed(browser, live_server, 'coordinator', viewport, theme, route='rules/duties_per_week')
     try:
-        navigate(page, 'rules/duties_per_week')
         summary = page.locator('.rc-summary')
         expect(summary).to_contain_text('Off')
         footer = page.locator('.app-footer')
@@ -938,7 +927,7 @@ def test_opening_a_rule_changes_nothing_until_turned_on(browser, live_server, h)
 
 
 def test_auto_schedule_settings_keep_priorities_apart_from_advanced(browser, live_server, h):
-    context, page = sign_in(browser, live_server, 'admin')
+    context, page = sign_in(browser, live_server, 'admin', route='configuration')
     try:
         open_config(page, 'Auto-schedule & scoring')
         pane = page.locator('.config-pane')

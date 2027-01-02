@@ -121,9 +121,9 @@ def drawn(page):
     return page.evaluate('() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(() => done(true))))')
 
 
-def watch(page):
+def watch(page, errors=None):
     """Script errors, console errors and refused requests of a page."""
-    errors = []
+    errors = [] if errors is None else errors
     page.on('pageerror', lambda e: errors.append(str(e)))
     page.on('console', lambda m: errors.append(m.text) if m.type == 'error' and not m.text.startswith('Failed to load resource') else None)
     page.on('response', lambda r: errors.append(f'{r.status} {r.url}') if r.status >= 400 and '/api/' in r.url else None)
@@ -164,8 +164,8 @@ def today():
 # ---- 1. Views ----
 def test_year_dots_show_state_and_the_day_panel_opens_week_at_that_date(browser, live_server, h):
     _, _, d2 = _october_with_overlap(h)
-    context, page = sign_in(browser, live_server, 'coordinator')
-    errors = watch(page)
+    errors = []
+    context, page = sign_in(browser, live_server, 'coordinator', route=f"schedule/year/2026-10-12?edit={d2['id']}", on_page=lambda p: watch(p, errors))
     try:
         show(page, f"schedule/year/2026-10-12?edit={d2['id']}")
         expect_schedule_view(page, 'Year', drafts='Off')
@@ -202,8 +202,8 @@ def test_year_dots_show_state_and_the_day_panel_opens_week_at_that_date(browser,
 
 def test_month_bands_show_published_days_open_places_and_where_the_draft_starts(browser, live_server, h):
     _, d = october(h)
-    context, page = sign_in(browser, live_server, 'coordinator')
-    errors = watch(page)
+    errors = []
+    context, page = sign_in(browser, live_server, 'coordinator', route=f"schedule/month/2026-10-15?edit={d['id']}", on_page=lambda p: watch(p, errors))
     try:
         show(page, f"schedule/month/2026-10-15?edit={d['id']}")
         month = page.get_by_role('region', name='Month view').locator('.wk-grid.mo')
@@ -221,8 +221,8 @@ def test_month_bands_show_published_days_open_places_and_where_the_draft_starts(
 
 def test_week_shows_published_days_grey_and_read_only_around_the_draft(browser, live_server, h):
     _, d = october(h)
-    context, page = sign_in(browser, live_server, 'coordinator')
-    errors = watch(page)
+    errors = []
+    context, page = sign_in(browser, live_server, 'coordinator', route=f"schedule/week/2026-10-14?edit={d['id']}", on_page=lambda p: watch(p, errors))
     try:
         show(page, f"schedule/week/2026-10-14?edit={d['id']}")
         grid = page.get_by_role('region', name='Week view').get_by_role('grid')
@@ -257,8 +257,8 @@ def test_week_shows_published_days_grey_and_read_only_around_the_draft(browser, 
 @pytest.mark.both_looks
 def test_day_overlay_shows_published_and_draft_with_changed_and_new(browser, live_server, h, schedule_look):
     _, _, d2 = _october_with_overlap(h)
-    context, page = sign_in(browser, live_server, 'coordinator')
-    errors = watch(page)
+    errors = []
+    context, page = sign_in(browser, live_server, 'coordinator', route=f"schedule/day/2026-10-12?edit={d2['id']}", on_page=lambda p: watch(p, errors))
     try:
         # Edit one: on the draft's days its sessions replace the published ones.
         show(page, f"schedule/day/2026-10-12?edit={d2['id']}")
@@ -290,8 +290,8 @@ def test_day_overlay_shows_published_and_draft_with_changed_and_new(browser, liv
 
 def test_view_picker_and_keys_open_every_view_on_the_same_day(browser, live_server, h):
     _, d = october(h)
-    context, page = sign_in(browser, live_server, 'coordinator')
-    errors = watch(page)
+    errors = []
+    context, page = sign_in(browser, live_server, 'coordinator', route=f"schedule/week/2026-10-15?edit={d['id']}", on_page=lambda p: watch(p, errors))
     try:
         show(page, f"schedule/week/2026-10-15?edit={d['id']}")
         region = {'People': ('grid', 'Duties by person and day'), 'Coverage': ('table', 'Coverage by duty type and day'),
@@ -346,8 +346,8 @@ def test_days_outside_the_draft_say_published_only_when_a_publication_is_in_forc
 
 def test_period_moves_across_rota_boundaries_and_today_returns(browser, live_server, h):
     _, d = october(h)
-    context, page = sign_in(browser, live_server, 'coordinator')
-    errors = watch(page)
+    errors = []
+    context, page = sign_in(browser, live_server, 'coordinator', route=f"schedule/week/2026-10-14?edit={d['id']}", on_page=lambda p: watch(p, errors))
     try:
         show(page, f"schedule/week/2026-10-14?edit={d['id']}")
         label = page.get_by_role('group', name='Schedule').locator('strong').first
@@ -376,8 +376,8 @@ def test_period_moves_across_rota_boundaries_and_today_returns(browser, live_ser
 @pytest.mark.parametrize('todays', [True, False], ids=['today', 'new-look'])
 def test_moving_back_to_a_week_already_seen_reads_nothing_again(browser, live_server, h, todays):
     _, d = october(h)
-    context, page = sign_in(browser, live_server, 'coordinator', todays_look=todays)
-    errors = watch(page)
+    errors = []
+    context, page = sign_in(browser, live_server, 'coordinator', todays_look=todays, route=f"schedule/week/2026-10-14?edit={d['id']}{'' if todays else '&look=new'}", on_page=lambda p: watch(p, errors))
     try:
         show(page, f"schedule/week/2026-10-14?edit={d['id']}{'' if todays else '&look=new'}")  # each look has its own toolbar to wait for
         page.get_by_role('button', name='Next week', exact=True).click()
@@ -400,8 +400,8 @@ def test_moving_back_to_a_week_already_seen_reads_nothing_again(browser, live_se
 # ---- 2. Layers ----
 def test_layer_modes_side_by_side_overlay_leave_and_no_draft(browser, live_server, h):
     _, d, d2 = _october_with_overlap(h)
-    context, page = sign_in(browser, live_server, 'coordinator')
-    errors = watch(page)
+    errors = []
+    context, page = sign_in(browser, live_server, 'coordinator', route=f"schedule/week/2026-10-15?edit={d['id']}", on_page=lambda p: watch(p, errors))
     try:
         show(page, f"schedule/week/2026-10-15?edit={d['id']}")
 
@@ -447,8 +447,8 @@ def test_layer_modes_side_by_side_overlay_leave_and_no_draft(browser, live_serve
 @pytest.mark.parametrize('phone, schedule_look', [(False, 'default'), (False, 'earlier'), (True, 'earlier')], ids=['default_look', 'earlier_look', 'phone'])
 def test_staff_see_their_published_duties_only_on_the_same_page(browser, live_server, h, phone):
     d = _staff_published_and_secret_draft(h)
-    context, page = sign_in(browser, live_server, 'staff', {'width': 390, 'height': 844} if phone else None)
-    errors = watch(page)
+    errors = []
+    context, page = sign_in(browser, live_server, 'staff', {'width': 390, 'height': 844} if phone else None, route='schedule/month/2026-10-04', on_page=lambda p: watch(p, errors))
     try:
         show(page, 'schedule/month/2026-10-04')
         expect(page.locator('.topbar h1')).to_have_text('Schedule')
@@ -533,7 +533,7 @@ def test_staff_browses_colleague_duties_and_returns_to_own_schedule_on_phone(bro
     second = h.shift(first['workspace'], *at(8), people=[colleague])
     h.publish(second['workspace'])
 
-    context, page = sign_in(browser, live_server, 'staff', {'width': 390, 'height': 844})
+    context, page = sign_in(browser, live_server, 'staff', {'width': 390, 'height': 844}, route='schedule/week/2026-10-04')
     try:
         show(page, 'schedule/week/2026-10-04')
         agenda = page.locator('#schedule-view')
@@ -639,7 +639,7 @@ def test_old_routes_land_on_the_schedule_with_the_right_view(browser, live_serve
         assert not errors, errors
     finally:
         context.close()
-    context, page = sign_in(browser, live_server, 'staff')
+    context, page = sign_in(browser, live_server, 'staff', route='published')
     try:
         show(page, 'published')
         expect_schedule_view(page, 'Week', drafts='Off')
@@ -655,13 +655,14 @@ def test_every_role_opens_the_schedule_on_desktop_in_light_and_phone_in_dark(bro
         _, draft = october(h)
     if role not in h.seed['identities']:
         identity(h, role, [role])
+    restricted = role in ('credentialer', 'operator', 'installation_admin', 'billing')
     for viewport, scheme in (({'width': 1440, 'height': 1000}, 'light'), ({'width': 390, 'height': 844}, 'dark')):
-        context, page = sign_in(browser, live_server, role, viewport)
-        errors = watch(page)
+        errors = []
+        context, page = sign_in(browser, live_server, role, viewport, color_scheme=scheme,
+                                route=None if restricted else 'schedule', on_page=lambda p: watch(p, errors))
         try:
-            page.emulate_media(color_scheme=scheme)
             nav = page.locator('#department-nav [data-route=schedule]')
-            if role in ('credentialer', 'operator', 'installation_admin', 'billing'):
+            if restricted:
                 expect(nav).to_have_count(0)
                 page.evaluate("() => {location.hash = 'schedule'}")
                 expect(page.get_by_role('heading', name='Restricted page')).to_be_visible()
@@ -709,8 +710,8 @@ def test_every_role_opens_the_schedule_on_desktop_in_light_and_phone_in_dark(bro
 
 # ---- 8. States ----
 def test_an_empty_department_offers_new_draft_and_empty_views(browser, live_server, h):
-    context, page = sign_in(browser, live_server, 'coordinator')
-    errors = watch(page)
+    errors = []
+    context, page = sign_in(browser, live_server, 'coordinator', route='schedule/week/2026-10-12', on_page=lambda p: watch(p, errors))
     try:
         show(page, 'schedule/week/2026-10-12')
         expect(page.locator('.planner-toolbar').get_by_role('button', name='New rota', exact=True)).to_have_count(0)
@@ -733,8 +734,8 @@ def test_an_empty_department_offers_new_draft_and_empty_views(browser, live_serv
 
 def test_a_search_matching_nothing_shows_the_empty_state(browser, live_server, h):
     _, d = october(h)
-    context, page = sign_in(browser, live_server, 'coordinator')
-    errors = watch(page)
+    errors = []
+    context, page = sign_in(browser, live_server, 'coordinator', route=f"schedule/list/2026-10-15?edit={d['id']}", on_page=lambda p: watch(p, errors))
     try:
         show(page, f"schedule/list/2026-10-15?edit={d['id']}")
         expect(page.get_by_role('region', name='List view').get_by_role('row').filter(has_text='Clinical review session')).to_have_count(2)
@@ -749,8 +750,8 @@ def test_a_search_matching_nothing_shows_the_empty_state(browser, live_server, h
 
 def test_slow_published_sessions_keep_the_page_working(browser, live_server, h):
     _, d = october(h)
-    context, page = sign_in(browser, live_server, 'coordinator')
-    errors = watch(page)
+    errors = []
+    context, page = sign_in(browser, live_server, 'coordinator', route=f"schedule/year/2026-10-12?edit={d['id']}", on_page=lambda p: watch(p, errors))
     try:
         show(page, f"schedule/year/2026-10-12?edit={d['id']}")
 
@@ -805,7 +806,7 @@ def test_published_day_label_is_never_cut_and_the_people_key_uses_the_real_code(
     grey day and the key still say it. The People key shows a published chip with its real duty code (not "DS")."""
     from .test_browser import open_scheduling
     _, d = october(h)
-    context, page = sign_in(browser, live_server, 'coordinator')
+    context, page = sign_in(browser, live_server, 'coordinator', route=f"schedule/week/2026-10-12?edit={d['id']}")
     try:
         show(page, f"schedule/week/2026-10-12?edit={d['id']}")
         open_scheduling(page)
@@ -921,8 +922,8 @@ def test_department_scale_month_builds_only_the_chips_it_shows(browser, live_ser
     """Perf SC-03 / PL-06: a busy Month builds the 2-3 chips a cell shows and counts the rest for "+N more" (it built
     every chip of the month, ~1,900, to show ~180); the count stays exact."""
     _department_scale(h)
-    context, page = sign_in(browser, live_server, 'coordinator')
-    errors = watch(page)
+    errors = []
+    context, page = sign_in(browser, live_server, 'coordinator', route='schedule/month/2026-10-14?edit=none', on_page=lambda p: watch(p, errors))
     try:
         show(page, 'schedule/month/2026-10-14?edit=none')
         view = page.get_by_role('region', name='Month view')
@@ -976,7 +977,7 @@ def test_the_toolbar_fits_its_space_with_the_auto_schedule_panel_open(browser, l
     search stays usable."""
     from .test_browser import open_scheduling
     _toolbar_fit_rota(h)
-    context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': 390, 'height': 900})
+    context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': 390, 'height': 900}, route='schedule/week/2026-10-12')
     try:
         show(page, 'schedule/week/2026-10-12')
         toolbar = page.locator('.planner-toolbar')

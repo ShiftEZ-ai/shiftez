@@ -56,22 +56,13 @@ def shot(page, name, width, theme):
                         full_page=False, animations='disabled')
 
 
-def themed(browser, origin, role, width=1440, theme='light'):
-    context = new_context(browser, {'width': width, 'height': 1000 if width == 1440 else 844})
-    try:
-        prefs = json.dumps({'forms': 'all', 'theme': theme})
-        context.add_init_script(f"try{{if(!localStorage.getItem('rota.prefs'))localStorage.setItem('rota.prefs',{json.dumps(prefs)});}}catch(e){{}}")
-        cookies = getattr(getattr(browser, 'harness', None), 'browser_auth', {}).get(role, {})
-        if not authenticated(context, origin, cookies):
-            reply = context.request.post(origin + '/auth/login', data={'username': role, 'password': TEST_PASSWORD}, headers={'origin': origin})
-            assert reply.ok, f'Sign-in failed (HTTP {reply.status})'
-        page = open_app(context, origin)
-        expect(page.get_by_role('button', name=re.compile(r'^Account menu, '))).to_be_visible(timeout=20000)
-        expect(page.locator('#main[data-loaded-view]')).to_have_count(1, timeout=PAGE_LOAD_MS)
-        return context, page
-    except BaseException:
-        context.close()
-        raise
+def themed(browser, origin, role, width=1440, theme='light', *, route=None):
+    prefs = json.dumps({'forms': 'all', 'theme': theme})
+    return sign_in(
+        browser, origin, role, {'width': width, 'height': 1000 if width == 1440 else 844},
+        route=route,
+        init_scripts=(f"try{{if(!localStorage.getItem('rota.prefs'))localStorage.setItem('rota.prefs',{json.dumps(prefs)});}}catch(e){{}}",),
+    )
 
 
 def line(numbers, **more):
@@ -114,9 +105,8 @@ def test_allocation_order_editor_offers_mandatory_and_keeps_it_in_the_proposal(b
     flag(h, legacy=False)
     rule = v2_rule(h, 'allocation_order', [line({'session_priority': {'value': 10, 'level': 'medium'}})])
     first = rule['definition']['rule']['lines'][0]['id']
-    context, page = themed(browser, live_server, 'coordinator')
+    context, page = themed(browser, live_server, 'coordinator', route=f'rules/allocation_order/{first}')
     try:
-        navigate(page, f'rules/allocation_order/{first}')
         panel = page.locator('.rc-line-panel')
         panel.get_by_role('button', name='Session priority: advisory · medium', exact=True).click()
         page.get_by_role('menu', name='Session priority strength').get_by_role(
@@ -172,9 +162,8 @@ def test_open_editor_updates_inherited_strength_after_moving_a_line_past_its_don
     next_day = (date.fromisoformat(day) + timedelta(days=1)).isoformat()
     children = blank_strength_children(h, workload_donor_ends=next_day)
     child = children['workload_limit']
-    context, page = sign_in(browser, live_server, 'coordinator')
+    context, page = sign_in(browser, live_server, 'coordinator', route=f'rules/workload_limit/{child}')
     try:
-        navigate(page, f'rules/workload_limit/{child}')
         panel = page.locator('.rc-line-panel')
         chip = panel.locator('.rc-strength[data-level=inherit]')
         expect(chip).to_have_text('↰ Advisory · high')
@@ -200,9 +189,8 @@ def test_a_blank_strength_reads_as_applied_in_the_list_editor_and_both_pack_form
     assert set(children.values()) <= shown, 'the fixture lines are in force on the read day'
     fp = ' '.join(explained['fingerprint'][i:i + 4] for i in (0, 4, 8)).upper()
     expected = {'allocation_order': 'Mandatory', 'workload_limit': 'Advisory · high', 'duty_spacing': 'Mandatory'}
-    context, page = sign_in(browser, live_server, 'coordinator')
+    context, page = sign_in(browser, live_server, 'coordinator', route='rules')
     try:
-        navigate(page, 'rules')
         main = page.locator('#main')
         # The live list: each rule's one strength, the child's blank strength read as the server applies it.
         for key, words in expected.items():
@@ -410,9 +398,8 @@ def test_rules_list_strength_summary_matches_visible_line_badges_for_future_ende
     assert entries['allocation_order']['reach'][ao_no_one['id']] == 0
     assert sorted(entries['allocation_order']['applied_strengths'][ao_no_one['id']]['session_priority']) == ['mandatory', 'medium']
 
-    context, page = sign_in(browser, live_server, 'coordinator')
+    context, page = sign_in(browser, live_server, 'coordinator', route='rules')
     try:
-        navigate(page, 'rules')
         main = page.locator('#main')
 
         # Active no-one line with blank strength stays silent on both the rule summary and its line row.
@@ -456,9 +443,8 @@ def test_staffing_combination_editor_keyboard_and_phone(browser, live_server, h)
          'apply': {'value': None, 'level': 'medium'}},
         settings={STAFFING_COMBINATION_KIND: {'groups': groups, 'combinations': [[2, 0], [1, 0]]}})])
     first = rule['definition']['rule']['lines'][0]['id']
-    context, page = themed(browser, live_server, 'coordinator', 390, 'dark')
+    context, page = themed(browser, live_server, 'coordinator', 390, 'dark', route=f'rules/people_per_session/{first}')
     try:
-        navigate(page, f'rules/people_per_session/{first}')
         panel = page.locator('.rc-line-panel')
         table = panel.get_by_role('region', name='Most preferred first')
         panel.get_by_role('button', name='Move combination 2 up', exact=True).press('Enter')
@@ -510,9 +496,8 @@ def test_staffing_combination_editor_round_trips_through_a_desktop_proposal(brow
          'apply': {'value': None, 'level': 'medium'}},
         settings={STAFFING_COMBINATION_KIND: {'groups': groups, 'combinations': [[1, 1, 0], [1, 0, 1]]}})])
     first = rule['definition']['rule']['lines'][0]['id']
-    context, page = themed(browser, live_server, 'coordinator', 1440, 'light')
+    context, page = themed(browser, live_server, 'coordinator', 1440, 'light', route=f'rules/people_per_session/{first}')
     try:
-        navigate(page, f'rules/people_per_session/{first}')
         panel = page.locator('.rc-line-panel')
         table = panel.get_by_role('region', name='Most preferred first')
         status = panel.get_by_role('status')
@@ -606,9 +591,8 @@ def test_allocation_order_line_saves_the_first_trainee_places_setting(browser, l
     rule = v2_rule(h, 'allocation_order', [line({'session_priority': {'value': 10, 'level': 'medium'}},
         settings={'allocation_preference': {'first_trainee_places': True}})])
     first = rule['definition']['rule']['lines'][0]['id']
-    context, page = themed(browser, live_server, 'coordinator')
+    context, page = themed(browser, live_server, 'coordinator', route=f'rules/allocation_order/{first}')
     try:
-        navigate(page, f'rules/allocation_order/{first}')
         panel = page.locator('.rc-line-panel')
         panel.get_by_role('button', name='Edit…', exact=True).click()
         settings = page.get_by_role('dialog', name='Allocation order settings', exact=True)
@@ -687,9 +671,8 @@ def active_facts(h, person):
 @pytest.mark.todays_rules
 def test_v2_list_hides_empty_and_ended_but_collection_filters_reach_both(browser, live_server, h):
     converted_world(h)
-    context, page = themed(browser, live_server, 'coordinator')
+    context, page = themed(browser, live_server, 'coordinator', route='rules')
     try:
-        navigate(page, 'rules')
         main = page.locator('#main')
         rows = main.locator('li.rt-item')
         expect(rows).to_have_count(3)
@@ -731,9 +714,8 @@ def test_empty_catalogue_and_filtered_empty_keep_the_shared_controls(browser, li
     assert seeded['id'] == 'fair_share' and seeded['rule']['definition']['rule']['lines']
     rule = seeded['rule']
     h.command('approver', 'policy.retire', {'reason': 'Exercise an empty catalogue'}, rule['id'], rule['revision'])
-    context, page = themed(browser, live_server, 'admin')
+    context, page = themed(browser, live_server, 'admin', route='rules')
     try:
-        navigate(page, 'rules')
         main = page.locator('#main')
         for view in (DESKTOP, PHONE):
             page.set_viewport_size(view)
@@ -825,10 +807,9 @@ def test_supervision_line_with_no_upper_limit_is_created_edited_and_stored_witho
     rank_name = {c['id']: c['name'] for c in h.get('coordinator', '/api/catalogues')['categories']}
     ranks = {NO_UPPER_LIMIT['kind']: {TRAINEE_RANKS: [trainees]}}
     first = v2_rule(h, SUPERVISION['id'], [line({'max': {'value': 2, 'level': 'mandatory'}})], ranks)['definition']['rule']['lines'][0]['id']
-    context, page = themed(browser, live_server, 'coordinator')
+    context, page = themed(browser, live_server, 'coordinator', route=f"rules/{SUPERVISION['id']}/{first}")
     try:
         # Edit: open the supervision line; the table column and checkbox use "Only these ranks", never "Applies".
-        navigate(page, f"rules/{SUPERVISION['id']}/{first}")
         panel = page.locator('.rc-line-panel')
         maximum = panel.get_by_label('Maximum', exact=True)
         only_ranks = panel.get_by_role('checkbox', name='Only these ranks', exact=True)
@@ -917,9 +898,8 @@ def test_measure_or_period_alone_refreshes_draft_reach(browser, live_server, h):
     entries = h.get('coordinator', '/api/rules/catalogue?version=2&include_hidden=true')['entries']
     original = next(e for e in entries if e['id'] == 'workload_limit')['rule']['definition']['rule']['lines'][0]
     rota_this_week(h)
-    context, page = themed(browser, live_server, 'coordinator')
+    context, page = themed(browser, live_server, 'coordinator', route='rules/workload_limit/' + original['id'])
     try:
-        navigate(page, 'rules/workload_limit/' + original['id'])
         panel = page.locator('.rc-line-panel')
         # An Everyone line says "Everyone"; its reach link is in the Who heading.
         people = panel.locator('.rc-lp-count').get_by_role('button', name=re.compile(r'^\d+ people$'))
@@ -1025,9 +1005,8 @@ def test_role_permissions_on_catalogue_and_person_facts(browser, live_server, h,
 @pytest.mark.parametrize('width,theme', VIEWS, ids=VIEW_IDS)
 def test_simplify_preview_shows_api_before_after_and_equivalence(browser, live_server, h, width, theme):
     simple_legacy(h)
-    context, page = themed(browser, live_server, 'coordinator', width, theme)
+    context, page = themed(browser, live_server, 'coordinator', width, theme, route='rules')
     try:
-        navigate(page, 'rules')
         rules_action(page, 'Simplify rules')
         panel = page.locator('.rs-panel')
         expect(panel.locator('.rs-state')).to_contain_text('Preview')
@@ -1099,9 +1078,8 @@ def test_simplify_propose_reload_independent_activate_reload_undo(browser, live_
 @pytest.mark.parametrize('role', [role for role in ROLE_NAMES if role in {'approver', 'auditor'}])
 def test_simplify_preview_is_read_only_without_proposal_permission(browser, live_server, h, role):
     simple_legacy(h)
-    context, page = themed(browser, live_server, role)
+    context, page = themed(browser, live_server, role, route='rules')
     try:
-        navigate(page, 'rules')
         rules_action(page, 'Simplify rules')
         panel = page.locator('.rs-panel')
         expect(panel.get_by_role('button', name='Propose', exact=True)).to_have_count(0)
@@ -1114,9 +1092,8 @@ def test_simplify_blocker_stays_visible_and_cannot_propose(browser, live_server,
     simple_legacy(h)
     h.command('coordinator', 'policy.create', {'name': 'Waiting rule', 'owner': 'Department', 'source': 'Synthetic', 'starts_on': '2020-01-01',
         'definition': {'rule': {'kind': 'max_duties', 'maximum': 3, 'window': 'week'}, 'scope': {}, 'severity': 'mandatory', 'exception_allowed': False}})
-    context, page = themed(browser, live_server, 'coordinator')
+    context, page = themed(browser, live_server, 'coordinator', route='rules')
     try:
-        navigate(page, 'rules')
         rules_action(page, 'Simplify rules')
         panel = page.locator('.rs-panel')
         expect(panel.locator('.rs-blockers')).to_contain_text('1 thing stops the move')
@@ -1153,9 +1130,8 @@ def test_simplify_stale_activation_reports_conflict_without_changing_rules(brows
     active = {p['id']: p for p in h.get('admin', '/api/policies?status=active')['policies']}
     plan = h.get('coordinator', '/api/rules/catalogue/migration?version=2&proof=true')
     record = h.command('coordinator', 'rule.migrate_to_catalogue', {'version': 2, 'plan_hash': plan['plan_hash'], 'reason': 'Synthetic reviewed proposal'})['record']
-    context, page = themed(browser, live_server, 'approver')
+    context, page = themed(browser, live_server, 'approver', route='rules')
     try:
-        navigate(page, 'rules')
         rules_action(page, 'Simplify rules · waiting for approval')
         expect(page.locator('.rs-panel').get_by_role('button', name='Activate', exact=True)).to_be_enabled()
         h.workspace('Input changed after the review opened')
@@ -1384,9 +1360,8 @@ def test_conversion_withdraw_leaves_current_rules_and_a_history_record(browser, 
     simple_legacy(h)
     plan = h.get('coordinator', '/api/rules/catalogue/migration?version=2&proof=true')
     h.command('coordinator', 'rule.migrate_to_catalogue', {'version': 2, 'plan_hash': plan['plan_hash'], 'reason': 'Synthetic complete proposal'})
-    context, page = themed(browser, live_server, 'coordinator')
+    context, page = themed(browser, live_server, 'coordinator', route='rules')
     try:
-        navigate(page, 'rules')
         rules_action(page, 'Simplify rules · waiting for approval')
         page.locator('.rs-panel').get_by_role('button', name='Withdraw', exact=True).click()
         # cannot be undone: the same-button confirm
@@ -1407,9 +1382,8 @@ def test_conversion_withdraw_leaves_current_rules_and_a_history_record(browser, 
 
 def test_no_duties_and_zero_quota_remain_distinct_workload_modes(browser, live_server, h):
     original = converted_world(h)
-    context, page = themed(browser, live_server, 'coordinator')
+    context, page = themed(browser, live_server, 'coordinator', route='rules/workload_limit/' + original['definition']['rule']['lines'][0]['id'])
     try:
-        navigate(page, 'rules/workload_limit/' + original['definition']['rule']['lines'][0]['id'])
         panel = page.locator('.rc-line-panel')
         panel.get_by_label('Maximum', exact=True).fill('0')
         expect(panel.get_by_label('Mode', exact=True)).to_have_value('count')
@@ -1521,9 +1495,8 @@ def test_empty_department_sees_common_first_rules(browser, live_server, h):
     """RU-20: with no rules yet, Add rule opens on "Common first rules" (rest, workload, people per session, days in a row)
     before the families."""
     flag(h, legacy=False)
-    context, page = sign_in(browser, live_server, 'coordinator')
+    context, page = sign_in(browser, live_server, 'coordinator', route='rules')
     try:
-        navigate(page, 'rules')
         page.locator('.topbar').get_by_role('button', name='Add rule', exact=True).click()
         picker = page.locator('.picker')
         expect(picker.locator('.picker-group').first).to_contain_text('Common first rules')
@@ -1560,9 +1533,8 @@ def test_approver_can_review_a_live_catalogue_rule_from_detail_actions(browser, 
     """QA-049: an active catalogue rule keeps the live-rule check in its detail menu and starts the policy review read."""
     flag(h, legacy=False)
     active = v2_rule(h, 'days_in_a_row', [line({'max': {'value': 6, 'level': 'mandatory'}})])
-    context, page = sign_in(browser, live_server, 'approver')
+    context, page = sign_in(browser, live_server, 'approver', route='rules/days_in_a_row')
     try:
-        navigate(page, 'rules/days_in_a_row')
         page.locator('.topbar').get_by_role('button', name='More actions for this rule', exact=True).click()
         with page.expect_request(lambda request: request.method == 'GET' and
                                  request.url.endswith(f"/api/policies/{active['id']}/review")) as review:
@@ -1581,9 +1553,8 @@ def test_catalogue_rule_page_has_retire_and_in_draft(browser, live_server, h):
     rule = v2_rule(h, 'duty_spacing', [line({'min': {'value': 11, 'level': 'mandatory'}})])
     retirement_vote(h, rule, 'No longer needed')
     h.shift(h.workspace('Retire draft'))
-    context, page = sign_in(browser, live_server, 'approver')
+    context, page = sign_in(browser, live_server, 'approver', route='rules/duty_spacing')
     try:
-        navigate(page, 'rules/duty_spacing')
         expect(page.locator('#main').get_by_text('In Retire draft', exact=False)).to_be_visible()
         rule_action(page, 'Retire rule')
         dialog = page.get_by_role('dialog', name=re.compile('^Retire '))
@@ -1602,9 +1573,8 @@ def test_catalogue_retire_waiting_for_a_second_approval_keeps_the_rule(browser, 
     """With two approvals required, the first approver's retire says it waits (never "retired") and its Undo withdraws."""
     flag(h, legacy=False)
     v2_rule(h, 'duty_spacing', [line({'min': {'value': 11, 'level': 'mandatory'}})])
-    context, page = sign_in(browser, live_server, 'approver')
+    context, page = sign_in(browser, live_server, 'approver', route='rules/duty_spacing')
     try:
-        navigate(page, 'rules/duty_spacing')
         rule_action(page, 'Retire rule')
         dialog = page.get_by_role('dialog', name=re.compile('^Retire '))
         expect(dialog).to_contain_text('Retiring a safety rule needs approval from at least two different people')
@@ -1633,9 +1603,8 @@ def test_reach_popover_shows_shortfall_for_minimum_lines(browser, live_server, h
     # minimum is prorated to 0 there; today's own window is whole and keeps its 3.
     v2_rule(h, 'workload_limit', [line({'min': {'value': 3, 'level': 'mandatory'}}, measure='duties', period={'kind': 'day'})])
     rota_this_week(h)
-    context, page = sign_in(browser, live_server, 'coordinator')
+    context, page = sign_in(browser, live_server, 'coordinator', route='rules/workload_limit')
     try:
-        navigate(page, 'rules/workload_limit')
         page.locator('#main tr[data-row] td[data-col="who"]').first.click()
         panel = page.locator('.rc-line-panel')
         # An "Everyone" line's sentence says "Everyone"; its reach link sits in the Who heading.
@@ -1659,9 +1628,8 @@ def test_retiring_a_revised_rule_says_the_version_it_replaced_applies_again(brow
     revised = h.command('approver', 'policy.activate', {'reason': 'Independent review'},
                         revised['id'], revised['revision'])['record']
     retirement_vote(h, revised, 'Back to the earlier rest')
-    context, page = sign_in(browser, live_server, 'approver')
+    context, page = sign_in(browser, live_server, 'approver', route='rules/duty_spacing')
     try:
-        navigate(page, 'rules/duty_spacing')
         rule_action(page, 'Retire rule')
         dialog = page.get_by_role('dialog', name=re.compile('^Retire '))
         expect(dialog).to_contain_text('the version it replaced applies again')
@@ -1692,9 +1660,8 @@ def test_a_click_on_a_live_rules_note_opens_its_line_not_an_edit(browser, live_s
     flag(h, legacy=False)
     note = 'Keep the evening lead for the consultant on call'
     v2_rule(h, 'duty_spacing', [line({'min': {'value': 11, 'level': 'mandatory'}}, note=note)])
-    context, page = themed(browser, live_server, 'coordinator', width, theme)
+    context, page = themed(browser, live_server, 'coordinator', width, theme, route='rules/duty_spacing')
     try:
-        navigate(page, 'rules/duty_spacing')
         cell = page.locator('#main tr[data-row] td[data-col="note"], #main [data-row] [data-col="note"]').first
         if width == 1440:
             expect(cell).to_have_text(note)

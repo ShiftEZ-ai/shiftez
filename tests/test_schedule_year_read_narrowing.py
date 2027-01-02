@@ -9,6 +9,7 @@ import pytest
 from sqlalchemy import event, select
 
 from apps.api import models as m
+from apps.api import snapshots
 from apps.api.db import transaction
 from apps.api.serialization import record
 from apps.api.services import schedule_view
@@ -32,11 +33,12 @@ def duty_id(rota, day, k, person=""):
     return str(uuid5(NAMESPACE_OID, f"synthetic-year-{rota}-{day}-{k}-{person}"))
 
 
-def year_department(h, rotas=13, *, people=24, per_day=4, on=2, leave=0):
+def year_department(h, rotas=13, *, people=24, per_day=4, on=2, leave=0, edit=None):
     """`rotas` published four-week rotas in a row, `per_day` sessions a day with `on` people each, and `leave` of every
     ten people away the whole year. Each rota also holds what a narrower read could miss: a duty worked in segments, one
-    its series closed, one it could close but did not, and a person who has left since. Returns the publication ids,
-    oldest first."""
+    its series closed, one it could close but did not, and a person who has left since. `edit`(db, rota, its
+    number, the people) runs before each is published, after which its sessions cannot change. Returns the publication
+    ids, oldest first."""
     from packages.domain.validation import evaluate
     rng, seed = Random(5088), h.seed
     contracts = evaluate(h.snapshot(h.workspace("Contracts only")))["contracts"]
@@ -87,6 +89,9 @@ def year_department(h, rotas=13, *, people=24, per_day=4, on=2, leave=0):
                                          "shift_id": sid, "person_id": chosen[0], "start": start.isoformat()})
             db.flush()
             db.add_all(links + assignments)
+            if edit:
+                db.flush()
+                edit(db, w, n, staff)
             w.status = "published"
             names = {p.id: record(p) for p in db.scalars(select(m.Person).where(m.Person.id.in_(placed)))}
             publication = m.Publication(workspace_id=w.id, department_id=department.id, sequence=n + 1, starts_on=w.starts_on,
@@ -181,22 +186,22 @@ def facts(operational):
 
 
 @pytest.mark.parametrize("role", ["coordinator", "auditor", "staff"])
-def test_cold_year_queries_grow_only_by_the_extra_shift_link_batch(year, role):
+def test_cold_year_queries_do_not_grow_with_the_number_of_rotas(year, role):
     h, _ = year
     one, single = cold(h, role, url(FIRST + timedelta(weeks=WEEKS)))
     four, few = cold(h, role, url(FIRST + timedelta(weeks=4 * WEEKS)))
     thirteen, many = cold(h, role, url())
     assert [len(r.json()["sources"]) for r in (one, four, thirteen)] == [1, 4, 13]
 
-    # Only the shared 1,000-shift link batches may grow. Staff load only their own shifts.
+    # A planner's day totals need no link batch at all. Staff load the full records of their own shifts only.
     def links(sql):
         return sum("FROM assignments" in text and "UNION ALL" in text and "shift_services" in text for text in sql)
 
-    assert links(single) == links(few) == 1
-    assert links(many) == (1 if role == "staff" else 2)
-    assert len(single) == len(few)
-    assert len(many) - links(many) == len(few) - links(few)
-    assert len(many) <= 36
+    assert links(single) == links(few) == links(many) == (role == "staff")
+    assert len(single) == len(few) == len(many) <= 36
+    if role != "staff":  # Nor any column that no day total shows.
+        unused = ("shifts.attributes", "shifts.template_skipped", "assignments.source_at", "assignments.supervisor_person_id")
+        assert not [text for text in many if any(name in text.split(" FROM ")[0] for name in unused)]
     # Only a check to be reworded for somebody who left is read whole.
     assert sum("publications.validation" in text and "FROM publications" in text for text in many) <= 2
 
@@ -309,3 +314,171 @@ def test_a_year_tag_still_answers_304_and_moves_with_an_absence_it_only_counts(y
     def total(response):
         return sum(s["operational"]["conflicting_assignments"] for s in response.json()["sources"])
     assert total(moved) > total(first)
+
+
+def put(db, row, person, **values):
+    """This person on this session for all of it."""
+    for old in db.scalars(select(m.Assignment).where(m.Assignment.shift_id == row.id, m.Assignment.person_id == person)):
+        db.delete(old)
+    db.flush()
+    db.add(m.Assignment(**{"id": duty_id("put", row.id, person), "shift_id": row.id, "person_id": person,
+                           "start": row.start, "end": row.end, **values}))
+    db.flush()
+
+
+def awkward_sessions(h, db, w, rota, staff):
+    """Every state of a session that changes who is there or which sessions count."""
+    (usual, away, external), kept = staff[3:6], {"override_reason": "Agreed with the person"}
+
+    def shift(day, k=0):
+        return db.get(m.Shift, duty_id(rota, day, k))
+    if rota == 0:
+        shift(8).cancelled = True
+        # Not frozen at publication, so their state follows the absences of today.
+        for day, key in ((9, "usual_assignees_fixed"), (10, "close_when_all_usual_unavailable")):
+            shift(day).series_snapshot = {"name": "Synthetic series", "definition": {
+                key: True, "default_person_ids": [away], "timezone": "America/New_York"}}
+        # A closed session, a closed place and a closure of only a part, each with somebody away on it.
+        for day, scope, hours in ((12, "whole_session", 3), (13, "person_capacity", 3), (14, "person_capacity", 1)):
+            row = shift(day)
+            put(db, row, away)
+            db.add(m.CapacitySlotAbsenceClosure(organisation_id=h.seed["organisation_id"], department_id=w.department_id,
+                workspace_id=w.id, shift_id=row.id, person_id=away, closure_scope=scope, reason="Synthetic closure",
+                effective_start=row.start, effective_end=row.start + timedelta(hours=hours)))
+        # Kept on with a reason: it stands alone, not beside a second duty at the same time, nor for every kind of absence.
+        first, second = shift(16, 0), shift(16, 1)
+        first.end = second.end
+        for row in (shift(15), first, second):
+            put(db, row, away, **kept)
+        put(db, shift(17), usual, **kept)
+    elif rota == 1:
+        put(db, shift(4), external)
+        put(db, shift(6), usual, **kept)
+    elif rota == 3:  # Across midnight while the clocks change, and across the edge of a day in the department's zone.
+        for day, start, end in ((0, at(date(2027, 3, 27), 22), at(date(2027, 3, 28), 6)),
+                                (1, at(date(2027, 3, 28), 0), at(date(2027, 3, 28), 2)),
+                                (2, at(date(2027, 3, 28), 23), at(date(2027, 3, 29), 3))):
+            row = shift(day, 2)
+            for old in db.scalars(select(m.Assignment).where(m.Assignment.shift_id == row.id)):
+                db.delete(old)
+            row.start, row.end = start, end
+            put(db, row, external)
+
+
+def awkward_absences(h, db, publications, staff):
+    """Every kind of absence, a rota that ended early and one being amended, with one session copied and the rest not."""
+    seed, author = h.seed, h.seed["identities"]["coordinator"]
+    department, (usual, away, external) = seed["department_id"], staff[3:6]
+
+    def absent(person, a, b, kind="recorded_leave"):
+        db.add(m.Availability(person_id=person, department_id=department, start=a, end=b, kind=kind,
+                              private_reason="Synthetic absence", recorded_by=author))
+    absent(away, at(FIRST, 0), at(FIRST + timedelta(days=40), 0))
+    absent(usual, at(FIRST + timedelta(days=17), 0), at(FIRST + timedelta(days=18), 0), "off_duty")
+    absent(external, at(date(2027, 3, 28), 1), at(date(2027, 3, 29), 1))
+    programme = m.Programme(department_id=department, name="Synthetic programme", starts_on=YEAR[0])
+    db.add(programme)
+    db.flush()
+    cohort = m.Cohort(department_id=department, programme_id=programme.id, name="Synthetic cohort", starts_on=YEAR[0], ends_on=YEAR[1])
+    db.add(cohort)
+    db.flush()
+    db.add(m.Rotation(department_id=department, person_id=external, cohort_id=cohort.id, service_id=seed["services"][0], department_available=False,
+                      starts_on=FIRST + timedelta(days=30), ends_on=FIRST + timedelta(days=36)))
+    reported = duty_id(1, 6, 0)
+    place = db.get(m.Assignment, duty_id("put", reported, usual))
+    db.add(m.RequestRecord(department_id=department, person_id=usual, kind="absence_report", start=place.start, end=place.end,
+        private_reason="Synthetic report", status="submitted", created_by=author, details={"replace_action": {
+            "assignment_id": place.id, "shift_id": reported, "publication_id": publications[1]}}))
+    ended = db.get(m.Publication, publications[1])
+    ended.effective_until = ended.ends_on - timedelta(days=9)
+    base, copied = db.get(m.Publication, publications[0]), db.get(m.Shift, duty_id(0, 15, 0))
+    draft = m.Workspace(department_id=department, name="Synthetic amendment", starts_on=base.starts_on, ends_on=base.ends_on,
+                        created_by=author, last_edited_by=author, base_publication_id=base.id)
+    db.add(draft)
+    db.flush()
+    row = m.Shift(workspace_id=draft.id, **{key: getattr(copied, key) for key in (
+        "assignment_type_id", "type_revision", "type_snapshot", "location_id", "start", "end", "attributes")})
+    db.add(row)
+    db.flush()
+    db.add_all([m.ShiftService(shift_id=row.id, service_id=ident) for ident in db.scalars(
+        select(m.ShiftService.service_id).where(m.ShiftService.shift_id == copied.id))])
+
+
+@pytest.fixture(scope="module", params=["h", pytest.param("pg", id="postgresql", marks=pytest.mark.postgres)])
+def mixed(request, scale_harness):
+    """Four rotas with every awkward state, in a zone whose clocks change on 28 March."""
+    h, people = scale_harness(request.param), []
+    with transaction(h.app.state.engine, write=True) as db:
+        db.get(m.Organisation, h.seed["organisation_id"]).timezone = "Europe/London"
+
+    def edit(db, w, rota, staff):
+        people[:] = staff
+        awkward_sessions(h, db, w, rota, staff)
+    publications = year_department(h, 4, people=12, per_day=3, leave=2, edit=edit)
+    identity(h, "lead", ["programme_lead"])
+    with transaction(h.app.state.engine, write=True) as db:
+        awkward_absences(h, db, publications, people)
+        absences(h, db, [*people[:2], *people[6:8]])
+        leaves(h, db, people[-1])
+    return h, publications
+
+
+def read_full_records(monkeypatch):
+    """Give the day totals the records and flags of every other published reader."""
+    flags = schedule_view.session_overlap_flags
+    monkeypatch.setattr(schedule_view, "day_shift_records", lambda db, query: snapshots.shift_records(db, db.scalars(query)))
+    monkeypatch.setattr(schedule_view, "session_overlap_flags", lambda *args, day_totals=False, **options: flags(*args, **options))
+
+
+def timeless(response):
+    body = response.json()
+    for source in body["sources"]:
+        (source.get("operational") or {}).pop("as_of", None)
+    return response.headers["etag"], json.dumps(body)
+
+
+@pytest.mark.parametrize("role, extra", [("coordinator", ""), ("approver", ""), ("auditor", ""), ("lead", ""), ("staff", ""),
+                                         ("staff", "&include_colleagues=true")])
+def test_day_totals_equal_those_of_the_full_records(mixed, monkeypatch, role, extra):
+    h, _ = mixed
+    spans = (YEAR, (FIRST + timedelta(days=5), FIRST + timedelta(days=45)), (date(2027, 3, 28), date(2027, 3, 29)))
+    paths = [url(end, start, extra, compact=compact) for start, end in spans for compact in (True, False)]
+    narrow = [timeless(cold(h, role, path)[0]) for path in paths]
+    # What the shared summaries then hold must serve a reader of another kind just as well.
+    after = [(cold(h, "coordinator", path), timeless(h.client("staff").get(path)))[1] for path in paths[:2]]
+    with monkeypatch.context() as patch:
+        read_full_records(patch)
+        assert narrow == [timeless(cold(h, role, path)[0]) for path in paths]
+        assert after == [(cold(h, "coordinator", path), timeless(h.client("staff").get(path)))[1] for path in paths[:2]]
+
+
+def test_the_mixed_rotas_hold_every_state_they_stand_for(mixed):
+    """Without these, the comparison above could pass on rotas where nothing differs."""
+    h, publications = mixed
+    body = cold(h, "coordinator", url(compact=False))[0].json()
+
+    def away(day, rota=0):
+        when = (FIRST + timedelta(weeks=WEEKS * rota, days=day)).isoformat()
+        return next(entry for entry in body["days"][when] if entry["source"] == publications[rota])["away"]
+    assert away(15)["people"] and away(17)["people"] and away(4, 1)["people"] and away(6, 1)["people"]
+    states = {w["action"]["amendment_shift_state"] for w in body["sources"][0]["operational"]["warnings"]}
+    assert states == {"matched", "changed_or_missing"}
+    assert {"2027-03-27", "2027-03-28", "2027-03-29"} <= body["days"].keys()
+    with transaction(h.app.state.engine) as db:
+        pubs = [db.get(m.Publication, ident) for ident in publications]
+        rows = {row["id"]: row for row in schedule_view.published_shifts(db, pubs, "Europe/London", *YEAR, day_totals=True)}
+    assert rows[duty_id(0, 8, 0)]["cancelled"] and rows[duty_id(0, 12, 0)]["closed"] and rows[duty_id(0, 2, 0)]["closed"]
+    assert "capacity_absence" in rows[duty_id(0, 13, 0)] and not rows[duty_id(0, 13, 0)].get("closed")
+    assert duty_id(1, 18, 0) in rows and duty_id(1, 19, 0) not in rows
+
+
+def test_an_archived_rota_keeps_only_who_is_on_duty_in_the_narrow_read(mixed):
+    from apps.api.services import schedule
+    h, publications = mixed
+    with transaction(h.app.state.engine) as db:
+        sid = duty_id(2, 6, 1)
+        on = sorted(db.scalars(select(m.Assignment.id).where(m.Assignment.shift_id == sid)))[:1]
+        running = schedule.Running(db.get(m.Publication, publications[2]), {sid: on})
+        [narrow] = schedule_view.published_shifts(db, [running], "Europe/London", *YEAR, day_totals=True)
+        [full] = schedule_view.published_shifts(db, [running], "Europe/London", *YEAR)
+    assert narrow["rota_archived"] and [p["id"] for p in narrow["participants"]] == [p["id"] for p in full["participants"]] == on

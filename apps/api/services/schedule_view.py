@@ -14,7 +14,7 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import Integer, String, bindparam, case, cast, false, func, literal, or_, select, union_all
 from apps.api import models as m
 from apps.api.auth import department_person
-from apps.api.snapshots import shift_records, workspace_shifts, project_series_shifts, frozen_series_states
+from apps.api.snapshots import day_shift_records, shift_records, workspace_shifts, project_series_shifts, frozen_series_states
 from apps.api.services import former_staff, schedule
 from apps.api.services.events import schedule_occurrences
 from apps.api.services.date_sets import data as date_set_data
@@ -31,7 +31,7 @@ from packages.domain.whereabouts import short_label
 from packages.domain.recurrence import inactive
 from packages.domain.reports import shift_session_units
 from packages.domain.supervision_teams import own_and_paired, session_supervision_summary, staff_places
-from packages.domain.overlap import evaluate_overlaps, overlap_dates, per_session_overlaps
+from packages.domain.overlap import conflict_facts, evaluate_overlaps, overlap_dates, per_session_overlaps
 from apps.api.services.common import NAMED_PER_READ, rota_names
 from .duty_types import visible_shifts, without_compensation
 
@@ -531,6 +531,8 @@ def _people_away(shifts, no_reason=frozenset()):
         if inactive(shift):
             continue
         conflicts = shift.get('double_booking_conflicts', ())
+        if not conflicts and not shift.get('absence_reports'):
+            continue
         reported = {row['person_id'] for row in shift.get('absence_reports', ())}
         away = reported | {row['person_id'] for row in conflicts if row['code'] in ('UNAVAILABLE', 'EXTERNAL_ROTATION')}
         away &= {p['person_id'] for p in shift['participants']}
@@ -780,8 +782,8 @@ def days(db, actor, start, end, if_none_match=None, collection_filter=None, *, i
         if planner:  # one reading of the current flags, for the warnings and for the days
             loaded_pub_shifts = viewer_published_shifts(
                 db, actor, [row for source, row, _ in rows if source['kind'] == 'published'], zone, start, end,
-                team=True)
-            shifts = session_overlap_flags(db, actor, loaded_pub_shifts, zone, team=True, actions=False)
+                team=True, day_totals=True)
+            shifts = session_overlap_flags(db, actor, loaded_pub_shifts, zone, team=True, day_totals=True)
             absences = {row['availability_id'] for shift in shifts for row in shift.get('double_booking_conflicts', ())
                         if row['code'] == 'UNAVAILABLE'}
             from .planning import chunks
@@ -915,18 +917,21 @@ def days(db, actor, start, end, if_none_match=None, collection_filter=None, *, i
                  "days": dict(sorted(result.items())), "events": events, "date_set_markers": markers}
 
 
-def viewer_published_shifts(db, actor, pubs, zone, start, end, *, team, hydrated=None, include_colleagues=False):
+def viewer_published_shifts(db, actor, pubs, zone, start, end, *, team, hydrated=None, include_colleagues=False,
+                            day_totals=False):
     if not can_read_duties(actor, team=team):
         return []
     person_id = None if team or include_colleagues else actor.person_id
-    shifts = published_shifts(db, pubs, zone, start, end, person_id=person_id, hydrated=hydrated)
+    shifts = published_shifts(db, pubs, zone, start, end, person_id=person_id, hydrated=hydrated, day_totals=day_totals)
     return [shift for shift in shifts if not inactive(shift)] if include_colleagues else shifts
 
 
-def published_shifts(db, pubs, zone, start, end, before=None, person_id=None, *, shift_ids=None, hydrated=None):
+def published_shifts(db, pubs, zone, start, end, before=None, person_id=None, *, shift_ids=None, hydrated=None,
+                     day_totals=False):
     """The sessions of these publications in force and overlapping [start, end), from Shift rows (never snapshots), each
     with its `publication_id`. `before`: {publication id: day} ends a publication earlier (a replacement being shown);
     `person_id`: only that person's sessions, closures left out (staff). `hydrated`: raw records from this read.
+    `day_totals`: records with only what a day total reads (snapshots.day_shift_records).
     One reader for every windowed view."""
     if not pubs:
         return []
@@ -940,11 +945,12 @@ def published_shifts(db, pubs, zone, start, end, before=None, person_id=None, *,
     if shift_ids is not None:
         query = query.where(S.id.in_(shift_ids))
     owner = {p.workspace_id: p for p in pubs}
-    source = db.scalars(query)
-    if hydrated is None:
-        rows = shift_records(db, source)
+    if day_totals:
+        rows = day_shift_records(db, query)
+    elif hydrated is None:
+        rows = shift_records(db, db.scalars(query))
     else:
-        selected = list(source)
+        selected = list(db.scalars(query))
         missing = (row for row in selected if row.id not in hydrated)
         hydrated.update((row['id'], row) for row in shift_records(db, missing))
         rows = [hydrated[row.id] for row in selected]
@@ -1034,8 +1040,10 @@ def staff_department_shifts(db, actor, shifts, participants):
     return result
 
 
-def session_overlap_flags(db, actor, shifts, zone, *, team, people=None, services=None, actions=True):
-    """Current derived flags for published readers, with their own audience boundary."""
+def session_overlap_flags(db, actor, shifts, zone, *, team, people=None, services=None, day_totals=False):
+    """Current derived flags for published readers, with their own audience boundary. `day_totals`: for a reader that only
+    counts who is away. Conflicts then name no person, clinic or session, those of people without any absence are left out,
+    and no session has cancellation controls or leave labels."""
     if not can_read_duties(actor, team=team):
         return []
     if not shifts:
@@ -1045,6 +1053,8 @@ def session_overlap_flags(db, actor, shifts, zone, *, team, people=None, service
     person_ids = {p['person_id'] for row in shifts for p in row['participants']}
     person_ids |= {pid for row in shifts for pid in
                    (row.get('series_snapshot') or {}).get('definition', {}).get('default_person_ids', [])}
+    if day_totals:
+        people = services = {}
     if people is None:
         people = {pid: {'id': pid, 'display_name': name} for pid, name in db.execute(select(
             m.Person.id, m.Person.display_name).where(m.Person.id.in_(person_ids),
@@ -1076,7 +1086,10 @@ def session_overlap_flags(db, actor, shifts, zone, *, team, people=None, service
             m.Rotation.department_available).where(m.Rotation.department_id.in_(departments),
             m.Rotation.person_id.in_(person_ids), m.Rotation.department_available.is_(False),
             m.Rotation.starts_on <= last, m.Rotation.ends_on > first)).mappings()]
-    conflicts = per_session_overlaps(context, evaluate_overlaps(context))
+    if day_totals:
+        context['person_rule_subjects'] = {row['person_id'] for key in ('availability', 'rotations') for row in context.get(key, ())}
+    describe = conflict_facts if day_totals else None
+    conflicts = per_session_overlaps(context, evaluate_overlaps(context, describe=describe), describe=describe)
     if not team:
         conflicts = {sid: [row for row in rows if row['person_id'] == actor.person_id] for sid, rows in conflicts.items()}
     shifts = [{**shift, 'double_booking_conflicts': conflicts[shift['id']]} if conflicts.get(shift['id']) else shift
@@ -1110,7 +1123,7 @@ def session_overlap_flags(db, actor, shifts, zone, *, team, people=None, service
     for shift in shifts:
         shift['absence_reports'] = sorted(absence.get(shift['id'], []),
             key=lambda row: (row['status'], row['person_id'], row['assignment_id'], row['request_id']))
-    if actions:  # Day totals use the conflicts but never show cancellation controls or leave labels.
+    if not day_totals:
         from .series_conflicts import session_actions
         shifts = session_actions(db, actor, shifts, own_only=not team)
     # Closure uses complete usual-assignee evidence before provenance and other people's fields are redacted.

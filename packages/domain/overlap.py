@@ -60,6 +60,12 @@ def _conflict(data, pid, shift, other, a, b, code='TIME_OVERLAP', availability_i
             'availability_id': availability_id}
 
 
+def conflict_facts(data, pid, shift, other, a, b, code='TIME_OVERLAP', availability_id=None):
+    """`_conflict` for a reader that counts and shows none of its words: who, when, why and on which duties."""
+    return {'code': code, 'start': a, 'end': b, 'person_id': pid, 'shift_id': shift['id'],
+            'other_shift_id': None if other is None else other['id'], 'availability_id': availability_id}
+
+
 def overlap_pair_keys(row):
     """Return both duty/person keys represented by an overlap row or finding."""
     person_id = row.get('person_id')
@@ -82,9 +88,10 @@ def overlap_pair_keys(row):
 
 
 def evaluate_overlaps(data, *, focus_ids=None, include_fixed=False, include_unavailability=True, commitments=None,
-                      pairs_only=False):
+                      pairs_only=False, describe=None):
     """One row per pair, using full reserved envelopes, never off-cover gaps.
     `pairs_only`: the (duty, person) keys for both duties of each overlap, for a trial that shows nothing.
+    `describe`: what makes each row, `conflict_facts` for a reader that only counts.
 
     An interval sweep visits only overlapping reservations/absence records; no
     database access or per-session scan of every other person or leave record.
@@ -94,6 +101,12 @@ def evaluate_overlaps(data, *, focus_ids=None, include_fixed=False, include_unav
     focus = set(focus_ids)
     if not focus:
         return []
+    describe = describe or _conflict
+    subjects = data.get('person_rule_subjects')
+    partial = data.get('_partial')
+    if partial is not None and not partial.get('complete'):
+        subjects = partial['people'] if subjects is None else set(subjects) & set(partial['people'])
+    subjects = None if subjects is None else frozenset(subjects)
     if commitments is None:
         data = with_series_state(data)
         commitments = defaultdict(list)
@@ -103,14 +116,12 @@ def evaluate_overlaps(data, *, focus_ids=None, include_fixed=False, include_unav
             assigned = set()
             for person in shift.get('participants', []):
                 assigned.add(person['person_id'])
+                if subjects is not None and person['person_id'] not in subjects:
+                    continue
                 commitments[person['person_id']].append((shift, person, aware(person['start']), aware(person['end'])))
             if include_fixed and series_definition(shift).get('usual_assignees_fixed'):
                 for pid in usual_assignee_ids(shift) - assigned:
                     commitments[pid].append((shift, None, aware(shift['start']), aware(shift['end'])))
-    subjects = data.get('person_rule_subjects')
-    partial = data.get('_partial')
-    if partial is not None and not partial.get('complete'):
-        subjects = partial['people'] if subjects is None else set(subjects) & set(partial['people'])
     events = {pid: [(a, b, shift, None, None) for shift, _, a, b in rows]
               for pid, rows in commitments.items() if subjects is None or pid in subjects}
     if include_unavailability:
@@ -139,17 +150,17 @@ def evaluate_overlaps(data, *, focus_ids=None, include_fixed=False, include_unav
             for c, d, other, _, _ in active[0].values():
                 if shift is None:
                     if other['id'] in focus:
-                        result.append(_conflict(data, pid, other, None, a, min(b, d), code, record_id))
+                        result.append(describe(data, pid, other, None, a, min(b, d), code, record_id))
                 elif other['id'] != shift['id'] and (other['id'] in focus or shift['id'] in focus):
                     first, _ = stands_on(data, focus, other, shift)
                     second = shift if first is other else other
                     if pairs_only:
                         result.extend(((first['id'], pid), (second['id'], pid)))
                     else:
-                        result.append(_conflict(data, pid, first, second, a, min(b, d)))
+                        result.append(describe(data, pid, first, second, a, min(b, d)))
             if shift is not None and shift['id'] in focus:
                 for c, d, _, absence_code, absence_id in active[1].values():
-                    result.append(_conflict(data, pid, shift, None, a, min(b, d), absence_code, absence_id))
+                    result.append(describe(data, pid, shift, None, a, min(b, d), absence_code, absence_id))
             kind = int(shift is None)
             active[kind][n] = event
             heappush(ends, (b, n, kind))
@@ -168,8 +179,9 @@ def stands_on(data, focus, *duties, named=()):
     return now, {} if now is earlier else {'stood_on': earlier['id']}
 
 
-def per_session_overlaps(data, conflicts=None, *, focus_ids=None):
+def per_session_overlaps(data, conflicts=None, *, focus_ids=None, describe=None):
     """Orient the same conflict to both sessions, or only to the requested projection rows."""
+    describe = describe or _conflict
     result = defaultdict(list)
     focus = None if focus_ids is None else set(focus_ids)
     shifts = {shift['id']: shift for shift in data['shifts']}
@@ -179,6 +191,6 @@ def per_session_overlaps(data, conflicts=None, *, focus_ids=None):
         if row['other_shift_id'] is None or focus is not None and row['other_shift_id'] not in focus:
             continue
         shift, other = shifts[row['other_shift_id']], shifts[row['shift_id']]
-        mirror = _conflict(data, row['person_id'], shift, other, aware(row['start']), aware(row['end']))
+        mirror = describe(data, row['person_id'], shift, other, aware(row['start']), aware(row['end']))
         result[shift['id']].append(mirror)
     return dict(result)

@@ -374,8 +374,17 @@ function markSelection(){
   const sel=selectionOf(),keys=new Set(sel.map(keyOfTarget));
   const mark=(n:HTMLElement,on:boolean)=>{n.classList.toggle('rk-selected',on);if(GRID_ROLES.has(n.getAttribute('role')||''))on?n.setAttribute('aria-selected','true'):n.removeAttribute('aria-selected');};
   for(const n of main.querySelectorAll<HTMLElement>('.rk-selected'))mark(n,false);
-  if(keys.size)for(const n of main.querySelectorAll<HTMLElement>('[data-rk-pin]'))if(keys.has(keyOfTarget(targetOf(n))))mark(n,true);
-  for(const t of sel)if(t.kind==='session'&&t.shift)for(const n of main.querySelectorAll<HTMLElement>(`[data-session~="${CSS.escape(t.shift)}"]`))mark(n,true);
+  if(!keys.size)return;
+  for(const n of main.querySelectorAll<HTMLElement>('[data-rk-pin]'))if(keys.has(keyOfTarget(targetOf(n))))mark(n,true);
+  // Match CSS.escape's NUL replacement even when comparing tokens directly.
+  const sessions=new Set<string>();
+  for(const t of sel)if(t.kind==='session'&&t.shift)sessions.add(t.shift.replaceAll('\0','\ufffd'));
+  // Keep the single-session selector. For bulk selections scan once, splitting on CSS ~= ASCII whitespace only.
+  if(sessions.size<=1){
+    for(const id of sessions)for(const n of main.querySelectorAll<HTMLElement>(`[data-session~="${CSS.escape(id)}"]`))mark(n,true);
+  }else for(const n of main.querySelectorAll<HTMLElement>('[data-session]')){
+    if(n.getAttribute('data-session')!.split(/[ \t\n\r\f]+/).some(id=>sessions.has(id)))mark(n,true);
+  }
 }
 /** Select mode (the panel's Select toggle, for touch): every tap adds to or takes from the selection. */
 let selecting=false;

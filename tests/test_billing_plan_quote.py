@@ -123,7 +123,8 @@ def test_mid_period_downgrade_quotes_the_full_new_year_less_unused_old_month(h, 
         "charges_minor": 10000, "unused_credit_minor": 33871, "tax_minor": -4581, "amount_minor": -28452,
     }
     first = compare_choice(h, plan, row, shown)
-    assert first["taxes"] == [{"rate_bp": 1500, "amount_minor": -5081}, {"rate_bp": 500, "amount_minor": 500}]
+    assert first["taxes"] == [{"rate_bp": 1500, "amount_minor": -5081, "amount_minor_exact": "-5081"},
+                              {"rate_bp": 500, "amount_minor": 500, "amount_minor_exact": "500"}]
 
 
 def test_quote_recomputes_people_and_tax_at_unchanged_revisions(h, monkeypatch):

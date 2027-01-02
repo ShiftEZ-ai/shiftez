@@ -95,6 +95,7 @@ PUBLIC_ROUTES: dict[tuple[str, str], str] = {
 QUERY_SAMPLES: dict[str, dict[str, str]] = {
     "/auth/oidc/departments": {"continuation": MISSING_TOKEN},
     s.BILLING_PLAN_QUOTE: {"plan_revision": "1", "subscription_id": MISSING_ID, "subscription_revision": "1"},
+    "/api/accounting-calendars/effective": {"day": START, "slug": "default"},
     "/api/time/resolve": {"local": START + "T12:00"},
     **dict.fromkeys((
         "/api/availability", "/api/calendar", "/api/schedule/days", "/api/schedule/sessions", "/api/home/rotas",

@@ -27,6 +27,7 @@ from xml.etree import ElementTree as ET
 
 from packages.contracts.schemas import MAX_SHIFT_SERVICES, MAX_WORKSPACE_DAYS, SCORE_CHECK_LIMITS, validate_duty_end_date
 from packages.domain.validation import person_active_on
+from packages.domain.xlsx import xlsx_column as _column
 from .staff_import import match_key
 
 
@@ -82,14 +83,6 @@ class PreparedScoreCheckFile:
     @property
     def text(self):
         return json.dumps(self.cell_values, ensure_ascii=False)
-
-
-def _column(number):
-    result = ''
-    while number:
-        number, letter = divmod(number - 1, 26)
-        result = chr(65 + letter) + result
-    return result
 
 
 def _coordinates(value):

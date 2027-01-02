@@ -1,13 +1,16 @@
 """Test apps share a field's validator exactly when every part of the field is the same."""
 import gc
 import json
+from typing import Annotated, Literal
 import weakref
 
+import annotated_types
 import pytest
 from fastapi import FastAPI, Query
 from fastapi.testclient import TestClient
+from pydantic import AfterValidator, BaseModel, ConfigDict
 
-from tests import conftest
+from tests import conftest, shared_fields
 
 
 @pytest.fixture(autouse=True)
@@ -80,3 +83,67 @@ def test_a_finished_app_is_let_go():
     del app
     gc.collect()
     assert gone() is None
+
+
+def built(annotation, config=None, **attributes):
+    from fastapi._compat import v2
+    return v2.ModelField(name='value', field_info=v2.FieldInfo(annotation=annotation, **attributes), config=config)._type_adapter
+
+
+@pytest.mark.parametrize('annotation', [str | None, Literal['a', 'b'], Annotated[str, 'note'], list[int] | None, dict[str, int]], ids=str)
+def test_each_kind_of_annotation_is_built_once(annotation):
+    assert built(annotation) is built(annotation)
+
+
+@pytest.mark.parametrize(('one', 'other'), [
+    (Literal[1], Literal[True]), (list[int], tuple[int]), (int | None, int), (Annotated[str, 'a'], Annotated[str, 'b'])], ids=str)
+def test_annotations_that_look_alike_are_kept_apart(one, other):
+    assert built(one) is not built(other)
+
+
+def test_a_configuration_that_changes_later_decides_only_for_its_own_field():
+    config = ConfigDict(str_max_length=3)
+    first = built(str, config)
+    config['str_max_length'] = 10
+    second = built(str, ConfigDict(str_max_length=10))
+    with pytest.raises(ValueError, match='at most 3'):
+        first.validate_python('longer')
+    assert second.validate_python('longer') == 'longer'
+
+
+def test_a_list_that_changes_later_decides_only_for_its_own_field():
+    examples = ['a']
+    first = built(str, examples=examples)
+    examples.append('b')
+    assert built(str, examples=['a', 'b']) is not first and built(str, examples=['a']) is first
+
+
+def test_a_default_list_and_a_default_tuple_are_kept_apart():
+    assert built(list[int], default=[1]) is built(list[int], default=[1]) is not built(list[int], default=(1,))
+
+
+def test_a_constraint_of_a_kind_made_by_a_test_is_not_kept():
+    class Limit(annotated_types.Ge):
+        pass
+
+    assert built(Annotated[int, annotated_types.Ge(1)]) is built(Annotated[int, annotated_types.Ge(1)])
+    assert built(Annotated[int, Limit(1)]) is not built(Annotated[int, Limit(1)])
+
+
+def test_nothing_made_by_a_test_is_kept():
+    class Made(BaseModel):
+        word: str
+
+    def check(value):
+        return value
+
+    before = len(shared_fields._built)
+    for annotation in (Made, Made | None, list[Made], Annotated[str, AfterValidator(check)]):
+        assert built(annotation) is not built(annotation)
+    assert built(str, default_factory=lambda: 'x') is not built(str, default_factory=lambda: 'x')
+    assert len(shared_fields._built) == before
+
+
+def test_only_so_many_validators_are_kept(monkeypatch):
+    monkeypatch.setattr(shared_fields, 'LIMIT', len(shared_fields._built))
+    assert built(Literal['one too many']) is not built(Literal['one too many'])

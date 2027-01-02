@@ -48,7 +48,8 @@ def test_department_why_reuses_exact_trials(pg, monkeypatch, record_property):
                   if key not in {'_participation_cache', '_assignment_presence_cache'}}
         return original(source, *rest, **kwargs)
     with monkeypatch.context() as reference:
-        reference.setattr(staffing, '_WHY_RESULT_CACHE', {})
+        reference.setattr(staffing, '_WHY_SOURCE_CACHE', staffing.OrderedDict())
+        reference.setattr(staffing, '_WHY_RESULT_CACHE', staffing.OrderedDict())
         reference.setattr(validation, 'evaluate', uncached)
         reference.setattr(staffing, 'evaluate', uncached)
         expected, baseline = measure(pg, 'why-reference', lambda: why(pg, workspace, [shift['id']]))

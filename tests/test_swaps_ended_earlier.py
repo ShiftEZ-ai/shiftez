@@ -7,7 +7,7 @@ from sqlalchemy import func, select
 
 from apps.api import models as m
 from apps.api.db import transaction
-from apps.api.services import published_changes
+from apps.api.services import published_changes, swaps
 from apps.worker import main as worker
 from .clock_support import freeze_clock
 from .test_agreed_swap_continuation import agree, begins, expiry, notices, sign_ins_stay, third_duty, unrelated_change  # noqa: F401
@@ -175,6 +175,63 @@ def test_the_notice_waits_until_no_earlier_release_can_run_beside_this_worker(h,
     monkeypatch.setattr(worker.time, 'monotonic', lambda: now + worker.ENDED_EARLIER_SECONDS + 1)
     assert worker.tell_swaps_ended_earlier(engine) == 2
     assert worker._ended_earlier_due[engine] is None
+
+
+def test_an_organisation_or_person_that_fails_holds_up_nobody_and_is_looked_at_again(both, ended, monkeypatch):  # noqa: F811
+    h = both  # noqa: F811
+    ended(h)
+    engine, own, other, failing = h.app.state.engine, h.seed['organisation_id'], m.uid(), [True]
+    find, tell, tried = published_changes.ended_earlier, published_changes.tell_ended_earlier, []
+    monkeypatch.setattr(published_changes, 'organisations_with_ended_earlier', lambda db: [other, own])
+
+    def find_or_fail(db, organisation_id):
+        if organisation_id == other and failing:
+            raise RuntimeError('Synthetic fault of one organisation')
+        return find(db, organisation_id)
+
+    def tell_or_fail(db, department_id, person_id, entries):
+        tried.append(person_id)
+        if person_id == tried[0] and failing:
+            raise RuntimeError('Synthetic fault of one person')
+        return tell(db, department_id, person_id, entries)
+    monkeypatch.setattr(published_changes, 'ended_earlier', find_or_fail)
+    monkeypatch.setattr(published_changes, 'tell_ended_earlier', tell_or_fail)
+    now = worker.time.monotonic()
+    monkeypatch.setattr(worker.time, 'monotonic', lambda: now)
+
+    assert look(h) == 1
+    assert sorted(len(told(h, role)) for role in PEOPLE) == [0, 1]
+    assert worker._ended_earlier_due[engine] == now + worker.ENDED_EARLIER_SECONDS
+    failing.clear()
+    now += worker.ENDED_EARLIER_SECONDS
+    assert worker.tell_swaps_ended_earlier(engine) == 1
+    with transaction(engine, write=True) as db:
+        worker.dispatch_batch(db)
+    assert [len(told(h, role)) for role in PEOPLE] == [1, 1]
+    assert worker._ended_earlier_due[engine] is None
+
+
+def test_an_organisation_whose_agreed_swaps_cannot_be_read_holds_up_no_other(both, monkeypatch):  # noqa: F811
+    h = both  # noqa: F811
+    publication, first, second, _ = _base_source_pair(h)
+    agree(h, publication, first, second, 'give')
+    audience_ready(h)
+    engine, other, read, asked = h.app.state.engine, m.uid(), swaps.agreed_to_watch, []
+    monkeypatch.setattr(swaps, 'organisations_with_agreed', lambda db: [other, h.seed['organisation_id']])
+
+    def read_or_fail(db, organisation_id):
+        asked.append(organisation_id)
+        if organisation_id == other:
+            raise RuntimeError('Synthetic fault of one organisation')
+        return read(db, organisation_id)
+    monkeypatch.setattr(swaps, 'agreed_to_watch', read_or_fail)
+    soon = begins(h, first) - timedelta(hours=1)
+    freeze_clock(monkeypatch, lambda: soon)
+    worker._agreed_swaps_watched.pop(engine, None)
+    assert worker.watch_agreed_swaps(engine) == 1  # the reminder
+    worker._agreed_swaps_watched[engine] -= worker.AGREED_SWAP_SECONDS
+    assert worker.watch_agreed_swaps(engine) == 0
+    assert asked == [other, h.seed['organisation_id']] * 2  # asked again in the next round
 
 
 @pytest.mark.postgres

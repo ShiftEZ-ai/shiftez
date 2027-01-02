@@ -42,7 +42,9 @@ from .supervision_levelling import (levelled_finding, round_robin_finding, sessi
                                     session_spread_policies, spread_gap, spread_policy_key, spread_tie_key)  # noqa: E501
 from .generation_scope import pooled_anchor, selected_session_ids
 from .staffing_combinations import CODE as STAFFING_COMBINATION_TARGET, membership_classes, rank_and_shortfall
-from .request_leave_provenance import UNAVAILABLE_SAFE_MESSAGE, UNRESOLVED_SAFE_MESSAGE, effective_status
+from .request_leave_provenance import (
+    UNAVAILABLE_SAFE_MESSAGE, UNRESOLVED_SAFE_MESSAGE, effective_status, row_is_operational,
+)
 
 # 47: bind rotation leave policies and actual-absence conflicts to validation results.
 # 48: invalidate stored checks for actionable, grouped session overlap findings.
@@ -2628,18 +2630,27 @@ def rotation_blocks(data, pid, a, b):
     return bool(rotation_block_rows(data, pid, a, b))
 
 
+def _availability_intervals(data, pid):
+    """All coverage cuts in source order. Only an immutable evaluation can keep the normalized times."""
+    cache = data.availability_intervals if type(data) is EvaluationSnapshot else None
+    if cache is not None and pid in cache:
+        return cache[pid]
+    intervals = ((row, aware(row['start']), aware(row['end']))
+                 for row in person_rows(data, 'availability', pid))
+    if cache is None:
+        return intervals
+    cache[pid] = tuple(intervals)
+    return cache[pid]
+
+
 def unavailability_overlaps(data, pid, a, b):
     avail = _avail_people(data)
     if avail is not None and pid not in avail:
         return
-    for row in person_rows(data, 'availability', pid):
-        # Effective retirement is date-driven. Unresolved rows deliberately remain
-        # here so they fail closed as unavailable until an operator resolves them.
-        from .request_leave_provenance import effective_status
-        if effective_status(row, a) == 'retired' or row.get('retracted'):
-            continue
-        start, end = aware(row['start']), aware(row['end'])
-        if overlaps(a, b, start, end):
+    for row, start, end in _availability_intervals(data, pid):
+        # Only overlapping rows need a lifecycle check. Retirement depends on this
+        # query's start and unresolved rows still block coverage.
+        if overlaps(a, b, start, end) and row_is_operational(row, a):
             yield row, max(a, start), min(b, end)
 
 
@@ -3747,8 +3758,7 @@ def participation_coverage_boundaries(data, shift, participant, a, b, *, interva
     if data.get('availability'):
         avail = _avail_people(data)
         if avail is None or pid in avail:
-            for absence in person_rows(data, 'availability', pid):
-                ab_s, ab_e = aware(absence['start']), aware(absence['end'])
+            for _, ab_s, ab_e in _availability_intervals(data, pid):
                 if a < ab_s < b:
                     points.add(ab_s)
                 if a < ab_e < b:
@@ -6077,8 +6087,8 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
                     pid = participant['person_id']
                     for lo, hi in presence[(peer['id'], pid)]:
                         bounds.update(t for t in (lo, hi) if start < t < end)
-                    for absence in person_rows(data, 'availability', pid):
-                        bounds.update(t for t in (aware(absence['start']), aware(absence['end'])) if start < t < end)
+                    for _, lo, hi in _availability_intervals(data, pid):
+                        bounds.update(t for t in (lo, hi) if start < t < end)
                     for restriction in blocking_restrictions(data, pid, peer, start, end):
                         for lo, hi in applicable_restriction_intervals(data, restriction, pid, peer, start, end):
                             bounds.update(t for t in (lo, hi) if start < t < end)

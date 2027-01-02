@@ -60,7 +60,7 @@ class EvaluationSnapshot(dict):
     __slots__ = ('fact_token', 'has_current_safety', 'session_selectors', 'scope_answers', 'session_kinds',
                  'safety_view', 'location_ancestors', 'scope_person_answers', 'universal_scopes', 'interval_meta',
                  'person_change_points', 'session_match_meta', 'session_sigs', 'clock_boundaries', 'clock_matches',
-                 'policy_meta', 'avail_people', 'away_rot_people')
+                 'policy_meta', 'avail_people', 'away_rot_people', 'availability_intervals')
 
     def __init__(self, facts, *, fact_token=None):
         super().__init__(facts)
@@ -77,6 +77,7 @@ class EvaluationSnapshot(dict):
         self.universal_scopes, self.interval_meta, self.person_change_points = {}, {}, {}
         self.session_match_meta, self.session_sigs = {}, {}
         self.clock_boundaries, self.clock_matches, self.policy_meta = {}, {}, {}
+        self.availability_intervals = {}
         self.safety_view = None
 
     def __reduce_ex__(self, protocol):

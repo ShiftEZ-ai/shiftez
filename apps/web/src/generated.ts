@@ -1078,6 +1078,7 @@ export type BulkApply = {
   "staged_id"?: string | null;
   "undo_of"?: string | null;
   "request_import"?: Array<RequestFileSource> | null;
+  "leave_return"?: true | null;
   "leave_import_retractions"?: Record<string, string> | null;
 };
 
@@ -4170,6 +4171,18 @@ export type LeaveQuotaValue = {
   "actual": number;
   "amount": number;
   "status": string;
+};
+
+export type LeaveReturnLine = {
+  "row": number;
+  "staff_number": string;
+  "leave_type": string;
+  "first": string;
+  "last": string;
+  "action": "amend" | "withdraw";
+  "new_first"?: string | null;
+  "new_last"?: string | null;
+  "new_type"?: string | null;
 };
 
 export type LeaveSimulation = {

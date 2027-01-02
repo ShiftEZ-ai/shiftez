@@ -5169,10 +5169,13 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
              trial_cache=None, workload_hours_cache=None, quota_source=None, quota_goals=False, goal_source=None,
              include_fairness_goals=True, draft_assignment_save=False, _skip_rounds=None, _round_proof=None,
              allocation_round_source=None, apply_round_source=None, _ranked_proof=None, previous_scope=None,
-             session_focus=None, _person_blockers_only=False, _placement_gap_keys=None) -> dict:
+             session_focus=None, _person_blockers_only=False, _placement_gap_keys=None,
+             explain_open_place=None) -> dict:
     """`session_cache`: private to assignment-copy trials on one otherwise immutable snapshot.
     Reuse unchanged sessions' checks; department reports remain fresh.
     Internal decision/score trials may omit cause/hint decoration; all constraint checks still run.
+    `explain_open_place` selects grouped findings for hypothetical fill explanations only.
+    All findings remain in the check and in the candidate comparison baseline.
     `session_parts` records private session indices and person-rule findings for assignment-only edits.
     Complete partials retain other people's findings and refresh every cross-person report.
     Greedy's private person-duty lookup belongs to an assignment-only trial. It needs only
@@ -7382,6 +7385,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
             quota_report=quota_report,
             data_focus_set=focus,
             has_amendment_scope='_published_session_checks' in data,
+            explain_open_place=explain_open_place,
         )
     from .generation_scope import population_info
     population = population_info(data)

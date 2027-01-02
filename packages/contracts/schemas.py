@@ -6429,6 +6429,19 @@ class LeaveImportLine(InstantInterval):
     leave_type_id: ID
 
 
+class LeaveReturnLine(Schema):
+    """A whole-day spreadsheet correction. Both last days are inclusive."""
+    row: int = Field(ge=1, strict=True)
+    staff_number: str = Field(min_length=1, max_length=80)
+    leave_type: str = Field(min_length=1, max_length=80)
+    first: date
+    last: date
+    action: Literal['amend', 'withdraw']
+    new_first: date | None = None
+    new_last: date | None = None
+    new_type: str | None = Field(default=None, min_length=1, max_length=80)
+
+
 class AvailabilityUpdate(Schema):
     kind: Literal["recorded_leave", "approved_leave", "actual_absence", "external_commitment", "protected_time", "off_duty"] | None = Field(default=None, json_schema_extra={"bulk": True, "bulk_clear": False})
     start: datetime | None = Field(default=None, json_schema_extra={"bulk": True, "bulk_clear": False})
@@ -15754,6 +15767,8 @@ class BulkApply(SeriesOverlapAcknowledgement):
     undo_of: ID | None = None
     request_import: list[RequestFileSource] | None = Field(default=None, min_length=1, max_length=BULK_MAX_ITEMS,
         description='Reviewed request file sources, one per explicitly selected creation, in item order.')
+    leave_return: Literal[True] | None = Field(default=None,
+        description='Preview required. Only amend or explicitly retract independent recorded leave.')
     leave_import_retractions: dict[int, str] | None = Field(default=None, max_length=BULK_MAX_ITEMS,
         description='Reviewed retraction tokens by item index. Present for add-only imports requiring availability.import.')
 

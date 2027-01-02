@@ -221,6 +221,7 @@ export type LeaveImpactFinding = { "area": "cover" | "supervision" | "unavailabl
 export type LeaveImportLine = { "end": string; "leave_type_id": string; "person_id": string; "start": string; };
 export type LeaveQuotaChange = { "after": LeaveQuotaValue | null; "before": LeaveQuotaValue | null; "comparison": "minimum" | "maximum" | "target"; "ends_on": string; "metric": "duties" | "session_units" | "scheduled_hours" | "reserved_hours" | "workload_credit" | "training_credit" | "lead_turns" | "weekends"; "person_id": string; "starts_on": string; };
 export type LeaveQuotaValue = { "actual": number; "amount": number; "status": string; };
+export type LeaveReturnLine = { "action": "amend" | "withdraw"; "first": string; "last": string; "leave_type": string; "new_first"?: string | null; "new_last"?: string | null; "new_type"?: string | null; "row": number; "staff_number": string; };
 export type LeaveSimulation = { "after": Array<LeaveImpactFinding>; "before": Array<LeaveImpactFinding>; "counts_as_unavailable": boolean; "quota_changes": Array<LeaveQuotaChange>; "quotas_complete": boolean; "rules_note"?: string | null; };
 export type LeaveSimulationInput = { "end": string; "kind": "recorded_leave" | "actual_absence"; "leave_type_id": string; "person_ids": Array<string>; "start": string; };
 export type LineNumber = { "level"?: "mandatory" | "critical" | "high" | "medium" | "low" | "off" | null; "value"?: number | null; };
@@ -678,7 +679,10 @@ export interface ApiPaths {
     POST: { parameters: Array<{ [key: string]: unknown; }>; request: undefined; response: HTTPValidationError; };
   };
   "/api/bulk/leave-file": {
-    POST: { parameters: Array<{ [key: string]: unknown; }>; request: undefined; response: undefined; };
+    POST: { parameters: Array<{ [key: string]: unknown; }>; request: undefined; response: HTTPValidationError; };
+  };
+  "/api/bulk/leave-file/changes": {
+    POST: { parameters: Array<{ [key: string]: unknown; }>; request: Array<LeaveReturnLine>; response: HTTPValidationError; };
   };
   "/api/bulk/leave-file/check": {
     POST: { parameters: Array<{ [key: string]: unknown; }>; request: Array<LeaveImportLine>; response: HTTPValidationError; };

@@ -54,7 +54,7 @@ def test_read_back_all_affected_ids_if_undo_has_extra_ids_or_a_prior_instance(mo
     workspace = m.Workspace(id='draft')
     shift = m.Shift(id='a', workspace_id=workspace.id, revision=2)
     db = Mock(info={}, identity_map={})
-    db.get.return_value = shift
+    db.scalars.return_value = [shift]
     ids = {'a', 'b'} if extra else {'a'}
     if not extra:
         db.identity_map[db.identity_key(m.Shift, shift.id)] = shift
@@ -64,7 +64,7 @@ def test_read_back_all_affected_ids_if_undo_has_extra_ids_or_a_prior_instance(mo
     saved = changes.restore_rows(db, None, workspace, [{'id': 'a', 'cancelled': False, 'participants': []}],
                                  read_ids=ids)
     assert shift.revision == 3
-    reread.assert_called_once_with(db, workspace.id, shift_ids=ids)
+    reread.assert_called_once_with(db, workspace.id, shift_ids=sorted(ids))
     assert saved == live
 
 

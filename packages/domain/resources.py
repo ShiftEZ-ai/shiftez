@@ -18,6 +18,11 @@ def date_set_rule(calendar, day, date_sets=None, *, data=None):
     definition = calendar['definition']
     if any(override['on'] == day.isoformat() for override in definition.get('overrides', [])):
         return None
+    return _matching_date_set_rule(definition, day, date_sets, data)
+
+
+def _matching_date_set_rule(definition, day, date_sets, data):
+    """The caller has already ruled out an explicit override for this day."""
     rules = definition.get('date_set_rules', [])
     if not rules:
         return None
@@ -48,7 +53,7 @@ def closed_opening_days(calendar, start, end, date_sets=None, *, data=None):
     overrides = {override['on']: override for override in calendar['definition'].get('overrides', [])}
     for n in range((last - first).days + 1):
         day = first + timedelta(days=n)
-        opening = overrides.get(day.isoformat()) or date_set_rule(calendar, day, date_sets, data=data)
+        opening = overrides.get(day.isoformat()) or _matching_date_set_rule(definition, day, date_sets, data)
         if opening is not None and not opening['windows']:
             yield day, opening
 
@@ -120,7 +125,7 @@ def _calendar_gaps(calendar, start, end, date_sets=None, *, data=None, explain_c
         if calendar.get("ends_on") and day >= date.fromisoformat(calendar["ends_on"]):
             continue
         override = overrides.get(day.isoformat())
-        rule = date_set_rule(calendar, day, date_sets, data=data) if override is None else None
+        rule = _matching_date_set_rule(definition, day, date_sets, data) if override is None else None
         replacement = override if override is not None else rule
         opening = replacement['windows'] if replacement is not None else weekly.get(day.weekday(), [])
         if explain_closures and not opening and (replacement is not None or weekly):
@@ -149,15 +154,24 @@ def _calendar_gaps(calendar, start, end, date_sets=None, *, data=None, explain_c
     return gaps, closed_days
 
 
-def check_calendar(data, calendar_id, start, end, shift_id, add, owner):
+def check_calendar(data, calendar_id, start, end, shift_id, add, owner, *, last_gaps=None):
     calendar = data.get("operating_calendars", {}).get(calendar_id)
     if calendar is None:
         add("CALENDAR_UNKNOWN", "A referenced opening calendar is unavailable; opening is unresolved",
             shift_id, a=start, b=end, extra=owner)
         return
     location_name = data.get('locations', {}).get(owner.get('location_id'), {}).get('name')
+    # Keep only the last successful interval per source, calendar and evidence mode.
+    # Owners still report independently, including when their location names differ.
+    key = (id(data), calendar_id, bool(location_name))
+    previous = last_gaps.get(key) if last_gaps is not None else None
     try:
-        gaps, closed_days = _calendar_gaps(calendar, start, end, data=data, explain_closures=bool(location_name))
+        if previous is not None and previous[0] == start and previous[1] == end:
+            result = previous[2]
+        else:
+            result = _calendar_gaps(calendar, start, end, data=data, explain_closures=bool(location_name))
+            if last_gaps is not None:
+                last_gaps[key] = (start, end, result)
     except DateSetRangeError:
         add("CALENDAR_DATE_SET_UNRESOLVED", "An opening date set is outside the supported calendar range; review this calendar",
             shift_id, a=start, b=end, extra={**owner, "calendar_id": calendar_id})
@@ -166,6 +180,7 @@ def check_calendar(data, calendar_id, start, end, shift_id, add, owner):
         add("CALENDAR_TIME_UNRESOLVED", "Opening boundaries require an unambiguous local time; review this calendar",
             shift_id, a=start, b=end, extra={**owner, "calendar_id": calendar_id})
         return
+    gaps, closed_days = result
     for a, b in gaps:
         message = "The required interval is outside configured opening windows"
         explanation = None
@@ -222,9 +237,11 @@ def evaluate_resources(data, definitions, shifts, focus, add, ancestor_ids, vali
         live = {**current, "organisation": data["organisation"], "workspace": data.get("workspace"), "shifts": shifts}
         opening_sources = (live,) if preview is not None else (data, live)
 
+    last_gaps = {}
+
     def opening(source, kind, ident, start, end, sid, owner):
         if calendar_id := source[kind].get(ident, {}).get("calendar_id"):
-            check_calendar(source, calendar_id, start, end, sid, report, owner)
+            check_calendar(source, calendar_id, start, end, sid, report, owner, last_gaps=last_gaps)
 
     pools = data.get("resource_pools", {})
     reservations = defaultdict(list)

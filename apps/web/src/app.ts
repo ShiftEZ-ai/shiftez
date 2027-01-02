@@ -6100,7 +6100,7 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
           const seesAway=permits(CAPABILITY.COORDINATOR,CAPABILITY.APPROVER);let awayFailed:unknown=null;
           const [layouts]=await Promise.all([layoutsCode.load(),loadStyle('wb_layouts.css')]);
           if(mySerial!==renderSerial)return;
-          const leave=seesAway?await (()=>{const l=scheduleLeave(me!,period.days[0],addDays(period.days.at(-1)!,1),pVisibleData);return Promise.resolve(l.data??l.p).catch(e=>{if(sessionChanged(e))throw e;awayFailed=e;return null;});})():null;
+          const leave=seesAway&&wb!.showsAwayCount(pBoard.view)?await (()=>{const l=scheduleLeave(me!,period.days[0],addDays(period.days.at(-1)!,1),pVisibleData);return Promise.resolve(l.data??l.p).catch(e=>{if(sessionChanged(e))throw e;awayFailed=e;return null;});})():null;
           if(mySerial!==renderSerial)return;
           if(!awayFailed){
             const awayDays=leave&&layouts.awayByDay(leave.availability,zone());
@@ -6630,7 +6630,8 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
       const yearDays=schedView==='year'?withStale(await summaries(yearPath),w?.id||'',yearHolds):null;
       // The week's other days are a help beside the day: a slow or failed read leaves their numbers out, never the day itself.
       const weekDays=schedView==='day'&&drawnNow.length===unfiltered.length&&!weekView.onlyOpen&&!weekView.onlyIssues?summaries(weekPath).catch(()=>null):null;
-      const leave=!seesAway||yearDays&&board!.view.yearShow!=='away'?null:await(yearDays?leaveRead(`${of}-01-01`,`${of+1}-01-01`):leaveRead(schedView==='day'?week[0]:period.days[0],addDays(schedView==='day'?week[6]:period.days.at(-1)!,1)));if(mySerial!==renderSerial)return;
+      const needsAway=yearDays?board!.view.yearShow==='away':newLayout!=='month'||wb!.showsAwayCount(board!.view);
+      const leave=!seesAway||!needsAway?null:await(yearDays?leaveRead(`${of}-01-01`,`${of+1}-01-01`):leaveRead(schedView==='day'?week[0]:period.days[0],addDays(schedView==='day'?week[6]:period.days.at(-1)!,1)));if(mySerial!==renderSerial)return;
       const awayDays=leave&&layouts.awayByDay(leave.availability,zone());
       if(yearDays){const pubs=yearDays.sources.filter(s=>s.kind==='published');exportServerState=resolveServerExport(pubs as never);exportRota??=exportServerState.rota;if(!w)viewPanel.dataset.published=publishedNow();}
       const session=(id:string)=>visibleData.shifts.find(s=>String(s.id)===id);
@@ -7095,7 +7096,8 @@ function sessionTest(tree:Conditions){
 }
 /** The fields `holdsOn` reads: a filter of these alone is about people, so it also takes members without a duty.
  *  shortcut: "can work at" (eligibility) is not read in the browser, so a filter naming it is read on duties only; add it here when sessionTest reads eligibility. */
-const PEOPLE_ONLY=new Set(['person_ids','category_ids','programme_ids','tags']);
+const UNDATED_PERSON_FIELDS=new Set(['person_ids','tags']);
+const PEOPLE_ONLY=new Set([...UNDATED_PERSON_FIELDS,'category_ids','programme_ids']);
 const leavesOf=(n:Conditions|Condition):Condition[]=>'conditions' in n?n.conditions.flatMap(leavesOf):[n];
 /** Print or export › Each group: a saved Schedule view is a group of people over the published sessions of the range
  *  (schedule_export.ts groupPage draws it). A person is in it when its filter holds for them alone on one of their
@@ -7109,14 +7111,40 @@ function exportGroups(list:PlannerSession[],days:string[],rows:Set<string>|null)
   const views=plannerMemo?.views||[];
   const active=new Set(catalogues.people.filter(p=>p.active!==false).map(p=>p.id));
   const everyone=new Set(live.length?[...active,...live.flatMap(s=>s.participants.map(p=>p.person_id))].filter(p=>!rows||rows.has(p)):[]);
+  // Build only for undated groups. Preserve first duty order, then active rows without a duty in catalogue order.
+  let duties:Map<string,Set<string>>|undefined;
+  function dutiesByPerson(){
+    if(duties)return duties;
+    duties=new Map<string,Set<string>>();
+    for(const s of live)for(const {person_id:p} of s.participants)if(everyone.has(p)){
+      let own=duties.get(p);if(!own)duties.set(p,own=new Set());
+      own.add(s.id);
+    }
+    if(days.length){
+      const idle=new Set<string>();
+      for(const p of everyone)if(active.has(p)&&!duties.has(p))duties.set(p,idle);
+    }
+    return duties;
+  }
   return {everyone,of:id=>{
     if(!memo.has(id)){const v=views.find(x=>x.id===id),tree=v?joinFilter(filtersOf(v.definition.planner),v.definition.conditions):null;
       const members=new Set<string>(),kept=new Set<string>();
+      let byPerson:ReturnType<typeof dutiesByPerson>|undefined;
       if(v&&live.length&&!tree)for(const p of everyone)members.add(p);
-      else if(v&&tree){const t=sessionTest(tree);
-        for(const s of live)for(const p of s.participants)if(everyone.has(p.person_id)&&t.keepsFor(s,p.person_id)){members.add(p.person_id);kept.add(s.id+'|'+p.person_id);}
-        if(live.length&&leavesOf(tree).every(c=>PEOPLE_ONLY.has(c.field)))for(const p of everyone)if(!members.has(p)&&active.has(p)&&days.some(d=>t.holdsOn(p,d)))members.add(p);}
-      memo.set(id,{members,keeps:(s,p)=>!tree||kept.has(s+'|'+p)});}
+      else if(v&&live.length&&tree){
+        const t=sessionTest(tree),leaves=leavesOf(tree);
+        if(leaves.every(c=>UNDATED_PERSON_FIELDS.has(c.field))){
+          // Neither field reads the day. A live participant can match even when the requested day list is empty.
+          // All static views share this draw's visible duties. Only membership varies between views.
+          byPerson=dutiesByPerson();
+          for(const p of byPerson.keys())if(t.holdsOn(p,days[0]??''))members.add(p);
+        }else{
+          for(const s of live)for(const p of s.participants)if(everyone.has(p.person_id)&&t.keepsFor(s,p.person_id)){members.add(p.person_id);kept.add(s.id+'|'+p.person_id);}
+          if(leaves.every(c=>PEOPLE_ONLY.has(c.field)))for(const p of everyone)if(!members.has(p)&&active.has(p)&&days.some(d=>t.holdsOn(p,d)))members.add(p);
+        }
+      }
+      // Keep the lookup outside the evaluator's scope so cached groups don't retain its catalogue maps.
+      memo.set(id,{members,keeps:(s,p)=>byPerson?members.has(p)&&!!byPerson.get(p)?.has(s):!tree||kept.has(s+'|'+p)});}
     return memo.get(id)!;}};
 }
 /** Whether /api/availability gives this reader colleagues' leave: the server's rule (anyone else gets only their own). */

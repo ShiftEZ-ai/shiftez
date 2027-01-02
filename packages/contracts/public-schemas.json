@@ -5220,10 +5220,24 @@
               "rolling",
               "fixed",
               "calendar_week",
-              "calendar_month"
+              "calendar_month",
+              "date_set_occurrence"
             ],
             "title": "Window Alignment",
             "type": "string"
+          },
+          "date_set_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Date Set Id"
           },
           "window_anchor_on": {
             "anyOf": [
@@ -5350,6 +5364,27 @@
             ],
             "default": null,
             "title": "Proration Bounds"
+          },
+          "relief_date_set_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Relief Date Set Id",
+            "x-applies-to": {
+              "proration_bounds": [
+                "both"
+              ],
+              "workload_mode": [
+                "exact"
+              ]
+            }
           },
           "exclude_fixed_schedule": {
             "default": false,
@@ -9458,10 +9493,24 @@
               "calendar_month",
               "rolling",
               "fixed",
-              "block"
+              "block",
+              "date_set_occurrence"
             ],
             "title": "Kind",
             "type": "string"
+          },
+          "date_set_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Date Set Id"
           },
           "days": {
             "anyOf": [
@@ -18162,6 +18211,596 @@
     "title": "DisplaySettingsInput",
     "type": "object"
   },
+  "OpeningReconcile": {
+    "additionalProperties": false,
+    "description": "One shared calendar rule across the draft, in local occurrence dates [from_on, until_on).",
+    "properties": {
+      "workspace_id": {
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        "title": "Workspace Id",
+        "type": "string"
+      },
+      "calendar_id": {
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        "title": "Calendar Id",
+        "type": "string"
+      },
+      "date_set_id": {
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        "title": "Date Set Id",
+        "type": "string"
+      },
+      "from_on": {
+        "format": "date",
+        "title": "From On",
+        "type": "string"
+      },
+      "until_on": {
+        "format": "date",
+        "title": "Until On",
+        "type": "string"
+      },
+      "reason": {
+        "maxLength": 500,
+        "minLength": 3,
+        "title": "Reason",
+        "type": "string"
+      }
+    },
+    "required": [
+      "workspace_id",
+      "calendar_id",
+      "date_set_id",
+      "from_on",
+      "until_on",
+      "reason"
+    ],
+    "title": "OpeningReconcile",
+    "type": "object"
+  },
+  "OpeningImpact": {
+    "$defs": {
+      "OpeningParticipant": {
+        "additionalProperties": false,
+        "properties": {
+          "person_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Person Id",
+            "type": "string"
+          },
+          "source": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source"
+          },
+          "fixed": {
+            "title": "Fixed",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "person_id",
+          "source",
+          "fixed"
+        ],
+        "title": "OpeningParticipant",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "shift_id": {
+        "anyOf": [
+          {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Shift Id"
+      },
+      "series_id": {
+        "anyOf": [
+          {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Series Id"
+      },
+      "occurrence_on": {
+        "anyOf": [
+          {
+            "format": "date",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Occurrence On"
+      },
+      "calendar_id": {
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        "title": "Calendar Id",
+        "type": "string"
+      },
+      "date_set_id": {
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        "title": "Date Set Id",
+        "type": "string"
+      },
+      "start": {
+        "format": "date-time",
+        "title": "Start",
+        "type": "string"
+      },
+      "end": {
+        "format": "date-time",
+        "title": "End",
+        "type": "string"
+      },
+      "action": {
+        "enum": [
+          "close",
+          "reopen",
+          "review",
+          "unchanged"
+        ],
+        "title": "Action",
+        "type": "string"
+      },
+      "reasons": {
+        "items": {
+          "enum": [
+            "ASSIGNMENT_FIXED",
+            "ASSIGNMENT_LOCKED",
+            "SERIES_MODIFIED",
+            "SERIES_LINEAGE_UNKNOWN",
+            "SERIES_CHANGED",
+            "OTHER_CLOSURE",
+            "APPROVAL",
+            "EXCEPTION",
+            "CLOSURE_DISALLOWED_BY_POLICY",
+            "REOPEN_UNSAFE",
+            "CALENDAR_CLOSED"
+          ],
+          "type": "string"
+        },
+        "title": "Reasons",
+        "type": "array"
+      },
+      "participants": {
+        "items": {
+          "$ref": "#/$defs/OpeningParticipant"
+        },
+        "title": "Participants",
+        "type": "array"
+      }
+    },
+    "required": [
+      "shift_id",
+      "series_id",
+      "occurrence_on",
+      "calendar_id",
+      "date_set_id",
+      "start",
+      "end",
+      "action",
+      "reasons",
+      "participants"
+    ],
+    "title": "OpeningImpact",
+    "type": "object"
+  },
+  "OpeningPreview": {
+    "$defs": {
+      "OpeningCounts": {
+        "additionalProperties": false,
+        "properties": {
+          "closed_count": {
+            "title": "Closed Count",
+            "type": "integer"
+          },
+          "reopened_count": {
+            "title": "Reopened Count",
+            "type": "integer"
+          },
+          "review_count": {
+            "title": "Review Count",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "closed_count",
+          "reopened_count",
+          "review_count"
+        ],
+        "title": "OpeningCounts",
+        "type": "object"
+      },
+      "OpeningImpact": {
+        "additionalProperties": false,
+        "properties": {
+          "shift_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Shift Id"
+          },
+          "series_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Series Id"
+          },
+          "occurrence_on": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Occurrence On"
+          },
+          "calendar_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Calendar Id",
+            "type": "string"
+          },
+          "date_set_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Date Set Id",
+            "type": "string"
+          },
+          "start": {
+            "format": "date-time",
+            "title": "Start",
+            "type": "string"
+          },
+          "end": {
+            "format": "date-time",
+            "title": "End",
+            "type": "string"
+          },
+          "action": {
+            "enum": [
+              "close",
+              "reopen",
+              "review",
+              "unchanged"
+            ],
+            "title": "Action",
+            "type": "string"
+          },
+          "reasons": {
+            "items": {
+              "enum": [
+                "ASSIGNMENT_FIXED",
+                "ASSIGNMENT_LOCKED",
+                "SERIES_MODIFIED",
+                "SERIES_LINEAGE_UNKNOWN",
+                "SERIES_CHANGED",
+                "OTHER_CLOSURE",
+                "APPROVAL",
+                "EXCEPTION",
+                "CLOSURE_DISALLOWED_BY_POLICY",
+                "REOPEN_UNSAFE",
+                "CALENDAR_CLOSED"
+              ],
+              "type": "string"
+            },
+            "title": "Reasons",
+            "type": "array"
+          },
+          "participants": {
+            "items": {
+              "$ref": "#/$defs/OpeningParticipant"
+            },
+            "title": "Participants",
+            "type": "array"
+          }
+        },
+        "required": [
+          "shift_id",
+          "series_id",
+          "occurrence_on",
+          "calendar_id",
+          "date_set_id",
+          "start",
+          "end",
+          "action",
+          "reasons",
+          "participants"
+        ],
+        "title": "OpeningImpact",
+        "type": "object"
+      },
+      "OpeningParticipant": {
+        "additionalProperties": false,
+        "properties": {
+          "person_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Person Id",
+            "type": "string"
+          },
+          "source": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source"
+          },
+          "fixed": {
+            "title": "Fixed",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "person_id",
+          "source",
+          "fixed"
+        ],
+        "title": "OpeningParticipant",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "preview": {
+        "const": true,
+        "title": "Preview",
+        "type": "boolean"
+      },
+      "committed": {
+        "const": false,
+        "title": "Committed",
+        "type": "boolean"
+      },
+      "source_revision": {
+        "title": "Source Revision",
+        "type": "integer"
+      },
+      "source_fingerprint": {
+        "title": "Source Fingerprint",
+        "type": "string"
+      },
+      "opening_impact": {
+        "items": {
+          "$ref": "#/$defs/OpeningImpact"
+        },
+        "title": "Opening Impact",
+        "type": "array"
+      },
+      "counts": {
+        "$ref": "#/$defs/OpeningCounts"
+      },
+      "validation": {
+        "additionalProperties": true,
+        "title": "Validation",
+        "type": "object"
+      }
+    },
+    "required": [
+      "preview",
+      "committed",
+      "source_revision",
+      "source_fingerprint",
+      "opening_impact",
+      "counts",
+      "validation"
+    ],
+    "title": "OpeningPreview",
+    "type": "object"
+  },
+  "OpeningResult": {
+    "$defs": {
+      "OpeningImpact": {
+        "additionalProperties": false,
+        "properties": {
+          "shift_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Shift Id"
+          },
+          "series_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Series Id"
+          },
+          "occurrence_on": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Occurrence On"
+          },
+          "calendar_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Calendar Id",
+            "type": "string"
+          },
+          "date_set_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Date Set Id",
+            "type": "string"
+          },
+          "start": {
+            "format": "date-time",
+            "title": "Start",
+            "type": "string"
+          },
+          "end": {
+            "format": "date-time",
+            "title": "End",
+            "type": "string"
+          },
+          "action": {
+            "enum": [
+              "close",
+              "reopen",
+              "review",
+              "unchanged"
+            ],
+            "title": "Action",
+            "type": "string"
+          },
+          "reasons": {
+            "items": {
+              "enum": [
+                "ASSIGNMENT_FIXED",
+                "ASSIGNMENT_LOCKED",
+                "SERIES_MODIFIED",
+                "SERIES_LINEAGE_UNKNOWN",
+                "SERIES_CHANGED",
+                "OTHER_CLOSURE",
+                "APPROVAL",
+                "EXCEPTION",
+                "CLOSURE_DISALLOWED_BY_POLICY",
+                "REOPEN_UNSAFE",
+                "CALENDAR_CLOSED"
+              ],
+              "type": "string"
+            },
+            "title": "Reasons",
+            "type": "array"
+          },
+          "participants": {
+            "items": {
+              "$ref": "#/$defs/OpeningParticipant"
+            },
+            "title": "Participants",
+            "type": "array"
+          }
+        },
+        "required": [
+          "shift_id",
+          "series_id",
+          "occurrence_on",
+          "calendar_id",
+          "date_set_id",
+          "start",
+          "end",
+          "action",
+          "reasons",
+          "participants"
+        ],
+        "title": "OpeningImpact",
+        "type": "object"
+      },
+      "OpeningParticipant": {
+        "additionalProperties": false,
+        "properties": {
+          "person_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Person Id",
+            "type": "string"
+          },
+          "source": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source"
+          },
+          "fixed": {
+            "title": "Fixed",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "person_id",
+          "source",
+          "fixed"
+        ],
+        "title": "OpeningParticipant",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "closed_count": {
+        "title": "Closed Count",
+        "type": "integer"
+      },
+      "reopened_count": {
+        "title": "Reopened Count",
+        "type": "integer"
+      },
+      "review_count": {
+        "title": "Review Count",
+        "type": "integer"
+      },
+      "opening_impact": {
+        "items": {
+          "$ref": "#/$defs/OpeningImpact"
+        },
+        "title": "Opening Impact",
+        "type": "array"
+      }
+    },
+    "required": [
+      "closed_count",
+      "reopened_count",
+      "review_count",
+      "opening_impact"
+    ],
+    "title": "OpeningResult",
+    "type": "object"
+  },
   "SeriesReconcile": {
     "additionalProperties": false,
     "properties": {
@@ -23175,10 +23814,24 @@
               "rolling",
               "fixed",
               "calendar_week",
-              "calendar_month"
+              "calendar_month",
+              "date_set_occurrence"
             ],
             "title": "Window Alignment",
             "type": "string"
+          },
+          "date_set_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Date Set Id"
           },
           "window_anchor_on": {
             "anyOf": [
@@ -23305,6 +23958,27 @@
             ],
             "default": null,
             "title": "Proration Bounds"
+          },
+          "relief_date_set_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Relief Date Set Id",
+            "x-applies-to": {
+              "proration_bounds": [
+                "both"
+              ],
+              "workload_mode": [
+                "exact"
+              ]
+            }
           },
           "exclude_fixed_schedule": {
             "default": false,
@@ -26846,10 +27520,24 @@
               "calendar_month",
               "rolling",
               "fixed",
-              "block"
+              "block",
+              "date_set_occurrence"
             ],
             "title": "Kind",
             "type": "string"
+          },
+          "date_set_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Date Set Id"
           },
           "days": {
             "anyOf": [
@@ -34334,7 +35022,8 @@
               "off_duty",
               "leave",
               "rotation_calendar_closed",
-              "calendar_closed"
+              "calendar_closed",
+              "workload_relief"
             ],
             "title": "Reason",
             "type": "string"
@@ -44993,10 +45682,24 @@
               "calendar_month",
               "rolling",
               "fixed",
-              "block"
+              "block",
+              "date_set_occurrence"
             ],
             "title": "Kind",
             "type": "string"
+          },
+          "date_set_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Date Set Id"
           },
           "days": {
             "anyOf": [
@@ -47671,10 +48374,24 @@
               "calendar_month",
               "rolling",
               "fixed",
-              "block"
+              "block",
+              "date_set_occurrence"
             ],
             "title": "Kind",
             "type": "string"
+          },
+          "date_set_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Date Set Id"
           },
           "days": {
             "anyOf": [
@@ -48090,10 +48807,24 @@
               "calendar_month",
               "rolling",
               "fixed",
-              "block"
+              "block",
+              "date_set_occurrence"
             ],
             "title": "Kind",
             "type": "string"
+          },
+          "date_set_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Date Set Id"
           },
           "days": {
             "anyOf": [
@@ -72992,10 +73723,24 @@
               "calendar_month",
               "rolling",
               "fixed",
-              "block"
+              "block",
+              "date_set_occurrence"
             ],
             "title": "Kind",
             "type": "string"
+          },
+          "date_set_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Date Set Id"
           },
           "days": {
             "anyOf": [
@@ -74336,10 +75081,24 @@
               "calendar_month",
               "rolling",
               "fixed",
-              "block"
+              "block",
+              "date_set_occurrence"
             ],
             "title": "Kind",
             "type": "string"
+          },
+          "date_set_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Date Set Id"
           },
           "days": {
             "anyOf": [
@@ -95620,7 +96379,8 @@
               "off_duty",
               "leave",
               "rotation_calendar_closed",
-              "calendar_closed"
+              "calendar_closed",
+              "workload_relief"
             ],
             "title": "Reason",
             "type": "string"
@@ -97305,7 +98065,8 @@
               "off_duty",
               "leave",
               "rotation_calendar_closed",
-              "calendar_closed"
+              "calendar_closed",
+              "workload_relief"
             ],
             "title": "Reason",
             "type": "string"
@@ -99499,7 +100260,8 @@
               "off_duty",
               "leave",
               "rotation_calendar_closed",
-              "calendar_closed"
+              "calendar_closed",
+              "workload_relief"
             ],
             "title": "Reason",
             "type": "string"
@@ -100937,7 +101699,8 @@
               "off_duty",
               "leave",
               "rotation_calendar_closed",
-              "calendar_closed"
+              "calendar_closed",
+              "workload_relief"
             ],
             "title": "Reason",
             "type": "string"
@@ -113960,10 +114723,24 @@
               "calendar_month",
               "rolling",
               "fixed",
-              "block"
+              "block",
+              "date_set_occurrence"
             ],
             "title": "Kind",
             "type": "string"
+          },
+          "date_set_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Date Set Id"
           },
           "days": {
             "anyOf": [
@@ -115367,10 +116144,24 @@
               "calendar_month",
               "rolling",
               "fixed",
-              "block"
+              "block",
+              "date_set_occurrence"
             ],
             "title": "Kind",
             "type": "string"
+          },
+          "date_set_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Date Set Id"
           },
           "days": {
             "anyOf": [
@@ -130570,10 +131361,24 @@
               "calendar_month",
               "rolling",
               "fixed",
-              "block"
+              "block",
+              "date_set_occurrence"
             ],
             "title": "Kind",
             "type": "string"
+          },
+          "date_set_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Date Set Id"
           },
           "days": {
             "anyOf": [
@@ -133101,10 +133906,24 @@
               "calendar_month",
               "rolling",
               "fixed",
-              "block"
+              "block",
+              "date_set_occurrence"
             ],
             "title": "Kind",
             "type": "string"
+          },
+          "date_set_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Date Set Id"
           },
           "days": {
             "anyOf": [
@@ -139657,10 +140476,24 @@
               "calendar_month",
               "rolling",
               "fixed",
-              "block"
+              "block",
+              "date_set_occurrence"
             ],
             "title": "Kind",
             "type": "string"
+          },
+          "date_set_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Date Set Id"
           },
           "days": {
             "anyOf": [

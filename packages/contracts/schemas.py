@@ -3804,7 +3804,7 @@ QuotaWorkloadMode = Literal['exact']
 # Writer activation: admission, the catalogue's line settings and the editor offer opt-in exact workloads and
 # per-bound proration policies. Can still be toggled off in tests or rollback checks via QUOTA_PRORATION_WRITES.
 QUOTA_PRORATION_WRITES = True
-QUOTA_PRORATION_FIELDS = ('workload_mode', 'proration_bounds')
+QUOTA_PRORATION_FIELDS = ('workload_mode', 'proration_bounds', 'relief_date_set_id')
 QUOTA_PRORATION_READ_ONLY = ('Exact workloads and bound proration policies are read-only in this version; '
                              'keep the existing quota settings')
 
@@ -3861,6 +3861,22 @@ def _optional_setting(**bounds):
     return Field(default=None, exclude_if=lambda value: value is None, **bounds)
 
 
+def workload_relief_issue(rule, *, dated=False, replaced=False):
+    """One admission rule for direct, catalogue and already expanded quota settings."""
+    if rule.get('relief_date_set_id') is None:
+        return None
+    if rule.get('window_alignment') == 'date_set_occurrence' or rule.get('date_set_id') is not None:
+        return 'Use separate rules for workload relief and per-occurrence duties. Both can use the same date set'
+    if (rule.get('workload_mode') != 'exact' or rule.get('proration_bounds') != 'both'
+            or rule.get('overtime') != 'exclude' or rule.get('adjust_mode') or rule.get('amount') == 0):
+        return 'Workload relief needs a positive exact regular workload with both bounds adjusted'
+    if rule.get('proration_basis') == 'eligible_duty_days':
+        return 'Workload relief cannot use eligible duty days because qualification requires scheduled duties'
+    if dated or replaced:
+        return 'Workload relief cannot be combined with date filters or replacements'
+    return None
+
+
 class BlockQuota(Schema):
     """A department-owned block commitment or recurring calendar limit, never a payroll entitlement."""
     kind: Literal["block_quota"]
@@ -3881,7 +3897,8 @@ class BlockQuota(Schema):
     window_days: int | None = Field(default=None, ge=1, le=BLOCK_QUOTA_MAX_DAYS, strict=True)
     # rolling: every run of window_days in a row; fixed: back-to-back blocks of window_days from starts_on;
     # calendar_week / calendar_month: each week (from the department's first weekday) or month, cut at the rule's dates.
-    window_alignment: Literal["rolling", "fixed", "calendar_week", "calendar_month"] = "rolling"
+    window_alignment: Literal["rolling", "fixed", "calendar_week", "calendar_month", "date_set_occurrence"] = "rolling"
+    date_set_id: ID | None = _optional_setting()
     window_anchor_on: date | None = None
     prorate_partial_windows: bool = False
     prorate_department_days: bool = False
@@ -3897,6 +3914,8 @@ class BlockQuota(Schema):
     # Opt-in per-bound proration: which bounds a partial period prorates, rounded by `rounding`, counting published
     # work in the planned part of the period once. Absent: the legacy reading.
     proration_bounds: QuotaProrationBounds | None = Field(default=None, exclude_if=lambda value: value is None)
+    relief_date_set_id: ID | None = _optional_setting(
+        json_schema_extra={'x-applies-to': {'workload_mode': ['exact'], 'proration_bounds': ['both']}})
     # Opt-in exclusion of fixed-schedule employees (`usual_assignees_fixed`) from generic quota enforcement
     # while keeping their own explicit workbook/fixed quotas audited.
     exclude_fixed_schedule: bool = Field(default=False, exclude_if=lambda value: not value)
@@ -3911,6 +3930,17 @@ class BlockQuota(Schema):
 
     @model_validator(mode="after")
     def bounded_meaning(self):
+        if self.relief_date_set_id is not None and (issue := workload_relief_issue(self.model_dump())):
+            raise quota_setting_error('relief_date_set_id', issue)
+        occurrence = self.window_alignment == 'date_set_occurrence'
+        if occurrence != (self.date_set_id is not None):
+            raise quota_setting_error('date_set_id', 'Choose a date set only when counting per date-set occurrence')
+        if occurrence:
+            if self.metric != 'duties' or self.comparison == 'target' or self.target_amount is not None:
+                raise ValueError('Count duties per occurrence with a minimum or maximum, without a separate target')
+            if (self.window_days or self.prorate_department_days or self.proration_bounds not in (None, 'none')
+                    or self.proration_basis != DEFAULT_QUOTA_PRORATION_BASIS or self.proration_weekdays or self.adjust_mode):
+                raise ValueError('Each occurrence has its own dates and fixed bounds. Clear day counts, proration and adjustments')
         self.explicit_proration_errors()
         self.adjustment_errors()
         length = (self.ends_on - self.starts_on).days if self.ends_on else None
@@ -4715,7 +4745,8 @@ if set(COMBINING_OPERATOR_BY_KIND) != set(get_args(PrimitiveKind)):
 
 
 class WorkloadPeriod(Schema):
-    kind: Literal['day', 'calendar_week', 'calendar_month', 'rolling', 'fixed', 'block']
+    kind: Literal['day', 'calendar_week', 'calendar_month', 'rolling', 'fixed', 'block', 'date_set_occurrence']
+    date_set_id: ID | None = _optional_setting()
     days: int | None = Field(default=None, ge=1, le=BLOCK_QUOTA_MAX_DAYS, strict=True)
     starts_on: date | None = None
     ends_on: date | None = None
@@ -4725,6 +4756,8 @@ class WorkloadPeriod(Schema):
 
     @model_validator(mode='after')
     def configured(self):
+        if (self.kind == 'date_set_occurrence') != (self.date_set_id is not None):
+            raise ValueError('Choose a date set only when counting per date-set occurrence')
         if (self.kind in ('rolling', 'fixed')) != (self.days is not None):
             raise ValueError('Only rolling/fixed periods take a required number of days')
         if self.starts_on and self.ends_on and self.ends_on <= self.starts_on:
@@ -5958,6 +5991,12 @@ class PolicyDefinition(Schema):
             if (isinstance(self.rule, BlockQuota) and self.rule.model_fields_set.intersection(QUOTA_PRORATION_FIELDS)
                     or isinstance(self.rule, CatalogueRule) and has_quota_policy(self.rule.model_dump())):
                 raise ValueError(QUOTA_PRORATION_READ_ONLY)
+        if isinstance(self.rule, BlockQuota) and self.rule.relief_date_set_id is not None:
+            if issue := workload_relief_issue(
+                    self.rule.model_dump(),
+                    dated=bool(self.scope.conditions and self.scope.conditions.fields() & {'date', 'date_set_ids'}),
+                    replaced=bool(self.overrides or self.per_person)):
+                raise ValueError(issue)
         if isinstance(self.rule, BlockQuota) and self.rule.workload_mode == 'exact':
             if self.severity != 'mandatory':
                 raise ValueError('An exact workload binds both bounds; make it mandatory, or use a minimum or '
@@ -6503,7 +6542,7 @@ FindingCauseCode = Literal['no_candidate_sessions', 'no_eligible_people', 'capac
 
 QuotaProrationStatus = Literal['full', 'prorated', 'zero', 'fixed']
 QuotaExcludedDateReason = Literal['outside_planned_period', 'not_a_member', 'out_of_scope', 'rotation_away', 'off_duty',
-                                  'leave', 'rotation_calendar_closed', 'calendar_closed']
+                                  'leave', 'rotation_calendar_closed', 'calendar_closed', 'workload_relief']
 
 
 class QuotaExcludedDate(Schema):
@@ -9852,6 +9891,57 @@ class ProgrammeEligibilityInput(Schema):
         if len(set(self.person_ids)) != len(self.person_ids) or len(set(self.service_ids)) != len(self.service_ids):
             raise ValueError("People and services must be unique")
         return self
+
+
+class OpeningReconcile(Schema):
+    """One shared calendar rule across the draft, in local occurrence dates [from_on, until_on)."""
+    workspace_id: ID
+    calendar_id: ID
+    date_set_id: ID
+    from_on: date
+    until_on: date
+    reason: Reason
+
+
+class OpeningParticipant(Schema):
+    person_id: ID
+    source: str | None
+    fixed: bool
+
+
+class OpeningImpact(Schema):
+    shift_id: ID | None
+    series_id: ID | None
+    occurrence_on: date | None
+    calendar_id: ID
+    date_set_id: ID
+    start: datetime
+    end: datetime
+    action: Literal['close', 'reopen', 'review', 'unchanged']
+    reasons: list[Literal['ASSIGNMENT_FIXED', 'ASSIGNMENT_LOCKED', 'SERIES_MODIFIED', 'SERIES_LINEAGE_UNKNOWN',
+                          'SERIES_CHANGED', 'OTHER_CLOSURE', 'APPROVAL', 'EXCEPTION', 'CLOSURE_DISALLOWED_BY_POLICY',
+                          'REOPEN_UNSAFE', 'CALENDAR_CLOSED']]
+    participants: list[OpeningParticipant]
+
+
+class OpeningCounts(Schema):
+    closed_count: int
+    reopened_count: int
+    review_count: int
+
+
+class OpeningPreview(Schema):
+    preview: Literal[True]
+    committed: Literal[False]
+    source_revision: int
+    source_fingerprint: str
+    opening_impact: list[OpeningImpact]
+    counts: OpeningCounts
+    validation: dict[str, Any]
+
+
+class OpeningResult(OpeningCounts):
+    opening_impact: list[OpeningImpact]
 
 
 class SeriesReconcile(Schema):

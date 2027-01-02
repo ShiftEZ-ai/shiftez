@@ -786,6 +786,7 @@ def _strictness_qualifier(kind, rule):
             str(rule.get('starts_on') or ''),
             str(rule.get('ends_on') or ''),
             rule.get('window_alignment') or 'rolling',
+            rule.get('date_set_id'),
             rule.get('window_days'),
             str(rule.get('window_anchor_on') or ''),
             bool(rule.get('repeat')),
@@ -803,6 +804,7 @@ def _strictness_qualifier(kind, rule):
             rule.get('weekend_days'),
             # An explicit proration policy resolves amounts differently: never one scalar with a legacy copy.
             rule.get('workload_mode'),
+            rule.get('relief_date_set_id'),
             rule.get('proration_bounds'),
             rule.get('rounding') if rule.get('proration_bounds') is not None else None,
         )
@@ -4281,7 +4283,7 @@ def _quota_block(rule, line):
 
 
 def _repeats(block):
-    return block.get('window_alignment', 'rolling') in ('fixed', 'calendar_week', 'calendar_month') or bool(block.get('window_days'))
+    return block.get('window_alignment', 'rolling') in ('fixed', 'calendar_week', 'calendar_month', 'date_set_occurrence') or bool(block.get('window_days'))
 
 
 def _line_with_block(rule, line, start, own_block_start):

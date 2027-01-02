@@ -2689,9 +2689,10 @@ def _session_cache_for(index, policies):
 
 def supervision_plan(index, shift, kept, candidate, info, *, selected=None, retain=False, resolution_keys=None,
                      require_proposal=False, quota_scope=None, check_quota_baseline=None, choices_only=False, arranged=None,
-                     incremental_balance=None, quota_safe_fn=None, policy_scope=None):
+                     incremental_balance=None, quota_safe_fn=None, policy_scope=None, prepared_pool=None):
     """One named association, checked in the complete roster; never move any other seat. `arranged`: the possible
-    supervisors, each with the other seats as `pairings` found them to work together."""
+    supervisors, each with the other seats as `pairings` found them to work together. `prepared_pool` supplies only
+    the trainee intervals and their common pool for this proposal, never the result of a pairing trial."""
     from packages.domain.conditions import EvaluationSnapshot, snapshot_with_token
     from packages.domain.feasibility import compare_findings
     from packages.domain.validation import coverage_boundary_inputs, trainee_intervals, policy_applies, PERSON_ROWS
@@ -2699,7 +2700,7 @@ def supervision_plan(index, shift, kept, candidate, info, *, selected=None, reta
     from packages.domain.time import aware, zone_info
     from datetime import timedelta
     data = index['fast']
-    intervals = trainee_intervals(data, shift, candidate)
+    intervals, pool = prepared_pool if prepared_pool is not None else (trainee_intervals(data, shift, candidate), None)
     if not intervals:
         return None
     if policy_scope is None:
@@ -2868,7 +2869,9 @@ def supervision_plan(index, shift, kept, candidate, info, *, selected=None, reta
     choices = []
     if not retain:
         # Same attendance, eligibility, restrictions, grant and independent-commitment helpers as validation.
-        supervisors = set(arranged or supervisor_pool(index, data, shift, kept, intervals)) - {candidate['person_id']}
+        if pool is None:
+            pool = arranged or supervisor_pool(index, data, shift, kept, intervals)
+        supervisors = set(pool) - {candidate['person_id']}
         from packages.domain.supervision_levelling import levelled_order, session_spread_policies
         balanced = any(session_spread_policies(
             data['policies'],

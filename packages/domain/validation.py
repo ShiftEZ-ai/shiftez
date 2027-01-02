@@ -122,6 +122,7 @@ from .request_leave_provenance import (
 # 158: exact regular workload exemptions use nominal days and skip exempt credits (#6248).
 # 159: count duties once per date-set occurrence (#6248).
 # 160: allocate separate credits only for opted-in occurrence minima (#6248).
+# 166: recheck weekly hours split by rank, programme or skill changes at midnight (#5398).
 # 163: bind paired duty windows to verified full-window leave (#6248).
 ENGINE_VERSION = "manual-core-163"
 STAFFING_RULE_KINDS = frozenset({'minimum_cover', 'maximum_participants'})

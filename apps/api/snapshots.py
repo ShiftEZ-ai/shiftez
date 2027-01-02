@@ -3964,7 +3964,7 @@ def _domain_snapshot_cached(db, workspace, *args, edit_sources=None, _known_own_
                                          'include_fairness', 'include_objectives', 'include_fairness_history',
                                          'include_manifest', 'include_manifest_sources', 'include_external'} or value is None
                                  for key, value in kwargs.items())
-    prepared_kinds = {'shift.update', 'workspace.undo', 'workspace.redo', 'job.create',
+    prepared_kinds = {'shift.create', 'shift.update', 'workspace.undo', 'workspace.redo', 'job.create',
                       'publication.change', 'publication.change.undo'}
     if (supported and state and state.get('kind') in prepared_kinds
             and not db.info.get('_cold_publication_workspace')):
@@ -3991,7 +3991,10 @@ def _domain_snapshot_cached(db, workspace, *args, edit_sources=None, _known_own_
             value = pickle.loads(cached[1])
             budget()
             return value
-        if state['replay'] and state['kind'] == 'job.create':
+        if state['replay'] and state['kind'] in {'job.create', 'shift.create'}:
+            # A new duty decides on current inputs: its checks refuse it below if what they read has changed.
+            if _known_own_shifts is not None and 'own_shifts' not in kwargs:
+                kwargs = {**kwargs, 'own_shifts': _known_own_shifts, 'complete_own_shifts': True}
             return _domain_snapshot(db, workspace, *args, **kwargs)
         from .errors import require
         require(not state['replay'], 'STALE_INPUTS',

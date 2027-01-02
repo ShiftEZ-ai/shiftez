@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
-"""Remove private rule metadata through additive, audited revisions; dry-run by default.
+"""Repair rule metadata or backfill quota calendars, dry-run by default.
 
 Run with the environment's DATABASE_URL, --department <id> and --as <admin>.
 Apply only after reviewing the dry-run: --apply --reason "Approved metadata repair".
 Historical definitions, conversion evidence and publications are never rewritten.
+
+Use --quota-calendars --organisation <id> for calendar backfill alone. The
+approved inline settings remain authoritative while previous readers are in use.
 """
 import argparse
 import json
@@ -16,7 +19,7 @@ from pydantic import ValidationError  # noqa: E402
 from sqlalchemy import select  # noqa: E402
 from apps.api import live, models as m  # noqa: E402
 from apps.api.auth import require_role  # noqa: E402
-from apps.api.db import make_engine, transaction  # noqa: E402
+from apps.api.db import make_engine, organisation_engine, transaction  # noqa: E402
 from apps.api.errors import Problem, require  # noqa: E402
 from apps.api.serialization import record  # noqa: E402
 from apps.api.services.common import bump_inputs, history_many  # noqa: E402
@@ -29,12 +32,16 @@ from packages.domain.rule_serialization import stored_definition  # noqa: E402
 from scripts.group_rules import actor_for  # noqa: E402
 
 
-def repair(db, actor, *, apply=False, reason=''):
-    """Caller holds the application write lock when applying; all validation precedes writes."""
+def _require_repair(db, actor, apply, reason):
     require_role(actor, 'admin')
     identity = db.get(m.Identity, actor.identity_id)
     require(identity is not None and not identity.disabled, 'ACCESS_REVOKED', 'An enabled admin is required', 403)
     require(not apply or 3 <= len(reason.strip()) <= 400, 'REASON_REQUIRED', 'Supply a repair reason of 3 to 400 characters')
+
+
+def repair(db, actor, *, apply=False, reason=''):
+    """Caller holds the application write lock when applying; all validation precedes writes."""
+    _require_repair(db, actor, apply, reason)
     rows = list(db.scalars(select(m.Policy).where(m.Policy.department_id == actor.department_id).order_by(m.Policy.id)))
     changes = [(row, stored_definition(row.definition)) for row in rows]
     changes = [(row, definition) for row, definition in changes if definition != row.definition]
@@ -90,7 +97,19 @@ def repair(db, actor, *, apply=False, reason=''):
     return result
 
 
-def run(engine, who, department, *, apply=False, reason=''):
+def run(engine, who, department, *, apply=False, reason='', quota_calendars=False, organisation=None):
+    if quota_calendars:
+        from apps.api.schema import require_current_schema
+        from apps.api.services.accounting_calendars import backfill_quota_calendars
+        require(organisation and department, 'SCOPE_REQUIRED', 'Specify the organisation and department IDs')
+        with transaction(organisation_engine(engine, organisation), write=apply) as db:
+            require_current_schema(db)
+            require(db.scalar(select(m.Department.id).where(
+                m.Department.id == department, m.Department.organisation_id == organisation)),
+                'NOT_FOUND', 'Department not found', 404)
+            actor = actor_for(db, who, department)
+            _require_repair(db, actor, apply, reason)
+            return backfill_quota_calendars(db, actor, apply=apply, reason=reason)
     with transaction(engine, write=apply) as db:
         return repair(db, actor_for(db, who, department), apply=apply, reason=reason)
 
@@ -100,15 +119,20 @@ def main():
     parser.add_argument('--database-url', default=secret_from_env('DATABASE_URL', ''))
     parser.add_argument('--as', dest='who', required=True, help='Existing enabled department admin identity')
     parser.add_argument('--department', required=True, help='Exact department id; repair never crosses this boundary')
-    parser.add_argument('--apply', action='store_true', help='Append clean revisions (default: read-only dry-run)')
+    parser.add_argument('--quota-calendars', action='store_true', help='Only backfill active rule calendars')
+    parser.add_argument('--organisation', help='Exact organisation id for --quota-calendars')
+    parser.add_argument('--apply', action='store_true', help='Commit the repair (default: read-only dry-run)')
     parser.add_argument('--reason', default='')
     args = parser.parse_args()
     if not args.database_url:
         parser.error('Set DATABASE_URL or supply --database-url')
+    if args.quota_calendars != bool(args.organisation):
+        parser.error('Use --quota-calendars and --organisation together')
     engine = make_engine(args.database_url)
     try:
         try:
-            result = run(engine, args.who, args.department, apply=args.apply, reason=args.reason)
+            result = run(engine, args.who, args.department, apply=args.apply, reason=args.reason,
+                         quota_calendars=args.quota_calendars, organisation=args.organisation)
         except Problem as error:
             parser.exit(2, f'{error.code}: {error.message}\n')
         print(json.dumps(result, indent=2))

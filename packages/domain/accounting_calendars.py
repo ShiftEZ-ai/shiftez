@@ -7,6 +7,7 @@ predicates, so a date set has one meaning for every caller.
 from __future__ import annotations
 
 from bisect import bisect_right
+from collections import Counter
 from dataclasses import dataclass, fields
 from datetime import date, datetime, timedelta
 from collections.abc import Iterable, Mapping, Sequence
@@ -252,6 +253,62 @@ def calendar_from_legacy_block_quota(settings: Mapping, *, id: str = "legacy-blo
                               planning_cadence=planning_cadence, cycle_days=days, anchor_on=anchor,
                               payroll_calendar_id=_legacy_values(settings, "payroll_calendar_id"),
                               effective_from=effective_from, effective_to=effective_to, revision=revision)
+
+
+def quota_cadence_key(calendar: AccountingCalendar) -> tuple:
+    """Equivalent cycles may name different occurrences of the same boundary."""
+    phase = None
+    if calendar.kind == 'fixed_cycle':
+        phase = (calendar.cycle_days, calendar.anchor_on.toordinal() % calendar.cycle_days)
+    elif calendar.kind == 'weekly':
+        phase = calendar.week_start
+    return calendar.organisation_id, calendar.department_id, calendar.timezone, calendar.kind, phase
+
+
+def permanent_quota_calendars(rows, organisation_id, department_id):
+    """Only an all-time local row is independent of inherited and future transitions."""
+    by_cadence = {}
+    local = [row for row in rows if row.get('organisation_id') == organisation_id
+             and row.get('department_id') == department_id]
+    counts = Counter(row['slug'] for row in local)
+    for row in local:
+        if row.get('effective_to') is not None:
+            continue
+        calendar = AccountingCalendar(**calendar_values(row))
+        if calendar.effective_from == date.min:
+            if counts[calendar.slug] != 1:
+                raise ValueError('Overlapping effective ranges for permanent accounting calendar')
+            key = quota_cadence_key(calendar)
+            if key not in by_cadence or calendar.id < by_cadence[key].id:
+                by_cadence[key] = calendar
+    return by_cadence
+
+
+def legacy_quota_calendar(policy, organisation):
+    """Read a primitive quota after catalogue defaults and personal overrides have been resolved."""
+    rule = policy['definition']['rule']
+    alignment = rule.get('window_alignment', 'rolling')
+    if (rule['kind'] != 'block_quota' or rule.get('accounting_calendar_id') or alignment == 'rolling'
+            or rule.get('prorate_department_days')):
+        return None
+    settings = {'window_alignment': alignment, 'window_days': rule.get('window_days')}
+    if alignment == 'fixed':
+        settings['window_anchor_on'] = quota_anchor(policy)
+    return calendar_from_legacy_block_quota(
+        settings, organisation_id=organisation['id'], department_id=policy['department_id'],
+        timezone=organisation['timezone'], week_start=organisation['week_start'])
+
+
+def quota_anchor(policy):
+    """A clipped catalogue line still counts from the original block's first day."""
+    rule = policy['definition']['rule']
+    if rule.get('window_anchor_on'):
+        return rule['window_anchor_on']
+    if policy.get('_quota_full_window'):
+        return policy['_quota_full_window'][0]
+    if rule.get('repeat') and '_counted_scope' not in policy and policy.get('starts_on'):
+        return max(str(rule['starts_on']), str(policy['starts_on']))
+    return rule['starts_on']
 
 
 def resolve_rule_accounting_calendar(rule, resolver, organisation_id, department_id, day):

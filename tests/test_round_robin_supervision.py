@@ -135,3 +135,31 @@ def test_advisory_session_spread_scopes_supervisor_conditions_in_cp_sat(h):
     assert result['compiled_component_values']['rules'] == pytest.approx(
         scored['components']['rules']['value'], abs=1e-4,
     )
+
+
+def test_restricted_rounds_can_reassign_a_required_place_without_losing_it():
+    eligible = dict(enumerate(('B', 'AB', 'A', 'A', 'CD', 'CD')))
+    result = round_robin_pairing(eligible, 'ABCD', eligible=eligible)
+    assert result['reason'] is None
+    assert result['counts'] == {'A': 2, 'B': 2, 'C': 1, 'D': 1}
+    assert result['assignment'].keys() == eligible.keys()
+    assert all(sid in eligible[tid] for tid, sid in result['assignment'].items())
+
+
+def test_restricted_matching_does_not_recurse_per_trainee():
+    eligible = {(str(i), 't'): ('A',) for i in range(1335)}
+    eligible['last', 't'] = ('A', 'B')
+    finding = round_robin_finding(eligible, 'AB', dict.fromkeys(eligible, 'A'), eligible=eligible)
+    assert finding['actual'] == {'A': 1336, 'B': 0}
+    assert finding['expected'] == {'A': 1335, 'B': 1}
+    assert finding['reason'] == 'infeasible_imbalance'
+
+
+def test_restricted_matching_respects_unequal_capacities_and_zero_places():
+    eligible = {'t1': 'AB', 't2': 'AC', 't3': 'BC'}
+    result = round_robin_pairing(eligible, 'ABC', eligible=eligible, capacities={'A': 0, 'B': 2, 'C': 1})
+    assert result['assignment'] == {'t1': 'B', 't2': 'C', 't3': 'B'}
+    assert result['counts'] == {'A': 0, 'B': 2, 'C': 1}
+    assert result['reason'] == 'infeasible_imbalance'
+    blocked = round_robin_pairing(eligible, 'ABC', eligible=eligible, capacities={'A': 0, 'B': 3, 'C': 0})
+    assert blocked['reason'] == 'infeasible_capacity' and not blocked['assignment']

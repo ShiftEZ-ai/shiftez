@@ -78,6 +78,21 @@ def round_robin_pairing(trainees, supervisors, *, eligible=None, capacities=None
     return result
 
 
+def round_robin_violation(total, actual, *, invalid=()):
+    """Check the observed loads, including every eligible supervisor with zero turns."""
+    assigned = sum(actual.values())
+    maximum = max(actual.values(), default=0)
+    minimum = min(actual.values(), default=0)
+    if assigned == total and not invalid and maximum - minimum <= 1:
+        return None
+    reason = 'unpaired' if assigned < total else 'imbalance'
+    return {'trainees': total, 'supervisors': len(actual), 'assigned': assigned,
+            'missing': total - assigned, 'actual': actual, 'eligible_supervisors': list(actual),
+            'maximum': maximum, 'minimum': minimum, 'maximum_gap': 1,
+            'reason': 'ineligible_assignment' if invalid else reason,
+            'ineligible_trainee_ids': sorted(invalid)}
+
+
 def round_robin_finding(trainees, supervisors, assignments, *, eligible=None, capacities=None, tie_breaker=None):  # noqa: E501
     """Return a structured mandatory round-robin violation, or ``None`` when met."""
     supervisors = sorted(set(supervisors), key=(tie_breaker if callable(tie_breaker)
@@ -87,33 +102,23 @@ def round_robin_finding(trainees, supervisors, assignments, *, eligible=None, ca
     scoped_assignments = {tid: assignments.get(tid) for tid in trainees}
     counts = Counter(scoped_assignments.values())
     actual = {sid: counts[sid] for sid in supervisors}
-    assigned = sum(actual.values())
-    expected = round_robin_pairing(trainees, supervisors, eligible=eligible, capacities=capacities,  # noqa: E501
-                                   tie_breaker=tie_breaker)
-    maximum = max(actual.values(), default=0)
-    minimum = min(actual.values(), default=0)
-    invalid = {tid for tid, sid in scoped_assignments.items()
-               if sid is not None and sid not in eligible.get(tid, set())}
-    if assigned == len(trainees) and not invalid and maximum - minimum <= 1:
+    invalid = {tid for tid, sid in scoped_assignments.items() if sid is not None and sid not in eligible[tid]}
+    detail = round_robin_violation(len(trainees), actual, invalid=invalid)
+    if detail is None:
         return None
-    reason = 'unpaired' if assigned < len(trainees) else 'imbalance'
-    if invalid:
-        reason = 'ineligible_assignment'
-    if expected['reason'] is not None and reason != 'unpaired':
-        reason = expected['reason']
-    return {'trainees': len(trainees), 'supervisors': len(supervisors), 'assigned': assigned,  # noqa: E501
-            'missing': len(trainees) - assigned, 'actual': actual, 'eligible_supervisors': supervisors,  # noqa: E501
-            'maximum': maximum, 'minimum': minimum, 'maximum_gap': 1, 'reason': reason,
-            'ineligible_trainee_ids': sorted(invalid),
-            'expected': expected.get('counts', {}), 'expected_maximum': expected.get('maximum', 0),  # noqa: E501
-            'expected_minimum': expected.get('minimum', 0)}
+    expected = round_robin_pairing(trainees, supervisors, eligible=eligible, capacities=capacities,
+                                   tie_breaker=tie_breaker)
+    if expected['reason'] is not None and detail['reason'] != 'unpaired':
+        detail['reason'] = expected['reason']
+    return {**detail, 'expected': expected['counts'], 'expected_maximum': expected['maximum'],
+            'expected_minimum': expected['minimum']}
 
 
 def levelled_pairing(trainees, supervisors, *, eligible=None, capacities=None, tie_breaker=None):  # noqa: E501
     """Return a deterministic min-max trainee assignment for one session.
 
-    ``eligible`` maps each trainee to the supervisors they may use.  Empty or
-    missing entries mean every supervisor.  ``capacities`` is per supervisor;
+    ``eligible`` maps each trainee to the supervisors they may use.  Missing
+    entries mean every supervisor. An empty set means none.  ``capacities`` is per supervisor;
     omitted capacities are unbounded for this session.  A result always has
     ``assignment`` and ``counts``; ``reason`` is ``None`` when every trainee
     was assigned, otherwise it explains why a levelled assignment is not
@@ -147,88 +152,58 @@ def levelled_pairing(trainees, supervisors, *, eligible=None, capacities=None, t
         return {'assignment': assignment, 'counts': counts, 'maximum': max(counts.values(), default=0),
                 'minimum': min(counts.values(), default=0), 'reason': None}
 
-    # An augmenting-path matching over capacity slots is linear in the tiny session-sized
-    # graph and avoids adding one CP-SAT objective term per trainee.
-    def match(limit, minimum=0):
-        slots = [(sid, slot) for sid in supervisors for slot in range(min(limit, capacities[sid]))]
-        required = [(sid, slot) for sid in supervisors for slot in range(min(minimum, capacities[sid]))]
-        if len(slots) < len(trainees) or len(required) > len(trainees):
-            return None
-        owner = {}
-        required_set = set(required)
+    # A trainee supplies one unit to an eligible supervisor. The only route
+    # around the minimum places can carry exactly the remaining turns, so
+    # a full flow proves both bounds simultaneously, even after reassignment.
+    from ortools.graph.python.max_flow import SimpleMaxFlow
 
-        # First match each lower-bound slot to a distinct trainee.  Keeping
-        # this pass separate means a later augmenting path can never empty a
-        # slot that established the requested minimum load.
-        def claim_required(key, seen):
-            for tid in trainees:
-                if tid in seen or key[0] not in allowed[tid]:
-                    continue
-                seen.add(tid)
-                old = next((slot for slot, owner_id in owner.items() if owner_id == tid), None)
-                if old is None or claim_required(old, seen):
-                    owner[key] = tid
-                    return True
-            return False
+    source, sink, extra = 0, 1, 2
+    nodes = {sid: i for i, sid in enumerate(supervisors, 3)}
+    flow = SimpleMaxFlow()
+    pair_arcs = {}
+    for node, tid in enumerate(trainees, 3 + len(nodes)):
+        flow.add_arc_with_capacity(source, node, 1)
+        for sid in sorted(allowed[tid], key=nodes.get):
+            pair_arcs[flow.add_arc_with_capacity(node, nodes[sid], 1)] = tid, sid
+    required = {sid: flow.add_arc_with_capacity(node, sink, 0) for sid, node in nodes.items()}
+    optional = {sid: flow.add_arc_with_capacity(node, extra, 0) for sid, node in nodes.items()}
+    remaining = flow.add_arc_with_capacity(extra, sink, 0)
 
-        # Fill lower-bound slots first. This makes the second objective
-        # (maximise the smallest load) explicit instead of relying on graph
-        # traversal order.
-        for key in required:
-            if not claim_required(key, set()):
-                return None
-
-        assigned = {tid: key for key, tid in owner.items()}
-
-        def move_trainee(tid, seen):
-            old = assigned.get(tid)
-            for sid in sorted(allowed[tid], key=order_key):
-                for slot in range(min(limit, capacities[sid])):
-                    key = sid, slot
-                    if key in seen or old in required_set and key not in required_set:
-                        continue
-                    seen.add(key)
-                    prior = owner.get(key)
-                    if prior == tid:
-                        return True
-                    if prior is not None and not move_trainee(prior, seen):
-                        continue
-                    if old is not None and owner.get(old) == tid:
-                        del owner[old]
-                    owner[key] = tid
-                    assigned[tid] = key
-                    return True
-            return False
-
-        # Constrained trainees first makes the result stable and leaves the
-        # widest choices for the later augmenting paths.
-        for tid in sorted(trainees, key=lambda item: (len(allowed[item]), item)):
-            if tid not in assigned and not move_trainee(tid, set()):
-                return None
-        return {tid: sid for (sid, _), tid in owner.items()}
+    def feasible(limit, minimum=0):
+        for sid in supervisors:
+            places = min(limit, capacities[sid])
+            if places < minimum:
+                return False
+            flow.set_arc_capacity(required[sid], minimum)
+            flow.set_arc_capacity(optional[sid], places - minimum)
+        flow.set_arc_capacity(remaining, len(trainees) - minimum * len(supervisors))
+        status = flow.solve(source, sink)
+        if status != flow.OPTIMAL:
+            raise RuntimeError(f'Supervision matching failed: {status}')
+        return flow.optimal_flow() == len(trainees)
 
     lower = max(1, (len(trainees) + len(supervisors) - 1) // len(supervisors))
-    upper = max((capacities[sid] for sid in supervisors), default=0)
+    upper = min(len(trainees), max(capacities[sid] for sid in supervisors))
     if upper < lower:
         return {'assignment': {}, 'counts': dict.fromkeys(supervisors, 0), 'maximum': 0, 'minimum': 0,
                 'reason': 'capacity'}
     while lower < upper:
         middle = (lower + upper) // 2
-        if match(middle) is None:
+        if not feasible(middle):
             lower = middle + 1
         else:
             upper = middle
     min_lower, min_upper = 0, min(len(trainees) // len(supervisors), lower)
     while min_lower < min_upper:
         middle = (min_lower + min_upper + 1) // 2
-        if match(lower, middle) is None:
+        if not feasible(lower, middle):
             min_upper = middle - 1
         else:
             min_lower = middle
-    assignment = match(lower, min_lower)
-    if assignment is None:
+    if not feasible(lower, min_lower):
         return {'assignment': {}, 'counts': dict.fromkeys(supervisors, 0), 'maximum': 0, 'minimum': 0,
                 'reason': 'capacity'}
+    assignment = {tid: sid for arc, (tid, sid) in pair_arcs.items() if flow.flow(arc)}
     counts = Counter(assignment.values())
     counts = {sid: counts.get(sid, 0) for sid in supervisors}
     return {'assignment': assignment, 'counts': counts, 'maximum': max(counts.values(), default=0),

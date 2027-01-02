@@ -121,6 +121,7 @@ from .request_leave_provenance import (
 # 157: recurring opportunity hints follow the date sets of the reviewed draft (#6248).
 # 158: exact regular workload exemptions use nominal days and skip exempt credits (#6248).
 # 159: count duties once per date-set occurrence (#6248).
+# 160: allocate separate credits only for opted-in occurrence minima (#6248).
 # 165: prorate fair-share expectations over the days each person is eligible (#4821).
 ENGINE_VERSION = "manual-core-165"
 STAFFING_RULE_KINDS = frozenset({'minimum_cover', 'maximum_participants'})
@@ -4000,9 +4001,12 @@ class SetupPolicies:
         return merged
 
     def __call__(self, shift, data=None):
+        return self.matching(shift, self.data if data is None else data, self.found)
+
+    def matching(self, shift, ctx, found):
+        """Query the policy index with the current evaluation's facts and setup answers."""
         s_type = shift['assignment_type_id']
         s_services = tuple(shift['service_ids'])
-        ctx = self.data if data is None else data
         projected = bool(shift.get('_date_projection'))
         if self.department_of is not None:
             department = self.department_of(ctx, shift)
@@ -4010,7 +4014,7 @@ class SetupPolicies:
         else:
             key = s_type, s_services, shift.get('location_id'), projected
             department = None
-        cached = self.found.get(key)
+        cached = found.get(key)
         if cached is not None:
             return cached
         if self.department_of is None:
@@ -4022,7 +4026,7 @@ class SetupPolicies:
                 candidates = sorted(list(candidates) + list(org_rows), key=lambda row: row[0]) if candidates else org_rows
         result = [policy for _, req_type, policy in candidates
                   if (not req_type or req_type == s_type) and not setup_excludes(ctx, policy, shift)]
-        self.found[key] = result
+        found[key] = result
         return result
 
 
@@ -5329,6 +5333,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
             'person_by_pid': p_person_by_pid,
         }
         if trial_cache is not None:
+            eval_pidx['setup_token'] = trial_cache.get('policy_setup_token')
             trial_cache['eval_policy_index'] = (policies, counted_policies, eval_pidx)
     policies_by_id = eval_pidx['policies_by_id']
     if trial_cache is not None and '_quota_policies' not in data:
@@ -5977,12 +5982,22 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
     # Every edit/allocation attempt calls evaluate again with a fresh cache.
     peer_cache = {}
 
-    # Restrictions in rule order, each with the only people it can apply to (most name one person): asked per participant.
-    restrictions = eval_pidx['restrictions']
-    restrictions_for = SetupPolicies(data, [p for p, _ in restrictions]) if restrictions else None
-    restriction_named_by_id = {id(p): named for p, named in restrictions}
+    from .weekly_rounds import round_report, strict_rules
+    # The index identifies both policy lists. Only views of the same immutable facts share
+    # preparation. Neither the trial snapshot nor its setup answers belong in the batch.
     staffing = eval_pidx['staffing']
-    staffing_for = SetupPolicies(data, staffing)
+    share_setup = incoming_token is not None and eval_pidx.get('setup_token') is incoming_token
+    if share_setup and 'setup' in eval_pidx:
+        restrictions_for, restriction_named_by_id, staffing_for, weekly = eval_pidx['setup']
+    else:
+        restrictions = eval_pidx['restrictions']
+        restrictions_for = SetupPolicies(None, [p for p, _ in restrictions]) if restrictions else None
+        restriction_named_by_id = {id(p): named for p, named in restrictions}
+        staffing_for = SetupPolicies(None, staffing)
+        weekly = strict_rules(policies)
+        if share_setup:
+            eval_pidx['setup'] = restrictions_for, restriction_named_by_id, staffing_for, weekly
+    restriction_setups, staffing_setups = {}, {}
     staffing_pf = {}
     is_eval_snap = type(data) is EvaluationSnapshot
     spread_policies = eval_pidx['spread_policies']
@@ -6121,7 +6136,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
                     if pb > r_hi:
                         r_hi = pb
             shift_restrictions = [
-                (rp, restriction_named_by_id[id(rp)]) for rp in restrictions_for(shift)
+                (rp, restriction_named_by_id[id(rp)]) for rp in restrictions_for.matching(shift, data, restriction_setups)
                 if within_dates(rp, r_lo, r_hi, zone)
                 and (rp['definition']['rule'].get('leave_buffer_days')
                      or restricted_intervals(data, rp, r_lo, r_hi))
@@ -6256,7 +6271,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
             planning_demand = max([0, *[max(r['minimum'], r.get('target') or 0) for r in applicable]])
             place_requirements = []
             found_before = len(findings)  # findings only grow: this segment's are the ones after
-            for policy in staffing_for(shift):
+            for policy in staffing_for.matching(shift, data, staffing_setups):
                 if not staffing_applies(data, policy, shift, a, b):
                     continue
                 rule = policy["definition"]["rule"]
@@ -6643,13 +6658,11 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
             and eval_pidx['has_sup_continuity']):
         from .supervision_continuity import evaluate_supervision_continuity
         evaluate_supervision_continuity(data, shifts, focus, counted_policies, add, check)
-    from .weekly_rounds import round_report, strict_rules
     # Partial edits, candidate trials and score passes are never proof of a
     # complete rota. A final check may also collect session parts for reuse.
     skip_rounds = data.get('_skip_rounds') if _skip_rounds is None else _skip_rounds
     trial = (partial is not None or session_cache is not None or trial_cache is not None
              or session_parts and skip_rounds is None)
-    weekly = strict_rules(policies)
     personal_parts = {}
     retained_people = (partial['previous'].get('_person_parts') if complete_partial else None)
     signatures = {pid: (frozenset(s['id'] for s, _, _, _ in entries if s['id'] in focus),

@@ -128,6 +128,9 @@ export const RANGE_NAMES:[SchedRange,string][]=[['day','Day'],['3days','3 days']
 export const UNIT:Record<SchedRange,string>={year:'year',month:'month','2weeks':'2 weeks',week:'week','3days':'3 days',day:'day',custom:'period'};
 /** Days a range moves by (Year and Month move by the calendar). A custom range is `days` long. */
 const STEP:Partial<Record<SchedRange,number>>={day:1,'3days':3,week:7,'2weeks':14};
+// Year needs day totals and source fingerprints, never the individual absence warnings.
+export const scheduleDaysPath=(first:string,end:string,view:'year'|'month'|'week')=>
+  `/api/schedule/days?start=${first}&end=${end}`+(view==='year'?'&include_warnings=false':'');
 /** The first day of the department's week holding `day` (organisation week_start: Monday 0 … Sunday 6). */
 export const weekOf=(day:string,weekStart:number)=>{const js=(weekStart+1)%7,dow=new Date(day+'T12:00:00Z').getUTCDay();return addDays(day,-((dow-js+7)%7));};
 /** Whether a ?shift= address that opens on its session's day says the session moved. A link to the session (Show on

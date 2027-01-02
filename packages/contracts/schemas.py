@@ -113,6 +113,7 @@ UNAVAILABLE_OUTCOME: dict[str, Literal['definite', 'unknown']] = {
     'SCORE_ISOLATION_UNAVAILABLE': 'definite',
     'SIGN_IN_SERVICE_UNAVAILABLE': 'unknown',
     'STATUS_UNAVAILABLE': 'definite',
+    'WEBHOOK_DNS_TIMEOUT': 'definite',
     'WEB_NOT_BUILT': 'definite',
 }
 # Live invalidation is intentionally a small reader-facing vocabulary. Writers map their domain change to one scope;
@@ -6409,6 +6410,19 @@ class LeaveSimulation(Schema):
 class LeaveImportLine(InstantInterval):
     person_id: ID
     leave_type_id: ID
+
+
+class LeaveReturnLine(Schema):
+    """A whole-day spreadsheet correction. Both last days are inclusive."""
+    row: int = Field(ge=1, strict=True)
+    staff_number: str = Field(min_length=1, max_length=80)
+    leave_type: str = Field(min_length=1, max_length=80)
+    first: date
+    last: date
+    action: Literal['amend', 'withdraw']
+    new_first: date | None = None
+    new_last: date | None = None
+    new_type: str | None = Field(default=None, min_length=1, max_length=80)
 
 
 class AvailabilityUpdate(Schema):
@@ -15736,6 +15750,8 @@ class BulkApply(SeriesOverlapAcknowledgement):
     undo_of: ID | None = None
     request_import: list[RequestFileSource] | None = Field(default=None, min_length=1, max_length=BULK_MAX_ITEMS,
         description='Reviewed request file sources, one per explicitly selected creation, in item order.')
+    leave_return: Literal[True] | None = Field(default=None,
+        description='Preview required. Only amend or explicitly retract independent recorded leave.')
     leave_import_retractions: dict[int, str] | None = Field(default=None, max_length=BULK_MAX_ITEMS,
         description='Reviewed retraction tokens by item index. Present for add-only imports requiring availability.import.')
 

@@ -906,10 +906,12 @@ def test_replacement_rejects_truncated_quota_catalogue_outside_retained_windows(
     if supervised:
         assert row['supervision']['proposal']['supervisor_person_id'] == supervisor
 
-    job_id = enqueue(h, w, shift_id, replace_assignment_id=seat['id'])['job']['id']
+    queued = enqueue(h, w, shift_id, replace_assignment_id=seat['id'])
+    assert queued['source_fingerprint'] == truncated['fingerprint'] != source['fingerprint']
+    job_id = queued['job']['id']
     assert process_one(h.app.state.engine, kinds={'fill_options'})
     job = h.get('coordinator', f'/api/jobs/{job_id}')['job']
-    assert job['status'] == 'succeeded'
+    assert job['status'] == 'succeeded', job.get('error_code')
     assert job['result']['candidates'] == result['candidates']
 
 

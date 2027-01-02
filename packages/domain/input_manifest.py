@@ -37,7 +37,7 @@ FIELDS = {
                     'assignment_type_ids', 'service_ids', 'strength'),
     'availability': ('id', 'person_id', 'kind', 'start', 'end', 'counts_as_unavailable', 'retracted', 'source_kind',
                      'import_batch_id', 'import_row_no', 'category', 'effective_from', 'effective_until',
-                     'status', 'unresolved'),
+                     'status', 'unresolved', 'verified_leave_request'),
     'rotation_leave_availability': ('id', 'person_id', 'kind', 'start', 'end', 'counts_as_unavailable', 'leave_type_id',
                                    'retracted', 'source_kind', 'import_batch_id', 'import_row_no',
                                    'category', 'effective_from', 'effective_until', 'status', 'unresolved'),

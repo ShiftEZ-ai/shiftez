@@ -93,29 +93,7 @@ function AccessTable({
   );
 }
 
-export function AccessPeople({ session }: { session?: Session }) {
-  return (
-    <AccessTable
-      title="People & roles"
-      endpoint="people"
-      session={session}
-      actions={(row) => (
-        <Button
-          disabled={!can(session, 'role.grant')}
-          disabledWhy="You do not have permission to grant roles"
-          onClick={() =>
-            void command('/api/commands', {
-              kind: 'account.invite',
-              payload: { id: row.id },
-            })
-          }
-        >
-          Invite / link
-        </Button>
-      )}
-    />
-  );
-}
+export { AccessPeople } from './access-people';
 
 export function AccessRoutes({ session }: { session?: Session }) {
   return (

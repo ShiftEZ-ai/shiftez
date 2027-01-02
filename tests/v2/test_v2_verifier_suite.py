@@ -31,7 +31,7 @@ ROUTES = {
     "/inbox": ("Inbox", None),
     "/releases": ("new", None),
     "/configuration/locations": ("Locations", "catalogue.read"),
-    "/access/people": ("People", "access.system_roles"),
+    "/access/people": ("People & roles", ("role.grant", "access.system_roles", "access.installation_admin")),
     "/system/audit": ("Audit", "audit.read"),
     "/insights/fairness": ("Fairness", "planning.read"),
     "/programmes": ("Programmes", "catalogue.programmes"),
@@ -100,6 +100,12 @@ def _open(page, origin, route, heading=None):
         expect(page.get_by_role("heading", name=re.compile(re.escape(heading), re.I)).first).to_be_visible()
 
 
+def _permitted(capability, capabilities):
+    if isinstance(capability, tuple):
+        return bool(capabilities.intersection(capability))
+    return capability is None or capability in capabilities
+
+
 def _route_capability_map():
     return {
         **{route: capability for route, (_, capability) in ROUTES.items()},
@@ -128,18 +134,18 @@ def test_v2_multi_role_live_rbac_and_behavioral_sweep(browser, live_server):
         )
         for nav_route in nav_routes:
             capability = _route_capability_map().get(nav_route)
-            assert capability is None or capability in capabilities, (role, nav_route, capabilities)
+            assert _permitted(capability, capabilities), (role, nav_route, capabilities)
         for route, (heading, capability) in ROUTES.items():
             _open(page, live_server, route)
             body = page.locator("body").inner_text()
             assert body.strip(), (role, route)
-            if capability and capability not in capabilities:
+            if not _permitted(capability, capabilities):
                 assert re.search(r"do not have access|available on a larger screen|page not found", body, re.I), (
                     role,
                     route,
                     body[:300],
                 )
-            elif route not in {"/access/people", "/system/audit", "/programmes"}:
+            elif route not in {"/system/audit", "/programmes"}:
                 try:
                     expect(page.get_by_role("heading").first).to_be_visible()
                 except AssertionError as error:

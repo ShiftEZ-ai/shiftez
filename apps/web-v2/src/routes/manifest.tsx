@@ -31,7 +31,7 @@ const entries: RouteDefinition[] = [
   ['/home', 'authHomeInbox', true], ['/inbox', 'authHomeInbox', true], ['/feedback', 'authHomeInbox', true, 'feedback.read_all'], ['/releases', 'authHomeInbox', true],
   ['/configuration', 'configurationAccessSystem', false, 'catalogue.read'],
   ...configurationSections.map(section => [`/configuration/${section}`, 'configurationAccessSystem', false, 'catalogue.read'] as RouteDefinition), ['/configuration/setup', 'configurationAccessSystem', false, 'catalogue.read'], ['/configuration/department', 'configurationAccessSystem', false, 'catalogue.read'], ['/configuration/swaps', 'configurationAccessSystem', false, 'catalogue.read'], ['/configuration/reminders', 'configurationAccessSystem', false, 'catalogue.read'], ['/configuration/approvals-and-bulk-changes', 'configurationAccessSystem', false, 'catalogue.read'], ['/configuration/ai-and-agents', 'configurationAccessSystem', false, 'catalogue.read'], ['/configuration/integrations', 'configurationAccessSystem', false, 'integrations.github'], ['/configuration/ai-provider', 'configurationAccessSystem', false, 'ai.providers'], ['/configuration/notifications', 'configurationAccessSystem', false, 'notification.policy.update'], ['/configuration/branding', 'configurationAccessSystem', false, 'branding.configure'], ['/configuration/billing', 'configurationAccessSystem', false, 'billing.manage'], ['/configuration/billing-plans', 'configurationAccessSystem', false, 'billing.plans'], ['/configuration/sign-in', 'configurationAccessSystem', false, 'access.installation_admin'], ['/settings', 'configurationAccessSystem', false, 'catalogue.read'],
-  ['/access', 'configurationAccessSystem', false, 'access.system_roles'], ['/access/people', 'configurationAccessSystem', false, 'access.system_roles'], ['/access/routes', 'configurationAccessSystem', true, 'access.system_roles'], ['/access/history', 'configurationAccessSystem', false, 'access.system_roles'], ['/access/support', 'configurationAccessSystem', false, 'support.decide'],
+  ['/access', 'configurationAccessSystem', false, 'access.system_roles'], ['/access/people', 'configurationAccessSystem', false], ['/access/routes', 'configurationAccessSystem', true, 'access.system_roles'], ['/access/history', 'configurationAccessSystem', false, 'access.system_roles'], ['/access/support', 'configurationAccessSystem', false, 'support.decide'],
   ['/system', 'configurationAccessSystem', false, 'system.operations'], ['/system/imports', 'configurationAccessSystem', false, 'system.operations'], ['/system/bulk', 'configurationAccessSystem', false, 'catalogue.read'], ['/system/operations', 'configurationAccessSystem', false, 'system.operations'], ['/system/delivery', 'configurationAccessSystem', false, 'releases.manage'], ['/system/audit', 'configurationAccessSystem', false, 'audit.read'], ['/system/feedback', 'configurationAccessSystem', false, 'feedback.read_all'], ['/console', 'configurationAccessSystem', false, 'platform.organisations'], ['/console/organisations', 'configurationAccessSystem', false, 'platform.organisations'],
   ['/people', 'peopleProgrammesInsights', true], ['/programmes', 'peopleProgrammesInsights', false, 'catalogue.programmes'], ['/insights', 'peopleProgrammesInsights', false, 'planning.read'], ['/insights/fairness', 'peopleProgrammesInsights', true, 'planning.read'], ['/insights/workload', 'peopleProgrammesInsights', false, 'planning.read'], ['/insights/exports', 'peopleProgrammesInsights', true, 'publications.read_team'], ['/bulk', 'peopleProgrammesInsights', false, 'catalogue.read'],
   ['/requests', 'requestsSwaps', true, 'request.withdraw'], ['/requests/swaps', 'requestsSwaps', true, 'rotation.swap'], ['/requests/availability', 'requestsSwaps', true, 'request.withdraw'], ['/swaps', 'requestsSwaps', true, 'rotation.swap'],
@@ -51,6 +51,12 @@ function normalize(path: string) {
   return withoutVersion.startsWith('/') ? withoutVersion : `/${withoutVersion}`
 }
 
+// /api/access permits department admins and both kinds of role manager.
+export function canReadAccess(capabilities?: readonly string[]) {
+  const readers: Capability[] = ['role.grant', 'access.installation_admin', 'access.system_roles']
+  return readers.some(permission => capabilities?.includes(permission))
+}
+
 export function resolveRoute(path: string): RouteEntry | undefined
 export function resolveRoute(path: string, context: RouteContext): { route?: RouteEntry; refusal?: RouteRefusal }
 export function resolveRoute(path: string, context?: RouteContext): RouteEntry | { route?: RouteEntry; refusal?: RouteRefusal } | undefined {
@@ -60,7 +66,8 @@ export function resolveRoute(path: string, context?: RouteContext): RouteEntry |
   if (!context) return route
   if (!route) return { refusal: { kind: 'restricted', message: 'Page not found' } }
   if (context.phone && !route.phone) return { route, refusal: { kind: 'desktop', message: 'This area is available on a larger screen.' } }
-  if (route.capability && !context.capabilities?.includes(route.capability)) return { route, refusal: { kind: 'restricted', message: 'You do not have access to this area.' } }
+  if ((route.path === '/access/people' && !canReadAccess(context.capabilities)) ||
+      (route.capability && !context.capabilities?.includes(route.capability))) return { route, refusal: { kind: 'restricted', message: 'You do not have access to this area.' } }
   return { route }
 }
 

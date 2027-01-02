@@ -3,6 +3,7 @@ import { Command, Menu as MenuIcon, PanelLeft, RotateCcw } from 'lucide-react'
 import { Button, Dialog } from '../ui/primitives'
 import { can, signOut, switchUiPreference, type Session } from '../core/auth/session'
 import type { Capability } from '../contracts/types'
+import { resolveRoute } from '../routes/manifest'
 import { navigate } from '../routes/RouterProvider'
 import { pushToast } from '../core/ui/toast'
 
@@ -16,6 +17,7 @@ const navigation: readonly NavItem[] = [
   { label: 'Rules', path: '/rules', capability: 'rules.read' },
   { label: 'Insights', path: '/insights', capability: 'planning.read' },
   { label: 'Configuration', path: '/configuration', capability: 'catalogue.read' },
+  { label: 'People & roles', path: '/access/people' },
   { label: 'Access', path: '/access', capability: 'access.system_roles' },
   { label: 'System', path: '/system', capability: 'system.operations' },
   { label: 'Inbox', path: '/inbox', phone: true },
@@ -34,7 +36,9 @@ export function AppShell({ children, session }: { children?: ReactNode; session?
   const [account, setAccount] = useState(false)
   const [query, setQuery] = useState('')
   const isPhone = Boolean(session?.phone)
-  const available = useMemo(() => navigation.filter(item => !item.capability || can(session, item.capability)), [session])
+  const available = useMemo(() => navigation.filter(item => item.path === '/access/people'
+    ? !resolveRoute(item.path, { phone: isPhone, capabilities: session?.capabilities }).refusal
+    : !item.capability || can(session, item.capability)), [session])
   const visible = useMemo(() => {
     const items = isPhone ? available.filter(item => item.phone || (session?.billingOnly && item.path === '/configuration/billing')) : available
     const normalized = query.trim().toLowerCase()

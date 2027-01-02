@@ -5500,7 +5500,14 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
       earlyPubCache.set(rk,p);
     }
   }
+  const loadLayout=()=>Promise.all([layoutsCode.load(),loadStyle('wb_layouts.css'),schedView==='year'?yearCode.load():null]);
+  let monthLayout:ReturnType<typeof loadLayout>|undefined;
   if(meta){const key=windowKey(meta.workspace.id),reuse=keptWindow&&keptAt===key?await keptWindow.then(k=>k.data):null,epoch=scheduleEpoch,cuts=windowCuts;
+    if(!reuse&&mySerial===renderSerial&&schedView==='month'&&tabs?.view.layout==='month'&&tabs.view.monthShow!=='rows'&&windowFirst(meta.workspace.id)){
+      monthLayout=loadLayout();
+      // A failed or superseded window can leave before the layout await, which still reports failures for this draw.
+      monthLayout.catch(()=>{});
+    }
     draftData=reuse||await readWindow(meta,periodNow(planDay,ws).days,pre?.parts).catch(e=>{throw rotaFailed(e);});
     if(mySerial!==renderSerial)return;  // left or signed out meanwhile: no whole read for a page no longer shown
     draftData||=await readDraft(meta.workspace.id);
@@ -6616,7 +6623,7 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
     try{
       // People away by day, for those who plan or approve; Year reads its leave only when it shows it.
       const seesAway=permits(CAPABILITY.COORDINATOR,CAPABILITY.APPROVER);let awayFailed:unknown=null;const leaveRead=(from:string,to:string)=>{const l=scheduleLeave(me!,from,to,visibleData);return Promise.resolve(l.data??l.p).catch(e=>{if(sessionChanged(e))throw e;awayFailed=e;return null;});};
-      const [layouts,,yearMod]=await Promise.all([layoutsCode.load(),loadStyle('wb_layouts.css'),schedView==='year'?yearCode.load():null]);if(mySerial!==renderSerial)return;
+      const [layouts,,yearMod]=await (monthLayout??loadLayout());if(mySerial!==renderSerial)return;
       const of=Number(planDay.slice(0,4)),yearPath=`/api/schedule/days?start=${of}-01-01&end=${of+1}-01-01`+colleagueQuery;
       const drawnNow=schedView==='year'?[]:applyFilters(drawnData.shifts,scheduleCatalogues),week=layouts.weekAround(planDay,viewDays.week_start??ws),weekPath=`/api/schedule/days?start=${week[0]}&end=${addDays(week[6],1)}`+colleagueQuery;
       const summaries=(path:string)=>{let r=scheduleCache.windows.get(path);if(!r){r=get(path).catch(e=>{scheduleCache.windows.delete(path);throw e;});if(memo)scheduleCache.windows.set(path,r);}return r as Promise<unknown> as Promise<YearDays>;};

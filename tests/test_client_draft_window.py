@@ -437,6 +437,56 @@ const out=await load();console.log(JSON.stringify({out:out||null,wholeReads,draf
     assert got['out'] == (None if superseded else 'drawn')
     assert got['draftData'] == (window or (None if superseded else {'whole': 'w'}))
 
+
+def test_month_layout_overlaps_the_current_draft_window_and_is_awaited_once(client_modules):
+    source = (client_modules / 'app.js').read_text(encoding='utf-8')
+    window = cut(source, r'earlyPubCache\.set\(rk, p\);\s*\}\s*\}\s*(.*?)\n    const whole = draftData')
+    layout = cut(source, r'\n\s*(const \[layouts, , yearMod\] = await .*?if \(mySerial !== renderSerial\)\s*return;)')
+    got = node(r"""
+const tick=()=>new Promise(resolve=>setImmediate(resolve));
+async function run(mode){
+  const calls=[],gate=Promise.withResolvers(),mySerial=1;
+  let renderSerial=mode==='stale'?2:1,draftData=null,style;
+  const schedView=mode==='week'?'week':'month',tabs=mode==='classic'?null:{view:{layout:schedView,monthShow:mode}},
+    windowFirst=()=>mode!=='ineligible',meta={workspace:{id:'w'}},pre=null,ws=0,planDay='2027-03-03',
+    periodNow=()=>({days:[planDay]}),windowKey=()=>planDay,keptAt=planDay,scheduleEpoch=1,windowCuts=0,
+    data={partial:true},keptWindow=mode==='cached'?Promise.resolve({data}):null,
+    partial=d=>d.partial,behindKnown=()=>false,scheduleCache={windows:new Map()},knownDraft=d=>d,rotaFailed=e=>e;
+  const readWindow=()=>{calls.push('window');return gate.promise;},
+    layoutsCode={load:async()=>{calls.push('module');return 'loaded';}},
+    loadStyle=file=>{calls.push(file);return (style??=Promise.withResolvers()).promise;};
+  async function draw(){
+""" + window + r"""
+    if(['week','classic','rows','ineligible','cached'].includes(mode))return 'other';
+""" + layout + r"""
+    return layouts;
+  }
+  const done=draw().catch(e=>e.message);
+  await tick();
+  const held=calls.slice().sort();
+  if(mode==='left')renderSerial++;
+  if(['left','failed'].includes(mode))style?.reject(new Error('style failed'));
+  else style?.resolve();
+  await tick(); // A rejected stylesheet must have a handler even while the window is pending.
+  gate.resolve(data);
+  await tick();
+  style?.resolve();
+  const result=await done;
+  return [mode,[held,calls.sort(),result]];
+}
+const modes=['names','failed','left','stale','rows','week','classic','ineligible','cached'];
+console.log(JSON.stringify(Object.fromEntries(await Promise.all(modes.map(run)))));
+""")
+    both = ['module', 'wb_layouts.css', 'window']
+    assert got['names'] == [both, both, 'loaded']
+    assert got['failed'] == [both, both, 'style failed']
+    assert got['left'] == [both, both, None]
+    assert got['stale'] == [['window'], ['window'], None]
+    for mode in ('rows', 'week', 'classic', 'ineligible'):
+        assert got[mode] == [['window'], ['window'], 'other']
+    assert got['cached'] == [[], [], 'other']
+
+
 @pytest.mark.parametrize(('held', 'change', 'expected'), [
     (None, {'scope': 'workspace', 'id': 'w', 'workspace': {'revision': 3}}, False),
     ({'workspace': {'revision': 3}}, {'scope': 'workspace', 'id': 'w', 'workspace': {'revision': 3}}, True),

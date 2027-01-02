@@ -59,36 +59,60 @@ jobs:
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         id: uv_static_cache
         with:
-          path: ~/.cache/uv
-          key: uv-static-${{ runner.os }}-${{ hashFiles('requirements/*.lock') }}
-          restore-keys: uv-static-${{ runner.os }}-
+          path: |
+            ~/.cache/uv
+            ~/.cache/pip-uv
+          key: uv-static-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('requirements/*.lock') }}
+          restore-keys: |
+            uv-static-v2-${{ runner.os }}-${{ runner.arch }}-
+            uv-static-${{ runner.os }}-
 
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: ${{ env.NODE_VERSION }}
 
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
+        with: &npm_cache_options
           path: ~/.npm
           key: npm-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
           restore-keys: npm-${{ runner.os }}-
 
       - name: Install dependencies
         run: |
-          npm ci --ignore-scripts
-          python -m pip install --require-hashes --only-binary=:all: -r requirements/uv-tool.lock
-          uv pip install --system --require-hashes --only-binary=:all: \
-            -r requirements/build.lock \
-            -r requirements/test.lock \
-            -r requirements/hosted-lint.lock
+          retry() {
+            local attempt
+            for attempt in 1 2 3; do
+              "$@" && return 0
+              (( attempt < 3 )) || return 1
+              echo "::warning::Attempt $attempt of 3 failed, retrying: $*"
+              sleep $(( attempt * ${CI_RETRY_BASE_SECONDS:-3} ))
+            done
+          }
+          retry npm ci --ignore-scripts
+          uv_wheels="$HOME/.cache/pip-uv"
+          mkdir -p "$uv_wheels"
+          if ! PIP_NO_INDEX=1 PIP_FIND_LINKS="$uv_wheels" python -m pip install --require-hashes --only-binary=:all: -r requirements/uv-tool.lock; then
+            rm -rf "$uv_wheels" && mkdir -p "$uv_wheels"
+            retry python -m pip download --dest "$uv_wheels" --require-hashes --only-binary=:all: -r requirements/uv-tool.lock
+            PIP_NO_INDEX=1 PIP_FIND_LINKS="$uv_wheels" python -m pip install --require-hashes --only-binary=:all: -r requirements/uv-tool.lock
+          fi
+          uv_args=(--system --require-hashes --only-binary=:all:
+            -r requirements/build.lock
+            -r requirements/test.lock
+            -r requirements/hosted-lint.lock)
+          if ! uv pip install --offline "${uv_args[@]}"; then
+            retry uv pip install "${uv_args[@]}"
+          fi
 
       - name: Save shared static dependency cache
         if: github.ref == 'refs/heads/main' && steps.uv_static_cache.outputs.cache-hit != 'true'
         continue-on-error: true
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ~/.cache/uv
-          key: uv-static-${{ runner.os }}-${{ hashFiles('requirements/*.lock') }}
+          path: |
+            ~/.cache/uv
+            ~/.cache/pip-uv
+          key: uv-static-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('requirements/*.lock') }}
 
       - name: Run static checks in parallel
         env:
@@ -167,7 +191,7 @@ jobs:
           name: ci-plan
           path: ${{ runner.temp }}/plan.json
           if-no-files-found: error
-          retention-days: 7
+          retention-days: 1
           overwrite: true
 
   # The shards wait for this job and not for the longer Static checks, so they start sooner. ci-gate needs both.
@@ -191,18 +215,38 @@ jobs:
           node-version: ${{ env.NODE_VERSION }}
 
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.npm
-          key: npm-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
-          restore-keys: npm-${{ runner.os }}-
+        id: npm_cache
+        with: *npm_cache_options
 
       # The build also fails on a new import cycle between the compiled modules. Static checks compares the contracts.
       - name: Build the web client
         run: &build_web |
-          npm ci --ignore-scripts
+          retry() {
+            local attempt
+            for attempt in 1 2 3; do
+              "$@" && return 0
+              (( attempt < 3 )) || return 1
+              echo "::warning::Attempt $attempt of 3 failed, retrying: $*"
+              sleep $(( attempt * ${CI_RETRY_BASE_SECONDS:-3} ))
+            done
+          }
+          retry npm ci --ignore-scripts
           python scripts/build_web.py --skip-contracts
           python scripts/compiled_client.py stamp
           python scripts/compiled_client.py
+
+      - name: Save shared npm cache
+        if: github.ref == 'refs/heads/main' && steps.npm_cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.npm
+          key: npm-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
+
+      # Bundle the four-package node_modules into web-client as a tarball so shards skip redundant npm ci while
+      # keeping symlinks and executable permissions intact.
+      - name: Pack node_modules for shards
+        run: tar -cf .run/web-build/node_modules.tar node_modules
 
       # The one build that every shard of this run uses. The stamp in it names the exact sources it was built from.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -211,6 +255,7 @@ jobs:
           path: |
             apps/web/dist
             .run/web-build/modules
+            .run/web-build/node_modules.tar
           include-hidden-files: true # .run
           if-no-files-found: error
           retention-days: 1
@@ -246,9 +291,9 @@ jobs:
         options: &postgres_options >-
           --tmpfs /var/lib/postgresql/data:rw,noexec,nosuid,size=4g
           --health-cmd="pg_isready -U rota_test -d rota_disposable_test"
-          --health-interval=5s
+          --health-interval=1s
           --health-timeout=5s
-          --health-retries=10
+          --health-retries=30
     env: &shard_env
       ROTA_ALLOW_DISPOSABLE_TEST_DB: 'yes'
       ROTA_ALLOW_TEST_ROLES: 'yes'
@@ -272,14 +317,16 @@ jobs:
           python-version: ${{ env.PYTHON_VERSION }}
           cache-dependency-path: requirements/uv-tool.lock
 
-      # Main seeds a compressed, checksummed archive. PRs can only consume it, never publish it.
+      # Main seeds a compressed, checksummed archive. PRs, merge groups, and main pushes consume it; PRs can never
+      # publish it. Nightly schedule, release/*, static checks, red-main-guard, and quality jobs stay on setup-python
+      # so Ubuntu system SQLite/OpenSSL parity is verified every day.
       - name: Restore optional PR interpreter
         id: pr_python_cache
         timeout-minutes: 1
         if: >-
           vars.CI_PR_STANDALONE_PYTHON == 'true' &&
-          (github.event_name == 'pull_request' ||
-          (github.ref == 'refs/heads/main' && github.job == 'tests' && matrix.shard == 1))
+          (github.event_name == 'pull_request' || github.event_name == 'merge_group' ||
+          (github.event_name == 'push' && github.ref == 'refs/heads/main'))
         continue-on-error: true
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with: &pr_python_archive
@@ -290,9 +337,10 @@ jobs:
         id: pr_python
         if: >-
           vars.CI_PR_STANDALONE_PYTHON == 'true' &&
-          (github.event_name == 'pull_request' ||
-          (github.ref == 'refs/heads/main' && github.job == 'tests' && matrix.shard == 1 &&
-          steps.pr_python_cache.outputs.cache-hit != 'true'))
+          (github.event_name == 'pull_request' || github.event_name == 'merge_group' ||
+          (github.event_name == 'push' && github.ref == 'refs/heads/main'))
+        env:
+          CI_PR_PYTHON_SEED: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && github.job == 'tests' && matrix.shard == 1 && steps.pr_python_cache.outputs.cache-hit != 'true' && 'true' || '' }}
         run: python scripts/ci_pr_python.py
 
       - name: Log main shard SQLite version
@@ -300,7 +348,7 @@ jobs:
         run: python -c "import sqlite3; print('Using setup-python, SQLite', sqlite3.sqlite_version)"
 
       - name: Save verified PR interpreter
-        if: github.ref == 'refs/heads/main' && steps.pr_python.outputs.verified == 'true'
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.pr_python.outputs.verified == 'true'
         continue-on-error: true
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with: *pr_python_archive
@@ -309,61 +357,111 @@ jobs:
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         id: uv_shards_cache
         with: &uv_cache_options
-          path: ~/.cache/uv
-          key: uv-shards-${{ runner.os }}-${{ hashFiles('requirements/*.lock') }}
-          restore-keys: uv-shards-${{ runner.os }}-
+          path: |
+            ~/.cache/uv
+            ~/.cache/pip-uv
+          key: uv-shards-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('requirements/*.lock') }}
+          restore-keys: |
+            uv-shards-v2-${{ runner.os }}-${{ runner.arch }}-
+            uv-shards-${{ runner.os }}-
 
       - name: Install Python dependencies
         run: &install_python |
-          python -m pip install --require-hashes --only-binary=:all: -r requirements/uv-tool.lock
-          uv pip install --system --require-hashes --only-binary=:all: \
-            -r requirements/build.lock \
-            -r requirements/test.lock \
-            -r requirements/postgres.lock \
-            -r requirements/policy.lock \
-            -r requirements/hosted-lint.lock
+          retry() {
+            local attempt
+            for attempt in 1 2 3; do
+              "$@" && return 0
+              (( attempt < 3 )) || return 1
+              echo "::warning::Attempt $attempt of 3 failed, retrying: $*"
+              sleep $(( attempt * ${CI_RETRY_BASE_SECONDS:-3} ))
+            done
+          }
+          uv_wheels="$HOME/.cache/pip-uv"
+          mkdir -p "$uv_wheels"
+          if ! PIP_NO_INDEX=1 PIP_FIND_LINKS="$uv_wheels" python -m pip install --require-hashes --only-binary=:all: -r requirements/uv-tool.lock; then
+            rm -rf "$uv_wheels" && mkdir -p "$uv_wheels"
+            retry python -m pip download --dest "$uv_wheels" --require-hashes --only-binary=:all: -r requirements/uv-tool.lock
+            PIP_NO_INDEX=1 PIP_FIND_LINKS="$uv_wheels" python -m pip install --require-hashes --only-binary=:all: -r requirements/uv-tool.lock
+          fi
+          uv_args=(--system --require-hashes --only-binary=:all:
+            -r requirements/build.lock
+            -r requirements/test.lock
+            -r requirements/postgres.lock
+            -r requirements/policy.lock
+            -r requirements/hosted-lint.lock)
+          if ! uv pip install --offline "${uv_args[@]}"; then
+            retry uv pip install "${uv_args[@]}"
+          fi
 
       - name: Save shared dependency caches
         if: github.job == 'tests' && github.ref == 'refs/heads/main' && matrix.shard == 1 && steps.uv_shards_cache.outputs.cache-hit != 'true'
         continue-on-error: true
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ~/.cache/uv
-          key: uv-shards-${{ runner.os }}-${{ hashFiles('requirements/*.lock') }}
+          path: |
+            ~/.cache/uv
+            ~/.cache/pip-uv
+          key: uv-shards-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('requirements/*.lock') }}
+
+      - name: Use preinstalled Node
+        id: preinstalled_node
+        if: matrix.needs_web
+        env:
+          NODE_MAJOR: ${{ env.NODE_VERSION }}
+        run: |
+          arch=$(uname -m)
+          case "$arch" in
+            x86_64) arch=x64 ;;
+            aarch64) arch=arm64 ;;
+          esac
+          node_bin=""
+          for candidate in /opt/hostedtoolcache/node/"${NODE_MAJOR}".*/"$arch"/bin; do
+            if [[ -x "$candidate/node" ]] && "$candidate/node" -v > /dev/null 2>&1; then
+              node_bin="$candidate"
+            fi
+          done
+          if [[ -n "$node_bin" ]]; then
+            echo "$node_bin" >> "$GITHUB_PATH"
+            echo "found=true" >> "$GITHUB_OUTPUT"
+          elif command -v node > /dev/null && command -v npm > /dev/null && \
+               [[ "$(node -p 'process.versions.node.split(".")[0]' 2> /dev/null)" == "$NODE_MAJOR" ]]; then
+            echo "found=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "found=false" >> "$GITHUB_OUTPUT"
+          fi
 
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
-        if: matrix.needs_web
+        if: matrix.needs_web && steps.preinstalled_node.outputs.found != 'true'
         with: &node_options
           node-version: ${{ env.NODE_VERSION }}
-
-      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        if: matrix.needs_web
-        id: npm_cache
-        with:
-          path: ~/.npm
-          key: npm-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
-          restore-keys: npm-${{ runner.os }}-
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         if: matrix.needs_web
         with:
           name: web-client # Its paths start at the checkout's root
 
-      # Some tests run the pinned compiler and bundler themselves, so the packages are still installed. Nothing is built
-      # here: a client without the stamp of exactly this checkout's sources fails the shard.
+      # Some tests run the pinned compiler and bundler themselves, so web-build bundles node_modules.tar alongside
+      # the compiled client. Nothing is built here: a client without the stamp of this checkout fails the shard.
       - name: Check the shared web client
         if: matrix.needs_web
         run: |
-          npm ci --ignore-scripts
+          if [[ -f .run/web-build/node_modules.tar ]]; then
+            rm -rf node_modules
+            tar -xf .run/web-build/node_modules.tar
+            rm -f .run/web-build/node_modules.tar
+          else
+            retry() {
+              local attempt
+              for attempt in 1 2 3; do
+                "$@" && return 0
+                (( attempt < 3 )) || return 1
+                echo "::warning::Attempt $attempt of 3 failed, retrying: $*"
+                sleep $(( attempt * ${CI_RETRY_BASE_SECONDS:-3} ))
+              done
+            }
+            retry npm ci --ignore-scripts
+          fi
           python scripts/compiled_client.py
-
-      - name: Save shared npm cache
-        if: (github.job == 'web-build' || github.job == 'browser') && github.ref == 'refs/heads/main' && matrix.shard == 1 && matrix.needs_web && steps.npm_cache.outputs.cache-hit != 'true'
-        continue-on-error: true
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.npm
-          key: npm-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
 
       - name: Find the pinned Playwright version
         id: playwright
@@ -380,8 +478,9 @@ jobs:
           path: &chromium_cache_path |
             ~/.cache/ms-playwright
             ~/.cache/playwright-debs
-          key: &chromium_cache_key playwright-chromium-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.playwright.outputs.version }}-${{ steps.playwright.outputs.image }}-${{ github.run_id }}-${{ github.run_attempt }}
+          key: &chromium_cache_key playwright-chromium-v3-${{ runner.os }}-${{ runner.arch }}-${{ steps.playwright.outputs.version }}-${{ steps.playwright.outputs.image }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
+            playwright-chromium-v3-${{ runner.os }}-${{ runner.arch }}-${{ steps.playwright.outputs.version }}-${{ steps.playwright.outputs.image }}-
             playwright-chromium-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.playwright.outputs.version }}-${{ steps.playwright.outputs.image }}-
             playwright-chromium-${{ runner.os }}-${{ runner.arch }}-${{ steps.playwright.outputs.version }}-${{ steps.playwright.outputs.image }}
 
@@ -434,10 +533,16 @@ jobs:
             output=$(ldd "$binary" 2>&1) || return 1
             [[ "$output" != *"not found"* && "$output" != *"not a dynamic executable"* ]]
           }
-          if ! compgen -G "$debs/*.deb" > /dev/null && browser_cached && \
-             libraries_present "$browser_binary" && libraries_present "$headless_binary"; then
+          if browser_cached && libraries_present "$browser_binary" && libraries_present "$headless_binary"; then
             echo "Chromium is already in the cache, so nothing is downloaded"
-            echo "save_cache=false" >> "$GITHUB_OUTPUT"
+            if compgen -G "$debs/*.deb" > /dev/null; then
+              # Drop unneeded .deb bloat inherited from older caches so the clean v3 cache is saved once.
+              rm -rf "$debs"
+              mkdir -p "$debs"
+              echo "save_cache=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "save_cache=false" >> "$GITHUB_OUTPUT"
+            fi
             exit 0
           fi
           if compgen -G "$debs/*.deb" > /dev/null; then
@@ -752,12 +857,27 @@ jobs:
           if [[ "$BROWSER_RESULT" != success ]] && ! compgen -G "$lists/failed-nodeids-browser-*.txt" > /dev/null; then
             outside=1
           fi
+          gh_retry_to() {
+            local out="$1" limit="$2" attempt
+            shift 2
+            for attempt in 1 2 3; do
+              rm -f "$out.part"
+              if timeout "$limit" "$@" > "$out.part"; then
+                mv "$out.part" "$out"
+                return 0
+              fi
+              rm -f "$out.part"
+              (( attempt < 3 )) || return 1
+              echo "::warning::GitHub API attempt $attempt of 3 failed, retrying"
+              sleep $(( attempt * ${GH_RETRY_BASE_SECONDS:-3} ))
+            done
+          }
           retry=false
           if [[ "$DOWNLOAD_OUTCOME" == success && "$PLAN_RESULT" == success && "$STATIC_RESULT" == success ]] &&
             (( outside == 0 && count >= 1 && count <= 25 )); then
             # An upload may be lost even when another failed shard in the same matrix supplied its list.
-            if timeout 25 gh api --paginate --slurp \
-              "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?filter=latest&per_page=100" > "$RUNNER_TEMP/jobs.json" &&
+            if gh_retry_to "$RUNNER_TEMP/jobs.json" 25 gh api --paginate --slurp \
+              "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?filter=latest&per_page=100" &&
               python3 scripts/ci_retry.py; then
               retry=true
             else
@@ -787,14 +907,29 @@ jobs:
         if: steps.failed.outputs.retry == 'true'
         with: *node_options
 
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: steps.failed.outputs.retry == 'true'
+        with: *npm_cache_options
+
       - name: Build web assets for tests
         if: steps.failed.outputs.retry == 'true'
         run: *build_web
+
+      - name: Find the pinned Playwright version
+        id: playwright
+        if: steps.failed.outputs.browser == 'true'
+        run: *playwright_version
+
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: chromium_cache
+        if: steps.failed.outputs.browser == 'true'
+        with: *chromium_cache_options
 
       - name: Install Chromium
         if: steps.failed.outputs.browser == 'true'
         timeout-minutes: 5 # Leaves this job time for the retry and the alert. Both tries fit in it.
         env:
+          CHROMIUM_CACHE_MATCHED_KEY: ${{ steps.chromium_cache.outputs.cache-matched-key }}
           CHROMIUM_ATTEMPT_SECONDS: '100'
           CHROMIUM_MAX_ATTEMPTS: '2'
         run: *install_chromium
@@ -879,12 +1014,50 @@ jobs:
           GH_REPO: ${{ github.repository }}
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh pr list --state open --limit 100 --json number,title,headRefName,url > "$RUNNER_TEMP/existing_prs.json"
-          gh issue list --state open --limit 100 --json number,title,body,url > "$RUNNER_TEMP/existing_issues.json"
+          gh_retry_to() {
+            local out="$1" limit="$2" attempt
+            shift 2
+            for attempt in 1 2 3; do
+              rm -f "$out.part"
+              if timeout "$limit" "$@" > "$out.part"; then
+                mv "$out.part" "$out"
+                return 0
+              fi
+              rm -f "$out.part"
+              (( attempt < 3 )) || return 1
+              echo "::warning::GitHub API attempt $attempt of 3 failed, retrying"
+              sleep $(( attempt * ${GH_RETRY_BASE_SECONDS:-3} ))
+            done
+          }
+          # Paginate all open PRs and issues instead of truncating at 100. Fail closed if either call fails.
+          rm -f "$RUNNER_TEMP/existing_prs.json" "$RUNNER_TEMP/existing_issues.json"
+          if gh_retry_to "$RUNNER_TEMP/existing_prs.jsonl" 60 gh api --paginate \
+            --jq '.[] | {number, title, headRefName: .head.ref, body, url: .html_url}' \
+            "repos/$GITHUB_REPOSITORY/pulls?state=open&per_page=100" &&
+            jq -s . "$RUNNER_TEMP/existing_prs.jsonl" > "$RUNNER_TEMP/existing_prs.json.tmp"; then
+            mv "$RUNNER_TEMP/existing_prs.json.tmp" "$RUNNER_TEMP/existing_prs.json"
+          else
+            echo "::error::GitHub did not return the open pull requests"
+            rm -f "$RUNNER_TEMP/existing_prs.json.tmp" "$RUNNER_TEMP/existing_prs.json"
+            exit 1
+          fi
+          if gh_retry_to "$RUNNER_TEMP/existing_issues.jsonl" 60 gh api --paginate \
+            --jq '.[] | select(.pull_request | not) | {number, title, body, url: .html_url}' \
+            "repos/$GITHUB_REPOSITORY/issues?state=open&per_page=100" &&
+            jq -s . "$RUNNER_TEMP/existing_issues.jsonl" > "$RUNNER_TEMP/existing_issues.json.tmp"; then
+            mv "$RUNNER_TEMP/existing_issues.json.tmp" "$RUNNER_TEMP/existing_issues.json"
+          else
+            echo "::error::GitHub did not return the open issues"
+            rm -f "$RUNNER_TEMP/existing_issues.json.tmp" "$RUNNER_TEMP/existing_issues.json"
+            exit 1
+          fi
           # Without this list the engine still opens an alert, but never a revert.
-          gh api --jq '[.workflow_runs[] | {head_sha, status, conclusion, html_url}]' \
-            "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?branch=main&event=push&per_page=100" \
-            > "$RUNNER_TEMP/main_runs.json" || echo "::warning::GitHub did not return main's earlier runs"
+          if ! gh_retry_to "$RUNNER_TEMP/main_runs.json" 30 gh api \
+            --jq '[.workflow_runs[] | {head_sha, status, conclusion, html_url}]' \
+            "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?branch=main&event=push&per_page=100"; then
+            rm -f "$RUNNER_TEMP/main_runs.json"
+            echo "::warning::GitHub did not return main's earlier runs"
+          fi
 
       - name: Decide between a recovered flake, a revert and an alert
         id: decide
@@ -1083,12 +1256,7 @@ jobs:
         env: *postgres_env
         ports: *postgres_ports
         # Daily shards peak near 0.8 GiB, too close to the 1 GiB of the other jobs, which a full try has already run out of.
-        options: >-
-          --tmpfs /var/lib/postgresql/data:rw,noexec,nosuid,size=4g
-          --health-cmd="pg_isready -U rota_test -d rota_disposable_test"
-          --health-interval=5s
-          --health-timeout=5s
-          --health-retries=10
+        options: *postgres_options
     env: *shard_env
     steps:
       - &quality_checkout
@@ -1159,7 +1327,7 @@ jobs:
           name: quality-records-tests-${{ matrix.shard }}
           path: ${{ runner.temp }}/quality-records/*.jsonl
           if-no-files-found: error
-          retention-days: 30 # The most this repository keeps
+          retention-days: 14 # The most this repository keeps
           overwrite: true
 
   # A normal day with 200 staff, then the breaking point (ramp), and the normal day for 45 minutes (soak), against an
@@ -1200,7 +1368,7 @@ jobs:
           name: quality-records-load-${{ matrix.profile }}
           path: ${{ runner.temp }}/quality-records/*.jsonl
           if-no-files-found: error
-          retention-days: 30
+          retention-days: 14
           overwrite: true
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -1211,7 +1379,7 @@ jobs:
             ${{ runner.temp }}/load/*.json
             ${{ runner.temp }}/load/*.md
           if-no-files-found: ignore
-          retention-days: 30
+          retention-days: 14
           overwrite: true
 
       # The server log, shortened to warnings, errors and slow requests.
@@ -1284,7 +1452,7 @@ jobs:
           name: quality-records-${{ matrix.engine }}
           path: ${{ runner.temp }}/quality-records/*.jsonl
           if-no-files-found: error
-          retention-days: 30
+          retention-days: 14
           overwrite: true
 
       # Pictures and traces, written for a failed journey only, from synthetic data. Seven days at most (#2079).
@@ -1335,7 +1503,7 @@ jobs:
           name: quality-records-screens
           path: ${{ runner.temp }}/quality-records/*.jsonl
           if-no-files-found: error
-          retention-days: 30
+          retention-days: 14
           overwrite: true
 
       # Words and numbers only: sets of route screenshots stay out of public artifacts (#2079).
@@ -1390,7 +1558,7 @@ jobs:
           name: quality-records-screen-walk-${{ matrix.half }}
           path: ${{ runner.temp }}/quality-records/*.jsonl
           if-no-files-found: error
-          retention-days: 30
+          retention-days: 14
           overwrite: true
 
       # Names of synthetic pages and controls only, no pictures or field values.
@@ -1435,7 +1603,7 @@ jobs:
           name: quality-records-random-data
           path: ${{ runner.temp }}/quality-records/*.jsonl
           if-no-files-found: error
-          retention-days: 30
+          retention-days: 14
           overwrite: true
 
   # The role sweeps and the core journeys with their requests spread over two API processes on one PostgreSQL database,
@@ -1489,7 +1657,7 @@ jobs:
           name: quality-records-two-api-${{ matrix.part }}
           path: ${{ runner.temp }}/quality-records/*.jsonl
           if-no-files-found: error
-          retention-days: 30
+          retention-days: 14
           overwrite: true
 
       # Pictures and traces, written for a failed journey only, from synthetic data. Seven days at most (#2079).
@@ -1538,7 +1706,7 @@ jobs:
           name: quality-history
           path: ${{ runner.temp }}/quality-report/history.json
           if-no-files-found: error
-          retention-days: 30
+          retention-days: 14
           overwrite: true
 
       - name: Open, update or close the alert issue

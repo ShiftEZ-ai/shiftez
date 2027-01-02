@@ -553,7 +553,7 @@ def test_the_lane_is_additive_and_cannot_fail_the_run():
                 "weekly" if jobs[name]["if"] == weekly else "daily")
     assert named == JOBS
     kept = [step["with"] for name in lane for step in jobs[name]["steps"] if "upload-artifact" in step.get("uses", "")]
-    assert max(options["retention-days"] for options in kept) == 30
+    assert max(options["retention-days"] for options in kept) == 14
     screens, = [options for options in kept if options["name"] == "screens-report"]
     assert screens["path"].splitlines() == ["${{ runner.temp }}/screens/report.html", "${{ runner.temp }}/screens/summary.json"]
     assert jobs["quality"]["strategy"]["matrix"] == {"shard": list(range(1, SHARDS + 1))} and SHARDS <= 8
@@ -587,7 +587,7 @@ def test_the_screen_walk_runs_daily_and_keeps_its_records_and_coverage():
     assert {step["if"] for step in uploads} == {"${{ !cancelled() }}"}
     assert [step["with"] for step in uploads] == [
         {"name": "quality-records-screen-walk-${{ matrix.half }}", "path": "${{ runner.temp }}/quality-records/*.jsonl",
-         "if-no-files-found": "error", "retention-days": 30, "overwrite": True},
+         "if-no-files-found": "error", "retention-days": 14, "overwrite": True},
         {"name": "ui-coverage-${{ matrix.half }}", "path": "${{ runner.temp }}/ui-coverage/*.json",
          "if-no-files-found": "ignore", "retention-days": 7, "overwrite": True}]
 

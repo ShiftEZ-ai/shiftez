@@ -1,4 +1,4 @@
-"""Optionally use one verified python-build-standalone archive for pull request shards."""
+"""Optionally use one verified python-build-standalone archive for CI shards."""
 
 import hashlib
 import os
@@ -25,7 +25,8 @@ def verify(archive):
 def prepare(archive):
     """Only main downloads the release. Publish the archive, never an installed environment."""
     subprocess.run(["curl", "--fail", "--silent", "--show-error", "--location", "--proto", "=https",
-                    "--max-time", "45", "--output", archive, URL], check=True, timeout=50)
+                    "--retry", "2", "--retry-delay", "2", "--retry-connrefused",
+                    "--connect-timeout", "15", "--max-time", "30", "--output", archive, URL], check=True, timeout=100)
     verify(archive)
     with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:
         print("verified=true", file=output)
@@ -60,16 +61,20 @@ def activate(archive):
 
 def main():
     archive = Path(os.environ["RUNNER_TEMP"]) / "pr-python.tar.gz"
+    event = os.environ.get("GITHUB_EVENT_NAME", "")
+    ref = os.environ.get("GITHUB_REF", "")
+    seed = os.environ.get("CI_PR_PYTHON_SEED") == "true"
     try:
-        if os.environ["GITHUB_EVENT_NAME"] == "pull_request":
+        is_main_push = event == "push" and ref == "refs/heads/main"
+        if event in ("pull_request", "merge_group") or is_main_push:
             if sys.version.split()[0] != VERSION:
                 raise ValueError("setup-python version differs from the pinned version")
+            if is_main_push and seed and not archive.exists():
+                prepare(archive)
             activate(archive)
             return
-        if os.environ["GITHUB_REF"] == "refs/heads/main":
-            prepare(archive)
     except (OSError, ValueError, subprocess.SubprocessError) as error:
-        print(f"::warning::Optional PR interpreter unavailable ({type(error).__name__})")
+        print(f"::warning::Optional standalone interpreter unavailable ({type(error).__name__})")
     print(f"Using setup-python {sys.version.split()[0]}, SQLite {sqlite3.sqlite_version}, {ssl.OPENSSL_VERSION}")
 
 

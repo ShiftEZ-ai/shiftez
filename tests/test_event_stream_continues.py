@@ -51,8 +51,7 @@ class Streams:
 
 
 def on_streams(h, monkeypatch, scenario):
-    real_sleep = asyncio.sleep
-    monkeypatch.setattr(asyncio, 'sleep', lambda _delay: real_sleep(0))  # no 300 ms burst pause
+    monkeypatch.setattr(live, 'BATCH_SECONDS', 0)
 
     async def run():
         live.attach(asyncio.get_running_loop())
@@ -436,7 +435,7 @@ def test_an_open_page_refreshes_after_an_access_change(h, monkeypatch, what):
         with transaction(h.app.state.engine, write=True) as db:
             live.signal(db, here, scope='availability', id=ident)
         for _ in range(20):
-            if any(change and change['id'] == ident for _, _, change, _ in live._changes.get(here, ())):
+            if any(row.change and row.change['id'] == ident for row in live._changes.get(here, ())):
                 return
             await live.wait(here, live.version(here), 30)
         raise AssertionError('not heard')
@@ -456,7 +455,7 @@ def test_an_open_page_refreshes_after_an_access_change(h, monkeypatch, what):
         again, _ = await streams.first(since['cursor'], who='reader')
         assert again['roles'] == since['roles'] and again['changes'] is None
         for department in (here, elsewhere):  # once for each command
-            assert [change['scope'] for _, _, change, _ in live._changes[department] if change].count('access') == len(steps)
+            assert [row.change['scope'] for row in live._changes[department] if row.change].count('access') == len(steps)
 
     on_streams(h, monkeypatch, scenario)
 

@@ -2662,7 +2662,10 @@ def finish_job(db, claim, result, error, *, progress=None, error_detail=None, fe
     _record_attempt(job)
     job.progress = job_progress_record(progress if progress is not None else job.progress)
     job.revision += 1
-    live.signal(db, live.job_topic(job.department_id, job.id), scope="jobs", id=job.id)
+    # A successful check names its job in the workspace notification below. Wait for that second change so
+    # a listener receiving them on separate turns can include both in one pulse.
+    hint = {'finished': True} if job.kind == 'fill_options' or (job.kind == 'validation' and error) else {}
+    live.signal(db, live.job_topic(job.department_id, job.id), scope="jobs", id=job.id, **hint)
     if job.kind == 'swap_audience':
         live.signal(db, job.department_id, scope="swaps")
         live.signal(db, job.department_id, scope="requests")
@@ -3074,7 +3077,7 @@ def watch_agreed_swaps(engine):
     first rounds after the update also look at the swaps agreed before it (swaps.renewable).
 
     Which organisations have any is one read. Each is then asked in a transaction that names it, and each swap is written
-    in its own, so one that fails holds up no other."""
+    in its own, so one that fails holds up no other. The next round asks it again."""
     from apps.api.services import swaps
 
     started = time.monotonic()
@@ -3084,7 +3087,8 @@ def watch_agreed_swaps(engine):
         organisations = swaps.organisations_with_agreed(db)
     changed = 0
     for organisation_id in organisations:
-        with transaction(engine) as db:
+        waiting = ()
+        with organisation_faults.apart(organisation_id, 'agreed_swap_watch_failed', set()), transaction(engine) as db:
             bind_organisation(db, organisation_id)
             waiting = swaps.agreed_to_watch(db, organisation_id)
         for swap_id in waiting:
@@ -3122,7 +3126,8 @@ _published_limit_notices_progress = WeakKeyDictionary()
 
 def tell_swaps_ended_earlier(engine):
     """Once per worker start: one notice for each person whose swaps an earlier release ended without a word. The outbox
-    keeps one for each person for good, so neither a second worker nor a restart sends another."""
+    keeps one for each person for good, so neither a second worker nor a restart sends another. An organisation or person
+    that fails holds up no other, and the look is repeated until nobody fails."""
     from apps.api.services import published_changes
 
     due = _ended_earlier_due.setdefault(engine, time.monotonic() + ENDED_EARLIER_SECONDS)
@@ -3131,9 +3136,10 @@ def tell_swaps_ended_earlier(engine):
     _ended_earlier_due[engine] = time.monotonic() + ENDED_EARLIER_SECONDS  # a look that fails is repeated
     with transaction(engine) as db:
         organisations = published_changes.organisations_with_ended_earlier(db)
-    told = 0
+    told, failed = 0, set()
     for organisation_id in organisations:
-        with transaction(engine) as db:
+        found = {}
+        with organisation_faults.apart(organisation_id, 'ended_swap_notice_failed', failed), transaction(engine) as db:
             bind_organisation(db, organisation_id)
             found = published_changes.ended_earlier(db, organisation_id)
         for (department_id, person_id), entries in sorted(found.items()):
@@ -3141,8 +3147,10 @@ def tell_swaps_ended_earlier(engine):
                 require_current_schema(db)
                 bind_organisation(db, organisation_id)
                 return published_changes.tell_ended_earlier(db, department_id, person_id, entries)
-            told += retry_write(engine, tell)
-    _ended_earlier_due[engine] = None
+            with organisation_faults.apart(organisation_id, 'ended_swap_notice_failed', failed):
+                told += retry_write(engine, tell)
+    if not failed:
+        _ended_earlier_due[engine] = None
     return told
 
 

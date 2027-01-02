@@ -22,7 +22,7 @@ from packages.contracts.schemas import (BLOCK_QUOTA_MAX_DAYS, DEFAULT_QUOTA_PROR
                                         line_rule, workload_relief_issue)
 from .date_sets import matching_date_sets, occurrence_windows, prepare_date_sets
 from .draft_assignment_rules import defer_draft_assignment_rule
-from .recurrence import active_absence_closure_policies, counts_in_workload_targets, fixed_schedule_people
+from .recurrence import active_absence_closure_policies, counts_in_workload_targets, fixed_schedule_people, inactive
 from .participation import is_valid_contiguous_participant, presence_intervals
 from .weekends import presence_weekends
 from .conditions import EvaluationSnapshot, bound_fact_cache, has_each
@@ -398,6 +398,8 @@ def quota_bound(policy, person=None):
             proration.append('independent_minimum')
     if (adjustment := quota_adjustment(rule)) is not None:
         proration = [proration, adjustment]  # absent, the identity stays byte-identical
+    if pair := rule.get('paired_windows'):
+        proration = [pair, policy.get('_paired_off_dates')]
     return digest([rule['metric'], flat_scope, False if tree is False else _canonical_tree(tree), span,
                    sorted(rule['assignment_type_ids']),
                    [] if participation == _ALL_PARTICIPATION else sorted(participation), rule['overtime'],
@@ -416,6 +418,52 @@ def workspace_quotas(w, active):
 
 def mandatory_minimum(policy):
     return policy['definition']['severity'] == 'mandatory' and policy['definition']['rule']['comparison'] == 'minimum'
+
+
+def paired_periods(date_sets, department_id, rule):
+    """Choose two whole occurrences in the quota block. Never clip a moved occurrence."""
+    from .date_sets import resolve_date_sets
+    key = rule['paired_windows']['date_set_id']
+    first, stop = date.fromisoformat(rule['starts_on']), date.fromisoformat(rule['ends_on'])
+    source = date_sets.get(key)
+    if not source or source.get('department_id') != department_id or not source.get('active'):
+        raise ValueError('Choose an active date set in this department')
+    rows = resolve_date_sets({'date_sets': {key: source}}, first, stop - timedelta(days=1), [key])
+    if (len(rows) != 2 or rows[0]['first_day'] < rule['starts_on'] or rows[1]['last_day'] >= rule['ends_on']
+            or rows[0]['last_day'] >= rows[1]['first_day']):
+        raise ValueError('Paired windows need exactly two complete, non-overlapping occurrences in the block')
+    return [(r['first_day'], (date.fromisoformat(r['last_day']) + timedelta(days=1)).isoformat()) for r in rows]
+
+
+def _paired_windows(data, policy):
+    rule = policy['definition']['rule']
+    source = safety_scope_inputs(data, policy['definition']['scope'])
+    periods = paired_periods(source.get('date_sets', {}), policy['department_id'], rule)
+    windows = [dated(policy, starts_on=first, ends_on=stop) for first, stop in periods]
+    bounds = [period_bounds(window, data['organisation']['timezone']) for window in windows]
+    return [(with_marks(window, _paired_off_dates=periods[1-i], _paired_off=bounds[1-i]), *bounds[i])
+            for i, window in enumerate(windows)]
+
+
+def _paired_work(data, pid, windows):
+    """One independently approved request must cover a whole window. Fragments never add up."""
+    block = windows[0][0]
+    leave_type = block['definition']['rule']['paired_windows']['leave_type_id']
+    rows = _val().person_rows(data, 'availability', pid)
+    off = set()
+    for row in rows:
+        if (row.get('verified_leave_request') is not True or not row.get('request_id')
+                or row.get('leave_type_id') != leave_type or row.get('kind') != 'approved_leave'
+                or row.get('department_id') != block['department_id']
+                or row.get('counts_as_unavailable') is not True or row.get('status') != 'approved'
+                or row.get('unresolved') or row.get('retracted')):
+            continue
+        for i, (_, a, b) in enumerate(windows):
+            if (aware(row['start']) <= a and aware(row['end']) >= b
+                    and (not row.get('effective_from') or aware(row['effective_from']) <= a)
+                    and (not row.get('effective_until') or aware(row['effective_until']) >= b)):
+                off.add(i)
+    return windows[1 - off.pop()] if len(off) == 1 else None
 
 
 def applicable_policies(data, *, active=None):
@@ -1553,6 +1601,8 @@ def window_proration(data, policy, pid, amount, cache, budget):
     """Resolve a person's lower bound once, before any scheduler consumes the report."""
     data = safety_scope_inputs(data, policy['definition']['scope'])
     rule = policy['definition']['rule']
+    if rule.get('paired_windows'):
+        return amount, None  # One exact obligation across all linked drafts, even when this draft covers only part.
     if explicit_proration(rule):
         return explicit_window_proration(data, policy, pid, amount, cache, budget)
     if rule['comparison'] == 'maximum':
@@ -1776,6 +1826,9 @@ def quota_contribution(data, policy, pid, shift, participant, members, a, b):
     callers cannot accidentally treat malformed source data as zero contribution.
     """
     counted = _counted_window(data, policy, shift, participant, a, b)
+    if counted is not None and policy.get('_paired_off'):
+        if inactive(shift) or (mandatory_minimum(policy) and not _val().coverage_eligible(data, shift, None, pid, *counted[2:])):
+            return None
     if counted is not None and '_counted_scope' in policy:
         return _number_credit(data, policy, pid, shift, participant, (a, b), *counted)
     if counted is not None and pid is not None and _splits_by_day(policy, shift):
@@ -2300,13 +2353,14 @@ def counted_periods(data, policy, pid, start, end):
             cache[mkey] = rows
     if not rows:
         return []
+    pair = policy['definition']['rule'].get('paired_windows')
     if cache is None:
         found = applicable_policies({**rota, 'policies': [policy]})
     else:
-        # Only a single unchanged block can share a yes/no answer. Repeating, prorated and bucketed
+        # Only a single unchanged block can share a yes/no answer. Paired, repeating, prorated and bucketed
         # copies need their own window binding, including the longer periods of adjacent limits.
         rule = policy['definition']['rule']
-        if (not rule.get('repeat') and not rule.get('window_days') and not rule.get('prorate_department_days')
+        if (not pair and not rule.get('repeat') and not rule.get('window_days') and not rule.get('prorate_department_days')
                 and rule.get('window_alignment', 'rolling') == 'rolling' and '_read_as' not in policy
                 and not has_each(scope_tree(policy['definition']['scope']))):
             policy = _text_dates(policy)
@@ -2317,6 +2371,13 @@ def counted_periods(data, policy, pid, start, end):
                     membership_overlaps(m, block['starts_on'], block['ends_on']) for m in rows)
             return [policy] if cache[key] else []
         found = applicable_policies(rota, active=[policy])
+    if pair:
+        try:
+            found = [selected[0] for p in found if (selected := _paired_work(data, pid, _paired_windows(data, p)))
+                     and overlaps(start, end, *selected[1:])]
+        except ValueError:
+            # A day view cannot claim credit when the full check would report an unresolved pair.
+            return []
     return [p for p in found if any(membership_overlaps(m, p['definition']['rule']['starts_on'],
                                                       p['definition']['rule']['ends_on']) for m in rows)]
 
@@ -2607,10 +2668,12 @@ def evaluate_quotas(data, add, ancestor_ids, exception_for, *, policy_ids=None, 
     exhausted = False
     # A competing minimum's exact maximum may be outside the preview. Validate the pair before filtering.
     invalid_pairs = _invalid_exact_pairs(catalogue if visible is not None else policies)
+    unresolved_pairs = set()
+    paired_duties = None
     fixed_people = None
 
     def evaluate_policy(policy):
-        nonlocal fixed_people, exhausted
+        nonlocal fixed_people, exhausted, paired_duties
         requested_row = visible is None or id(policy) in visible
         data.get('_check_budget', lambda: None)()
         source_kind, reported_id = _quota_source_identity(policy)
@@ -2642,6 +2705,23 @@ def evaluate_quotas(data, add, ancestor_ids, exception_for, *, policy_ids=None, 
         if context_start > needed_start or context_end < needed_end:
             unresolved("QUOTA_CONTEXT_MISSING", "The complete configured quota interval was not loaded", policy)
             return
+        pair = rule.get('paired_windows')
+        if pair:
+            try:
+                windows = _paired_windows(data, policy)
+            except ValueError as error:
+                key = (policy_id, None, a, b)
+                if key not in unresolved_pairs:
+                    unresolved_pairs.add(key)
+                    unresolved('QUOTA_PAIR_UNRESOLVED', str(error), policy, a=a, b=b)
+                return
+            if paired_duties is None:
+                # A full break also excludes duties outside the quota's department and counting filters.
+                paired_duties = defaultdict(list)
+                for shift in data['shifts']:
+                    if not inactive(shift):
+                        for participant in shift['participants']:
+                            paired_duties[participant['person_id']].append(participant)
         if '_counted_scope' in policy and (witness_a >= witness_b or not _val().within_dates(policy, a, b, report['timezone'])):
             return
         competing = explicit_proration(rule) and (
@@ -2673,7 +2753,8 @@ def evaluate_quotas(data, add, ancestor_ids, exception_for, *, policy_ids=None, 
             if kept is None or kept[0] is not scope:
                 kept = proration_cache['people', id(scope)] = scope, replaced_people(data, scope)
             people_scope = kept[1]
-        cache_key = (id(scope), witness_starts, witness_ends)
+        spans = [(lo, hi) for _, lo, hi in windows] if pair else [(witness_a, witness_b)]
+        cache_key = (id(scope), witness_starts, witness_ends, tuple(spans) if pair else None)
         known = proration_cache.get(cache_key)
         if known is not None and known[0] is scope:
             members, eligible, witnesses = known[1:]
@@ -2696,8 +2777,8 @@ def evaluate_quotas(data, add, ancestor_ids, exception_for, *, policy_ids=None, 
         try:
             for pid in sorted(audience):
                 if pid not in witnesses:
-                    witnesses[pid] = bool(scope_intervals(data, people_scope, pid, witness_a, witness_b)) and duty_witness(
-                        data, people_scope, pid, witness_a, witness_b, dept, budget=subject_context_budget)
+                    witnesses[pid] = any(scope_intervals(data, people_scope, pid, lo, hi) and duty_witness(
+                        data, people_scope, pid, lo, hi, dept, budget=subject_context_budget) for lo, hi in spans)
         except ScopeContextLimit:
             unresolved('QUOTA_SCOPE_LIMIT', 'Clinic-scoped quota conditions exceed the bounded scope check; '
                        'narrow the rule scope or separately reconcile this quota before claiming compliance', policy)
@@ -2719,10 +2800,23 @@ def evaluate_quotas(data, add, ancestor_ids, exception_for, *, policy_ids=None, 
         person_predicate = has_session_lines(policy.get('_count_scope', scope).get('conditions'), {'person_ids'})
         adjusting = adjustment_selector(data, rule)
         bound = None
-
-        def evaluate_subject(pid):
-            nonlocal deferred_rows, exhausted
+        def evaluate_subject(pid, policy=policy, a=a, b=b, rule=rule, scope=scope):
+            nonlocal deferred_rows, exhausted, bound
             data.get('_check_budget', lambda: None)()
+            if pair:
+                selected = _paired_work(data, pid, windows)
+                if selected is None or any(overlaps(aware(p['start']), aware(p['end']), *selected[0]['_paired_off'])
+                                           for p in paired_duties[pid]):
+                    key = (policy_id, pid, witness_a, witness_b)
+                    if key not in unresolved_pairs:
+                        unresolved_pairs.add(key)
+                        unresolved('QUOTA_PAIR_UNRESOLVED',
+                                   'Check the approved request and keep exactly one full paired window free of duty',
+                                   policy, pid, a=witness_a, b=witness_b)
+                    return
+                policy, a, b = selected
+                rule, scope = policy['definition']['rule'], policy['definition']['scope']
+                bound = None
             # Assignment-only trial cache: targets, exceptions, bounds and report completeness stay fresh below.
             signature = (a, b, tuple((id(s), repr(p)) for s, p in by_person[pid])) if contribution_cache is not None else None
             known = contribution_cache.get((id(policy), pid)) if contribution_cache is not None else None

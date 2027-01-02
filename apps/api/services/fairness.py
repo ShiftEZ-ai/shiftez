@@ -1064,6 +1064,7 @@ def department_data(db, actor, first, last, *, include_offers=False, workspace_i
 
 def _department_data(db, department_id, first, last, include_offers, workspace_id, include_period_facts,
                      *, organisation_id=None, timezone=None):
+    from .accounting_calendars import visible_clause as visible_accounting_calendars
     if organisation_id is None or (include_offers and timezone is None):
         D, O = m.Department, m.Organisation
         organisation_id, timezone = db.execute(
@@ -1075,7 +1076,8 @@ def _department_data(db, department_id, first, last, include_offers, workspace_i
                **{name: (cls, cls.department_id == department_id) for name, cls in DEPARTMENT_CATALOGUES.items()},
                'tags': (m.Tag, m.Tag.department_id == department_id),
                'tag_members': (m.TagMember, m.TagMember.department_id == department_id),
-               'date_sets': (m.DateSet, m.DateSet.department_id == department_id)}
+               'date_sets': (m.DateSet, m.DateSet.department_id == department_id),
+               'accounting_calendars': (m.AccountingCalendar, visible_accounting_calendars(organisation_id, department_id))}
     if include_period_facts:
         sources.update(period_sources(department_id, first, last))
     if include_offers:
@@ -1103,6 +1105,7 @@ def _department_data(db, department_id, first, last, include_offers, workspace_i
             data[name] = acquired[name]
     data['tags'] = tag_data(db, [department_id], acquired=acquired)
     data['date_sets'] = date_set_data(db, [department_id], acquired=acquired['date_sets'])
+    data['accounting_calendars'] = {r['id']: r for r in acquired['accounting_calendars']}
     if include_offers:
         data['location_types'] = {r['id']: r for r in acquired['location_types']}
         has_overtime = _has_overtime_sources(acquired['policies'], acquired['scheduling_facts'])

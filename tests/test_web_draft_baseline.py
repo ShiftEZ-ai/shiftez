@@ -250,6 +250,7 @@ console.log(JSON.stringify({rows:[row('types','t'),row('people','p'),row('member
         {'title': 'Synthetic rank', 'detail': 'Rank held'},  # a person the lists do not hold is never named
         {'title': 'Duty type', 'detail': 'Ref 01234567'}, {'title': 'Synthetic label', 'detail': 'Rule'}]
     # Every kind the server can list has words of its own: never a raw key, never the fallback.
+    assert out['kinds']['accounting_calendars'] == 'Accounting calendar'
     assert not [kind for kind, title in out['kinds'].items() if title == 'Record' or '_' in title], out['kinds']
     assert len(set(out['kinds'].values())) == len(kinds), out['kinds']
 

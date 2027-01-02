@@ -79,6 +79,8 @@ class SnapshotInputSpec(NamedTuple):
 # same registry, so a new source cannot silently escape invalidation.
 SNAPSHOT_INPUT_SOURCE_SPECS = (
     # Shared department catalogue and governed records.
+    SnapshotInputSpec('accounting_calendars', m.AccountingCalendar, 'general', 'organisation', 'keyed', frozenset(),
+        SnapshotInputBaseline('captured', ('calendars',))),
     SnapshotInputSpec('operating_calendars', m.OperatingCalendar, 'general', 'department', 'keyed', frozenset(),
         SnapshotInputBaseline('captured', ('calendars',), overlay='openings')),
     SnapshotInputSpec('resource_pools', m.ResourcePool, 'general', 'department', 'keyed', frozenset(),
@@ -2188,6 +2190,7 @@ def _snapshot_inputs(db, org, *, rotation_period=None):
     sources = {spec.key: (spec.model, spec.model.department_id.in_(department_ids))
                for spec in SNAPSHOT_INPUT_SOURCE_SPECS
                if spec.scope == 'department' and spec.shape in {'keyed', 'listed', 'date_set', 'tag', 'tag_member'}}
+    sources['accounting_calendars'] = (m.AccountingCalendar, m.AccountingCalendar.organisation_id == org.id)
     sources['people'] = (m.Person, m.Person.organisation_id == org.id)
     sources['departments'] = (m.Department, m.Department.organisation_id == org.id)
     rotation_where = m.Rotation.department_id.in_(department_ids)
@@ -2721,6 +2724,7 @@ def _snapshot_context(db, workspace, *, operational=False, policy_overrides=None
         result['fairness_default_window'] = own_publication.snapshot.get('fairness_default_window', {'period': 'all_history'})
     kept = {}
     if own_publication and not current_scheduling:
+        result['accounting_calendars'] = own_publication.snapshot.get('accounting_calendars', {})
         frozen_department = own_publication.snapshot.get('department') or {}
         calendar_id = frozen_department.get('operating_calendar_id')
         result['department']['operating_calendar_id'] = calendar_id
@@ -3026,6 +3030,23 @@ def _edit_snapshot_context(db, workspace, sources, options, own_shifts=None):
     return copied, dict(department_settings), *context
 
 
+def _paired_request_evidence(db, department_id, availability, leave_types):
+    """Verify current request decisions in one read. Never copy request contents into the solver."""
+    from .services.leave_types import approved_leave_request
+    A, R = m.Availability, m.RequestRecord
+    ids = [row['id'] for row in availability if row.get('request_id') and row.get('department_id') == department_id
+           and row.get('leave_type_id') in leave_types and row['kind'] == 'approved_leave']
+    if not ids:
+        return availability
+    decision = approved_leave_request(department_id).where(
+        R.unresolved.is_(False), R.effective_from.is_not_distinct_from(A.effective_from),
+        R.effective_until.is_not_distinct_from(A.effective_until))
+    approved = set(db.scalars(select(A.id).where(
+        A.department_id == department_id, A.id.in_(ids), A.retracted.is_(False), A.status == 'approved',
+        A.unresolved.is_(False), A.kind == 'approved_leave', A.counts_as_unavailable.is_(True), decision.exists())))
+    return [{**row, 'verified_leave_request': True} if row['id'] in approved else row for row in availability]
+
+
 def _snapshot_window_inputs(db, department_ids, people, lo, hi, availability_lo, sources, *, availability_hi=None):
     from .services import availability_patterns, events
 
@@ -3086,7 +3107,8 @@ def line_trial_snapshot(before, workspace, policy, zone, current, *, planned_pub
 
     ident, definition = policy['id'], policy['definition']
     predecessors = (set(definition.get('merged_ids') or ()) | {definition.get('replaces_id')}) - {None, ident}
-    if (any(before.get(key) for key in ('source_bindings', 'policy_seed_lines', 'scheduling_facts'))
+    if (definition['rule'].get('paired_windows')  # The earlier snapshot may not have verified the new request type.
+            or any(before.get(key) for key in ('source_bindings', 'policy_seed_lines', 'scheduling_facts'))
             or any(line.get('source_bindings') for line in definition['rule'].get('lines', ()))
             or definition.get('legacy_lead_conversion')
             or definition.get('workspace_id') not in (None, workspace.id)
@@ -3383,6 +3405,10 @@ def _gather_snapshot(db, workspace, operational: bool = False, policy_overrides:
                 window_derived_key,
                 (list(result['rotation_leave_availability']), list(result['availability']), list(facts), recorded_events),
             )
+    paired_types = {pair['leave_type_id'] for p in quota_policies
+                    if (pair := p['definition']['rule'].get('paired_windows'))}
+    if paired_types:
+        result['availability'] = _paired_request_evidence(db, workspace.department_id, result['availability'], paired_types)
     from packages.domain.rule_lines import fact_policy
     if facts:
         result["scheduling_facts"] = [*result["scheduling_facts"], *facts]
@@ -4268,6 +4294,11 @@ def publication_snapshot(db, workspace, evaluation: dict | None = None, *, own_s
         calendar_ids.add(department_calendar_id)
     result['operating_calendars'] = {ident: json_value(data['operating_calendars'][ident])
                                      for ident in sorted(calendar_ids) if ident in data['operating_calendars']}
+    from packages.domain.accounting_calendars import calendar_values
+    calendars = {ident: json_value(calendar_values(row)) for ident, row in data.get('accounting_calendars', {}).items()
+                 if row['department_id'] in (None, workspace.department_id)}
+    if calendars:
+        result['accounting_calendars'] = calendars
     result['date_sets'] = {ident: json_value(row) for ident, row in data['date_sets'].items()
                            if row['department_id'] == workspace.department_id}
     from packages.domain.fairness import offered_intervals

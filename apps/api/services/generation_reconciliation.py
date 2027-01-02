@@ -152,8 +152,8 @@ def read_selection(db, actor, command, *, full_check):
 
 def solve_selection(*, current, frozen, normalized, ai, ri, baseline, previous, accepted_issues,
                     subset_search_percent, allow_partial, job_id, source_fingerprint, content_revision,
-                    facts, identity, check_budget):
-    """Reconcile a detached read. The caller rechecks identity and currency before disclosure."""
+                    facts, identity, check_budget, preview_only=False):
+    """Reconcile a detached read. Both previews recheck identity and currency before disclosure."""
     from . import planning
     from packages.domain.generation import requires_strict_proof
     defaults = current['department'].get('generation_defaults')
@@ -194,9 +194,10 @@ def solve_selection(*, current, frozen, normalized, ai, ri, baseline, previous, 
         score_validation = planning.evaluate(score_data, _skip_rounds=True)
         plan['validation'].update(score=saved_rota_score(score_data, score_validation, defaults),
             diagnostic_version=DIAGNOSTIC_VERSION, score_dependencies=score_dependencies(defaults))
-    from packages.domain.overlap import per_session_overlaps
-    flags = (per_session_overlaps(plan['data'], focus_ids=set(current['focus_ids'])),
-             per_session_overlaps(current, focus_ids=set(current['focus_ids'])))
+    if not preview_only:
+        from packages.domain.overlap import per_session_overlaps
+        flags = (per_session_overlaps(plan['data'], focus_ids=set(current['focus_ids'])),
+                 per_session_overlaps(current, focus_ids=set(current['focus_ids'])))
     receipt = {key: plan[key] for key in ('status', 'addition_indexes', 'removal_indexes', 'conflicting_placements',
                                          'retention_optimal', 'solver_status', 'reconciliation_allowance_exhausted')}
     has_changes = bool(receipt['addition_indexes'] or receipt['removal_indexes'])
@@ -234,6 +235,9 @@ def solve_selection(*, current, frozen, normalized, ai, ri, baseline, previous, 
             from apps.api.serialization import bounded_ranked
             receipt['ranked_turns'] = bounded_ranked(plan['validation']['ranked_turns'])
     receipt['id'] = snapshot_hash(receipt)
+    if preview_only:
+        # Continuation needs the reconciled shifts. Only writers store the check and its Fix list.
+        return {**identity, 'receipt': receipt, 'data': plan['data']}
     summary_cache = {}
     evaluated_at = m.now().isoformat()
     if not plan['validation'].get('scope'):

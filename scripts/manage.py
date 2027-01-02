@@ -2,7 +2,7 @@
 """Explicit operator entry points. No migrations or demo seeding on normal reads."""
 import argparse
 from collections import defaultdict
-from contextlib import contextmanager, redirect_stdout, suppress
+from contextlib import contextmanager, redirect_stderr, redirect_stdout, suppress
 from dataclasses import replace
 from datetime import date
 import json
@@ -31,7 +31,7 @@ from apps.api.auth import PASSWORDS
 from apps.api import models as m
 from apps.api.serialization import record
 from packages.contracts.schemas import AccountInvite, Decision, DUTY_RELATIVE_FIX, INSTALLATION_ADMIN_ROLE, PERMISSIONS, ROLE_LABELS, TypeDefinition
-from migrations import safety
+from migrations import safety, writer
 from migrations.source_safety import assigned, preflight_analyzer, scan_cache
 from migrations.sql_safety import CURRENT_SCHEMA, duplicate_precheck_tokens
 
@@ -47,6 +47,69 @@ def alembic_config(url):
 
 def migrate(url):
     command.upgrade(alembic_config(url), "head")
+
+
+def migrate_approved(url, approval):
+    """Return only after the connected guard, transaction commit and session close succeed."""
+    stage = 'SESSION'
+
+    def guard(migration, run):
+        nonlocal stage
+        stage = 'VALIDATION'
+
+        def execute():
+            nonlocal stage
+            stage = 'EXECUTION'
+            run()
+
+        approval.apply(migration, _check_pending_migrations, execute)
+        stage = 'COMMIT'
+
+    try:
+        if make_url(url).drivername != 'postgresql+psycopg':
+            raise writer.Refused('MIGRATION_SESSION_REQUIRED')
+        config = alembic_config(url)
+        config.attributes['migration_guard'] = guard
+        with redirect_stdout(None), redirect_stderr(None):
+            command.upgrade(config, approval.target)
+        if stage != 'COMMIT':
+            raise writer.Refused('MIGRATION_GUARD_MISSING')
+    except writer.Refused as exc:
+        raise SystemExit(str(exc)) from None
+    except SystemExit as exc:
+        reason = str(exc).partition(':')[0]
+        if reason in {'MIGRATION_UNREVIEWED_DESTRUCTIVE', 'MIGRATION_COMPATIBILITY_FAILED',
+                      'MIGRATION_DUPLICATE_PRECHECK_FAILED', 'MIGRATION_DECLARATION_INVALID',
+                      'MIGRATION_CONFIRMATION_MISSING'}:
+            raise SystemExit(reason) from None
+        raise SystemExit(f'MIGRATION_{stage}_FAILED') from None
+    except Exception:
+        raise SystemExit(f'MIGRATION_{stage}_FAILED') from None
+
+
+def _approved_command():
+    # Keep this command's arguments disjoint from bootstrap and ordinary migration options.
+    class ApprovalParser(argparse.ArgumentParser):
+        def error(self, message):
+            raise SystemExit('MIGRATION_APPROVAL_ARGUMENTS_INVALID')
+
+    parser = ApprovalParser(prog='manage.py migrate-approved', allow_abbrev=False)
+    for flag in ('source-revision', 'target-revision', 'declaration-sha256', 'confirm-destructive'):
+        parser.add_argument('--' + flag, action='append', required=flag != 'confirm-destructive')
+    args = parser.parse_args(sys.argv[2:])
+    if any(len(values) != 1 for values in vars(args).values() if values is not None):
+        raise SystemExit('MIGRATION_APPROVAL_ARGUMENTS_INVALID')
+    try:
+        refuse_test_flags(os.getenv('ROTA_ENV', 'development'))
+        url = secret_from_env('DATABASE_URL')
+        approval = writer.Approval(args.source_revision[0], args.target_revision[0],
+                                   args.declaration_sha256[0], args.confirm_destructive[0] if args.confirm_destructive else None)
+    except writer.Refused as exc:
+        raise SystemExit(str(exc)) from None
+    except RuntimeError:
+        raise SystemExit('MIGRATION_CONFIGURATION_INVALID') from None
+    migrate_approved(url, approval)
+    print('MIGRATION_POST_HEAD_VERIFIED')
 
 
 def check_duplicate_prechecks(db, pending, fresh):
@@ -282,11 +345,13 @@ def _check_pending_migrations(db, script, confirmed):
 
 
 def demo_data(db, passwords=None, empty=False, *, timezone=None):
+    from apps.api.services.hierarchical_settings import new_organisation_timezone
+
     if db.scalar(select(func.count()).select_from(m.Organisation)):
         raise RuntimeError("Refusing to seed a nonempty installation")
     credentials = passwords or {name: secrets.token_urlsafe(18) for name in ("admin", "coordinator", "approver", "credentialer", "staff", "operator", "auditor")}
     organisation = m.Organisation(name="Demonstration organisation · fictional data",
-                                  timezone=new_department_timezone(timezone), week_start=6)
+                                  timezone=new_organisation_timezone(db, timezone).value, week_start=6)
     db.add(organisation); db.flush()
     from apps.api.db import bind_organisation
     bind_organisation(db, organisation.id)
@@ -619,7 +684,9 @@ def init_institution(settings, args, invite, confirmed):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    if sys.argv[1:2] == ['migrate-approved']:
+        return _approved_command()
+    parser = argparse.ArgumentParser(description=__doc__, epilog='For an approved exact step see migrate-approved --help.')
     parser.add_argument("action", choices=["migrate", "check-migrations", "init-demo", "init-institution",
                         "reissue-first-admin", "grant-operator", "reactivate-organisation", "init-production-seed", "rebuild-fairness",
                         "check-rule-dates", "sync-release-notes",
@@ -636,7 +703,7 @@ def main():
     parser.add_argument("--seed-version", type=int, choices=[1])
     parser.add_argument("--reason", help="Recorded owner reason for bootstrap, recovery, operator grant or reactivation")
     parser.add_argument("--output", type=Path, help="New file in a private directory for the setup link or operator receipt")
-    parser.add_argument("--timezone", help="IANA timezone for bootstrap, overriding the install default")
+    parser.add_argument("--timezone", help="IANA timezone for bootstrap, overriding an unlocked installation default")
     parser.add_argument("--week-start", type=int, choices=range(7), default=6, help="Institution calendar: Monday=0 through Sunday=6")
     parser.add_argument(
         "--stdin",
@@ -672,7 +739,8 @@ def main():
     try:
         refuse_test_flags(os.getenv("ROTA_ENV", "development"))
         if args.action in {"init-demo", "init-institution"}:
-            args.timezone = new_department_timezone(args.timezone)
+            # Validate before migrating, but preserve omission for the installation setting after migration.
+            new_department_timezone(args.timezone)
     except RuntimeError as exc:
         parser.error(str(exc))
     # Reject invalid bootstrap requests before any migration/database creation.

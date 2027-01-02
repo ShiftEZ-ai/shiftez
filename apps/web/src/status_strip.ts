@@ -1,5 +1,5 @@
 import type {Me} from './types.js';
-import {button,el,formatDate,formatTime,suppressRestingHover} from './dom.js';
+import {button,el,formatDate,formatTime,suppressRestingHover,whenPressEnds} from './dom.js';
 import {routeHash} from './routes.js';
 
 type StatusItem={key:string;text:string;href?:string;label?:string};
@@ -56,22 +56,24 @@ function draw(){
   if(strip.isConnected&&wasHidden!==strip.hidden)suppressRestingHover();
 }
 
+/** The strip stands above the page, so coming or going moves everything below it: never under a button held down. */
+const drawSoon=()=>whenPressEnds(document.body,draw);
 function listen(){
   if(listening||typeof window==='undefined')return;
   listening=true;
   window.addEventListener('api-status',event=>{
     const detail=(event as CustomEvent<ApiStatus>).detail||{};
     if(detail.ux==='maintenance'||detail.status===503){
-      transient={key:'maintenance',text:'Service maintenance in progress. Try again in a moment.',href:HOME_LINK,label:'Retry'};draw();
+      transient={key:'maintenance',text:'Service maintenance in progress. Try again in a moment.',href:HOME_LINK,label:'Retry'};drawSoon();
     }else if(detail.ux==='billing'){
-      transient={key:'billing-transient',text:'Your plan does not allow this action. Review billing.',href:BILLING_LINK,label:'Review'};draw();
+      transient={key:'billing-transient',text:'Your plan does not allow this action. Review billing.',href:BILLING_LINK,label:'Review'};drawSoon();
     }else if(detail.ux==='permission'){
-      transient={key:'restricted-transient',text:'This action is restricted for your access.',href:SUPPORT_LINK,label:'Get help'};draw();
+      transient={key:'restricted-transient',text:'This action is restricted for your access.',href:SUPPORT_LINK,label:'Get help'};drawSoon();
     }else if(detail.ux==='network'){
-      transient={key:'network',text:'Connection lost. Try again when the service is reachable.',href:HOME_LINK,label:'Retry'};draw();
+      transient={key:'network',text:'Connection lost. Try again when the service is reachable.',href:HOME_LINK,label:'Retry'};drawSoon();
     }
   });
-  window.addEventListener('api-status-clear',()=>{if(transient){transient=null;draw();}});
+  window.addEventListener('api-status-clear',()=>{if(transient){transient=null;drawSoon();}});
 }
 
 /** One shell-level strip for support access and organisation state. Re-rendering replaces the same logical strip. */

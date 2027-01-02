@@ -8,9 +8,10 @@ from pydantic import ValidationError
 
 from apps.api import models as m
 from apps.api.db import transaction
-from packages.contracts.schemas import PolicyDefinition
+from packages.contracts.schemas import BlockQuota, PolicyDefinition
 from packages.domain import cp_sat, generation, shortage_only
 from packages.domain.solver_control import SolverControl
+from packages.domain.validation import evaluate
 from tests.test_generation_population import apply, create, scope
 
 
@@ -132,6 +133,25 @@ def test_opt_in_needs_mandatory_duty_bounds(changes):
         PolicyDefinition.model_validate({'rule': quota(), **changes})
     old = PolicyDefinition.model_validate({'rule': quota(shortage_only=False)}).model_dump(mode='json')
     assert 'shortage_only' not in old['rule']
+
+
+def test_separate_occurrence_credits_cannot_hide_extra_duties():
+    from tests.test_occurrence_quotas import PERIOD, RULE, policy, rota
+    rule = {**RULE, 'amount': 1, 'shortage_only': True}
+    data = rota([4, 5, 6])
+    data['policies'] = [policy('Occurrence', rule)]
+    assert shortage_only.counted_extras(evaluate(data)) == 2
+    with pytest.raises(ValidationError, match='separate duties per occurrence'):
+        BlockQuota.model_validate({**rule, 'independent_minimum': True})
+
+    def definition(**period):
+        return {'rule': {'kind': 'catalogue', 'catalogue_version': 2, 'id': 'workload_limit', 'on': True, 'lines': [{
+            'id': data['policies'][0]['id'], 'measure': 'duties', 'period': {**PERIOD, 'repeat': True, 'starts_on': RULE['starts_on'], **period},
+            'numbers': {'min': {'value': 1, 'level': 'mandatory'}, 'max': {'value': 3, 'level': 'mandatory'}},
+            'settings': {'block_quota': {'shortage_only': True}}}]}}
+    PolicyDefinition.model_validate(definition())
+    with pytest.raises(ValidationError, match='separate duties per occurrence'):
+        PolicyDefinition.model_validate(definition(independent_minimum=True))
 
 
 def test_shortage_cannot_override_leave_or_caps(staffing_case):

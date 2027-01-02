@@ -23,14 +23,16 @@ def new_department_defaults():
     }
 
 
-def provision(db, *, name, timezone, week_start, department_name, organisation_id=None):
+def provision(db, *, name, timezone=None, week_start, department_name, organisation_id=None):
     """Add an organisation and its first department with the default settings, and bind this unit of work to it."""
     from .contacts import seed as seed_contacts
     from .event_defaults import seed_department
+    from .hierarchical_settings import new_organisation_timezone
     from .leave_types import seed as seed_leave_types
     from .scoring_defaults import seed as seed_scoring_defaults
 
-    organisation = m.Organisation(id=organisation_id or m.uid(), name=name, timezone=timezone, week_start=week_start)
+    zone = new_organisation_timezone(db, timezone)
+    organisation = m.Organisation(id=organisation_id or m.uid(), name=name, timezone=zone.value, week_start=week_start)
     bind_organisation(db, organisation.id)
     db.add(organisation)
     db.flush()

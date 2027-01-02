@@ -1029,6 +1029,25 @@ def pytest_configure(config):
         running = file  # The xdist controller only hears of its workers' tests.
 
 
+def pytest_sessionstart(session):
+    """Avoid building collectors for thousands of unrelated siblings for each whole file in a shard."""
+    config = session.config
+    if config.option.pyargs or not config.args:
+        return
+    paths = {config.invocation_params.dir / arg.partition("::")[0] for arg in config.args}
+    if not all(path.suffix == ".py" and path.is_file() for path in paths):
+        return  # Let pytest handle directories, missing targets and other forms of discovery.
+
+    class ShardFiles:
+        @staticmethod
+        def pytest_ignore_collect(collection_path):
+            # Pytest resolves the actual arguments (including node IDs) before directory collection.
+            if collection_path.suffix == ".py" and not session.isinitpath(collection_path, with_parents=True):
+                return True
+
+    config.pluginmanager.register(ShardFiles())
+
+
 def pytest_runtest_logstart(nodeid):
     if running:
         with suppress(OSError):

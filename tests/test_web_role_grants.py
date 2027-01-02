@@ -15,7 +15,9 @@ import pytest
 
 from apps.api.errors import Problem
 from apps.api.services.access import require_role_change
-from packages.contracts.schemas import PERMISSIONS, ROLE_GRANT_PERMISSIONS, ROLE_LABELS, ROLE_NAMES
+from packages.contracts.schemas import (
+    EXPLICIT_ROLES, INSTALLATION_ADMIN_ROLE, PERMISSIONS, ROLE_GRANT_PERMISSIONS, ROLE_LABELS, ROLE_NAMES,
+)
 
 SRC = Path(__file__).resolve().parents[1] / 'apps/web/src'
 
@@ -60,6 +62,27 @@ def test_an_admin_is_told_who_gives_auditor_and_developer(refusals):
     assert refusals['operator']['coordinator'] == f"Only an {ROLE_LABELS['admin']} can grant this"
 
 
+def test_only_invitations_also_require_permission_to_issue_the_link(client_modules):
+    actors = [['admin'], ['admin', INSTALLATION_ADMIN_ROLE], ['admin', 'operator']]
+    script = f"""
+        const g=await import({json.dumps((client_modules / 'role_grants.js').as_uri())});
+        const actors={json.dumps(actors)}, names={json.dumps(list(ROLE_NAMES))};
+        console.log(JSON.stringify(actors.map(held=>Object.fromEntries(names.map(role=>
+            [role,[g.grantRefusal(role,held),g.inviteRefusal(role,held)]])))));
+    """
+    out = subprocess.run([shutil.which('node'), '--input-type=module', '-e', script], capture_output=True,
+                         text=True, check=True, timeout=30)
+    for held, choices in zip(actors, json.loads(out.stdout), strict=True):
+        for role in ROLE_NAMES:
+            grant, invite = choices[role]
+            assert (grant == '') == any(server_allows(holder, role) for holder in held)
+            if not grant and role in EXPLICIT_ROLES and set(held).isdisjoint(PERMISSIONS['access.system_roles']):
+                assert invite == ('Only Developers can invite with this role. '
+                                  'Invite without roles, then use “Give a role” after they accept.')
+            else:
+                assert invite == grant
+
+
 def test_access_page_lists_every_role_through_the_shared_rule():
     app = (SRC / 'app.ts').read_text(encoding='utf-8')
     grants = (SRC / 'role_grants.ts').read_text(encoding='utf-8')
@@ -68,7 +91,7 @@ def test_access_page_lists_every_role_through_the_shared_rule():
     # No second copy of the rule in the page, and every role picker starts from the contract's ROLE_NAMES.
     assert 'EXPLICIT_ROLES' not in app
     assert "const manages=(r:RoleName)=>!grantRefusal(r,me!.roles);" in app
-    assert 'inviteDialog(peopleChoices(ctx(),await activePeople()),refresh,roleChoices(ROLE_NAMES))' in app
+    assert 'inviteDialog(peopleChoices(ctx(),await activePeople()),refresh,roleChoices(ROLE_NAMES,inviteRefusal))' in app
     assert len(re.findall(r'roleForm\(form,roleChoices\(ROLE_NAMES', app)) == 2  # Give a role: one person, several
     assert 'grantable(' not in app
 

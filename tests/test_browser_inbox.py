@@ -318,6 +318,40 @@ def staff_read_at(h, note_id):
     return next(n for n in h.get('staff', '/api/notifications')['notifications'] if n['id'] == note_id)['read_at']
 
 
+def test_phone_inbox_long_unread_title_wraps_and_names_unread_state(
+    browser, live_server, h
+):
+    title = 'Announcement' * 12
+    note_id = staff_note(h, title)
+    context, page = sign_in(
+        browser, live_server, 'staff', {'width': 390, 'height': 844}, route='inbox'
+    )
+    try:
+        card = page.locator('.inbox-panel .note-item').filter(has_text=title)
+        heading = card.locator('.note-top strong')
+        expect(heading).to_have_text(title)
+        assert heading.evaluate("""title => {
+            const range = document.createRange();
+            range.selectNodeContents(title);
+            const lines = [...range.getClientRects()];
+            const box = title.closest('button').getBoundingClientRect();
+            return lines.length > 1 && lines.every(line =>
+                line.left >= box.left - 1 && line.right <= box.right + 1);
+        }""")
+        details = card.locator('.note-top small').inner_text()
+        assert re.fullmatch(r'Announcement · .+', details)
+        name = f'{title} {details} Fictional read check'
+        main = card.locator('.note-main')
+        expect(main).to_have_accessible_name('Unread: ' + name)
+        card.get_by_role('button', name='Mark as read: ' + title, exact=True).click()
+        expect(main).to_have_accessible_name(name)
+        expect(card.get_by_role('img', name='Read', exact=True)).to_be_visible()
+        assert staff_read_at(h, note_id)
+        assert page.evaluate('document.documentElement.scrollWidth <= innerWidth + 1')
+    finally:
+        context.close()
+
+
 def test_opening_a_notification_keeps_it_unread_until_the_server_records_the_read(browser, live_server, h):
     """Opening marks a notification read through the one acknowledgement step (sendReceipts): a refused read leaves it
     unread and says so with Retry, and Retry records it. A read refused because a sibling reminder moved its revision is
@@ -431,6 +465,9 @@ def test_a_request_notice_says_which_days_and_offers_the_next_step_only_to_who_d
         h.command('staff', 'request.decide', {'decision': 'withdraw', 'reason': 'Synthetic decision'}, asked['id'], asked['revision'])
         navigate(page, 'inbox')
         expect(card.locator('.badge')).to_have_text('Withdrawn')
+        expect(card.locator('.note-main')).to_have_accessible_name(
+            re.compile(r'Withdrawn 5 Oct 2026 – 6 Oct 2026 · all day')
+        )
         expect(card.get_by_role('button', name=re.compile('^Review'))).to_have_count(0)
     finally:
         context.close()

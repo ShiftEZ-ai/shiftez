@@ -12,7 +12,7 @@ certifi (2026.10.19): Mozilla Public License 2.0. Used unmodified; source at htt
 Geist and Geist Mono fonts: SIL Open Font License 1.1. The licence travels with the fonts in
   apps/web/public/assets/fonts/OFL-Geist.txt.
 
-Icons: some icons in apps/web/src/dom.ts are derived from Lucide (ISC) / Feather (MIT). Their licence texts are in
+Icons: some icons in apps/web/src/icons.ts are derived from Lucide (ISC) / Feather (MIT). Their licence texts are in
   apps/web/public/assets/LICENSE-lucide.txt.
 
 Test-only (not distributed with the product): hypothesis, Mozilla Public License 2.0.

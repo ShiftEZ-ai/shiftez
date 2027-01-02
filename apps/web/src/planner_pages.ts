@@ -27,6 +27,7 @@ export {ofTeam} from './page_data.js';
 export {issuesPage,forgetLastBatch} from './issues.js';
 export {reviewPanel,approvalDialog} from './governance.js';
 export {staffingDialog} from './staffing.js';
+export {openingImpactDialog} from './opening_impact.js';
 export {draftImpact} from './draft_impact.js';
 export {scorePill,scoreWhy,shownScore,scoreDelta} from './score.js';
 export {timesOfDay} from './times_of_day.js';

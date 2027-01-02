@@ -67,7 +67,24 @@ export async function wishesPanel(ctx:Context,changed?:()=>Promise<void>,personI
     const focus=today>=month&&today<next?today:month,period=data.usage.find(p=>p.start<=focus&&focus<p.end),used=period?.used||0;
     const periodName=data.period==='month'?MONTH_LONG_FMT.format(new Date(month+'T12:00:00Z'))
       :period?`${data.period} from ${formatDate(period.start)}`:`this ${data.period}`;
-    const who=(id:string)=>fullNameOf((ctx.catalogues.people||[]).find(p=>p.id===id))||'Someone';
+    // Everyone's calendar and table share this draw's first matches. Catalogue refreshes replace
+    // the list, and reading the current row by position also picks up name changes.
+    let index:{people:Row[];first:Map<string,number>}|undefined;
+    const personFor=(id:string)=>{
+      const people=ctx.catalogues.people;
+      if(!person&&mine.length>1&&people?.length){
+        if(index?.people!==people){
+          const first=new Map<string,number>();
+          people.forEach((p,i)=>{if(!first.has(p.id))first.set(p.id,i);});
+          index={people,first};
+        }
+        const at=index.first.get(id);
+        if(at===undefined)return;
+        if(people[at]?.id===id)return people[at];
+      }
+      return people?.find(p=>p.id===id);
+    };
+    const who=(id:string)=>fullNameOf(personFor(id))||'Someone';
     const typeName=(id:string)=>data.duty_types.find(t=>t.id===id)?.name||'duty';
     const words=(w:Row)=>w.assignment_type_id?`${wishKindLabel(w.kind,true)} ${typeName(w.assignment_type_id)}`:wishKindLabel(w.kind)+(w.limit!=null?` (${w.limit})`:'');
     const when=(w:Row)=>wishWhenParts(w).join(' ');

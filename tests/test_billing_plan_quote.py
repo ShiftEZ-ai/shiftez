@@ -14,7 +14,7 @@ from packages.contracts import schemas as s
 from .clock_support import freeze_clock
 from .governance_support import identity
 from .test_billing_invoices import account, run_worker, set_up
-from .test_billing_plans import REASON, SELLER, add_person, choose, people, save_plan
+from .test_billing_plans import REASON, SELLER, add_person, choose, legacy_subscription, people, save_plan
 from .test_organisation_isolation import OTHER, tenants  # noqa: F401
 from .test_postgres_roles import runtime  # noqa: F401
 
@@ -274,6 +274,19 @@ def test_ineligible_choice_and_quote_return_the_same_refusal(h):
     ):
         assert quote(h, plan, row, 409) == code
         assert choose(h, plan, status=409)["code"] == code
+
+
+def test_quote_reads_saved_terms_as_the_choice_does(h):
+    plan, row = legacy_subscription(h, trial=False)
+    # Period quotas missing from an older agreement are not a change of plan.
+    assert quote(h, plan, row, 409) == choose(h, plan, status=409)["code"] == "PLAN_UNCHANGED"
+    other = save_plan(h, name="Other plan", price_minor=60000)
+    assert quote(h, other, row)["charges_minor"] >= 60000
+    with transaction(h.app.state.engine, write=True) as db:
+        saved = db.get(m.OrganisationSubscription, row["id"])
+        saved.terms = {key: value for key, value in saved.terms.items() if key != "person_price_minor"}
+    assert quote(h, other, row, 409) == "SUBSCRIPTION_TERMS_INVALID"
+    assert choose(h, other, seen=row["revision"], status=409)["code"] == "SUBSCRIPTION_TERMS_INVALID"
 
 
 def test_equal_revisions_do_not_share_credits_or_people_across_organisations(tenants, monkeypatch):  # noqa: F811

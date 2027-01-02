@@ -434,6 +434,13 @@ def _(h, method, path):
     return Send('coordinator', [{'person_id': h.seed['people'][0], 'leave_type_id': kind['id'], 'start': at(6), 'end': at(6, '12:00')}])
 
 
+@route('POST /api/bulk/leave-file/changes')
+def _(h, method, path):
+    from .test_leave_return import example
+    _, _, line, _ = example(h)
+    return Send('coordinator', [line])
+
+
 @route('POST /api/bulk/resolve')
 def _(h, method, path):
     return Send('coordinator', {'collection': 'people', 'include_ids': [h.seed['people'][0]]})

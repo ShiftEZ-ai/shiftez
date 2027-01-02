@@ -299,7 +299,7 @@ def quota_shortfalls(data):
                          'required': required, 'possible': possible})
     return rows
 
-DIAGNOSTIC_VERSION = 'finding-causes-v7'
+DIAGNOSTIC_VERSION = 'finding-causes-v8'
 
 # Who may supervise whom on a duty: the words for these say nothing about anybody's time and name nobody.
 SUPERVISION_CODES = {"SUPERVISION_GAP", "SUPERVISION_PAIRING", "SUPERVISION_RANK", "ATTACHMENT_PAIRING",
@@ -1158,6 +1158,7 @@ class FindingCauses:
         if not has_unfilled:
             return findings
 
+        from .assignment_override import has_override_reason
         from .candidate_evidence import (
             candidate_evidence,
             new_candidate_findings,
@@ -1167,7 +1168,9 @@ class FindingCauses:
         from .conditions import counting_views, has_session_lines, reported_rule_id
         from .date_sets import prepare_date_sets
         from .quotas import applicable_policies
+        from .ranked_turns import asks_for_ranked_turns
         from .validation import (
+            SetupPolicies,
             _effective_type_definition_view,
             _workload_windows,
             chosen_role,
@@ -1175,6 +1178,7 @@ class FindingCauses:
             evaluate,
             finding_observations,
             index_person_rows,
+            is_open_extra_cover,
             joining_overtime,
             person_rows,
             policy_group_tiers,
@@ -1186,6 +1190,7 @@ class FindingCauses:
             supervision_commitments,
             within_dates,
         )
+        from .validation_scope import affected_sessions
 
         check = self.data.get('_check_budget', lambda: None)
         check()
@@ -1359,6 +1364,8 @@ class FindingCauses:
 
         has_complex_blocking = False
         has_session_limit_policies = False
+        assignment_caps = []
+        pooled_cover = []
         has_mandatory_balance_goals = False
         has_allocation_order = False
         max_rest_travel_hours = 0.0
@@ -1401,6 +1408,10 @@ class FindingCauses:
                         or rule.get('when_conditions') or rule.get('companion_count') == 'supervisor'):
                     has_complex_blocking = True
                     has_session_limit_policies = True
+                if rule.get('aggregation') == 'service_group':
+                    pooled_cover.append(pol)
+            elif kind == 'maximum_participants' and rule.get('aggregation', 'assignment') == 'assignment':
+                assignment_caps.append(pol)
             elif kind == 'block_quota':
                 if rule.get('comparison') == 'maximum':
                     mandatory_quota_max.append(pol)
@@ -1463,6 +1474,8 @@ class FindingCauses:
                 )
             )
         )
+        caps_for = SetupPolicies(fast, assignment_caps) if quota_fast_eligible and assignment_caps else None
+        pooled_for = SetupPolicies(fast, pooled_cover) if pooled_cover else None
         quota_max_by_person = defaultdict(list)
         if quota_fast_eligible and mandatory_quota_max:
             for row in quota_report.get('rows') or ():
@@ -1483,6 +1496,7 @@ class FindingCauses:
             fast_dict['_trial_boundary_inputs'] = coverage_boundary_inputs(fast_dict)
             fast_dict['_date_set_cache'] = fast_dict.get('_date_set_cache') or prepare_date_sets(fast_dict)
             fast_dict['_rotation_leave_findings'] = rotation_leave_findings(fast_dict)
+            fast_dict['_has_ranked_turns'] = (active_policies, any(map(asks_for_ranked_turns, active_policies)))
             if not (is_snap and '_leadership_policies' in fast_dict and '_leadership_cache' in fast_dict):
                 leadership.prepare(fast_dict)
             if '_resolver_clock_cache' in fast_dict:
@@ -1504,8 +1518,10 @@ class FindingCauses:
                     _quota_participant_count=sum(len(row['participants']) for row in all_shifts),
                 )
             trial_cache = {}
-            if is_snap and isinstance(fast, EvaluationSnapshot) and isinstance(fast_dict.get('_qualification_failures_cache'), dict):
-                trial_cache['qualification_failures'] = (fast.fact_token, fast_dict['_qualification_failures_cache'])
+            if is_snap and isinstance(fast, EvaluationSnapshot):
+                trial_cache['policy_setup_token'] = fast.fact_token
+                if isinstance(fast_dict.get('_qualification_failures_cache'), dict):
+                    trial_cache['qualification_failures'] = (fast.fact_token, fast_dict['_qualification_failures_cache'])
             trial_state = {
                 'quotas': quotas,
                 'trial_cache': trial_cache,
@@ -1650,14 +1666,26 @@ class FindingCauses:
                 or has_session_limit_policies
             )
 
+        @cache
+        def _cap_can_bind(sid):
+            # An assignment maximum counts distinct scheduled people on this duty only.
+            # Scope, partial attendance and permitted overflow can only give more room.
+            shift = self.shifts[sid]
+            next_count = len(shift['participants']) + 1
+            return any(next_count > pol['definition']['rule']['maximum'] for pol in caps_for(shift))
+
         def _is_fast_free(shift, pid):
-            """Sound O(1) proof that placing `pid` on `shift` cannot create or worsen any mandatory error."""
+            """Prove that placing `pid` on `shift` cannot create or worsen any mandatory error."""
             sid = shift['id']
             if sid not in live_times:
                 return True
             if not quota_fast_eligible or sid in later_order_shifts or pid in external_commitment_people:
                 return False
+            if caps_for is not None and _cap_can_bind(sid):
+                return False
             definition = _effective_type_definition_view(fast, shift)
+            if caps_for is not None and (definition.get('supervision') or is_open_extra_cover(definition)):
+                return False
             if _needs_session_check(shift, definition, pid):
                 return False
             mine = duties.get(pid, ())
@@ -1865,9 +1893,7 @@ class FindingCauses:
                 checked_pair[key] = None
                 return None
             check()
-            if _is_fast_free(shift, pid):
-                checked_pair[key] = None
-                return None
+            # Every unchecked pair already failed the fast pass, or that pass was disabled.
             definition = _effective_type_definition_view(fast, shift)
             if _shift_at_capacity(shift, definition):
                 keys = frozenset({('builtin', 'Session capacity', None)})
@@ -1875,14 +1901,27 @@ class FindingCauses:
                 return keys
             mine = duties.get(pid, ())
             start, end = live_times[sid]
-            needs_session_check = _needs_session_check(shift, definition, pid)
+            # A double booking voids a reason for the whole other duty. Any duty
+            # overlapping that one may report its shared gap, even outside the target's pool.
+            reasoned = [row for row, part, a, b in mine if a < end and start < b and has_override_reason(part)]
+            session_focus = {sid}
+            if reasoned:
+                session_focus.update(affected_sessions(
+                    live, reasoned, spans=((a, b, other_id) for other_id, (a, b) in live_times.items()),
+                ))
+            pooled = pooled_for is not None and bool(pooled_for(shift))
+            needs_session_check = (
+                bool(reasoned) or bool(assignment_caps) or pooled
+                or _needs_session_check(shift, definition, pid)
+            )
 
             state = _ensure_trial_state()
             quotas = state['quotas']
             quota_facts = state['quota_facts']
             quota_cache = state['quota_cache']
             trial_cache = state['trial_cache']
-            session_cache = state['session_cache']
+            # An unchanged anchor can read a peer's changed override outside the target's hours.
+            session_cache = None if reasoned else state['session_cache']
             policy_applies_cache = state['policy_applies_cache']
             setup_cache = state['setup_cache']
 
@@ -1902,8 +1941,10 @@ class FindingCauses:
                 if rel_order_groups else ()
             )
             keep = [row for row in live
-                    if row['id'] in near or row['id'] in own or row['id'] == sid or row['id'] in order_sids]
+                    if row['id'] in near or row['id'] in own or row['id'] in session_focus or row['id'] in order_sids]
             trial_focus = [sid, *before, *after]
+            if reasoned:
+                trial_focus.extend(sorted(session_focus.difference(trial_focus)))
             trial_keep_ids = {row['id'] for row in keep}
             cached_order_override = (
                 {'_mandatory_order_groups': (set(trial_focus), trial_keep_ids, rel_order_groups)}
@@ -1911,7 +1952,11 @@ class FindingCauses:
             )
             quota_lo = (start.astimezone(zone) - timedelta(days=1)).date().isoformat()
             quota_hi = (end.astimezone(zone) + timedelta(days=1)).date().isoformat()
-            base_check = _baseline_for(sid, pid)
+            # Narrowing the focus can move an existing shared gap onto the target.
+            # Compare both schedules with the same focus if the anchor can change
+            # or a lost override requires checking peer findings too.
+            shared_anchor = len(near) > 1 and (pooled or fast_dict.get('_has_concurrent_lead', True))
+            base_check = None if reasoned or shared_anchor else _baseline_for(sid, pid)
 
             def _run_trial(cand):
                 participants = [*shift['participants'], cand]
@@ -1953,15 +1998,23 @@ class FindingCauses:
                     session_cache=session_cache,
                     trial_cache=trial_cache,
                     include_fairness_goals=has_mandatory_balance_goals,
-                    session_focus={sid},
+                    session_focus=session_focus,
                     _skip_rounds=True,
                 )
-                new = with_unresolved_quotas(new_candidate_findings(base_check, trial), trial, base_check)
-                errors = [row for row in new if row.get('severity') == 'error']
-                if errors and (
-                    has_amendment_scope
+                errors = []
+                if base_check is not None:
+                    new = with_unresolved_quotas(new_candidate_findings(base_check, trial), trial, base_check)
+                    errors = [row for row in new if row.get('severity') == 'error']
+                    if not errors:
+                        return []
+                if (
+                    base_check is None or has_amendment_scope
                     or any(other_sid not in data_focus_set for other_sid in (*before, *after))
-                    or any(row.get('person_id') != pid and row.get('shift_id') != sid for row in errors)
+                    # A shared finding can move onto this duty when focus narrows.
+                    # Even a touching handover can change which peers the trial sees.
+                    or any(row.get('person_id') != pid and (
+                        row.get('shift_id') != sid or (row.get('detail') or {}).get('affected_shift_ids')
+                    ) for row in errors)
                 ):
                     unchanged_quota_source = None
                     if quotas:
@@ -1994,7 +2047,7 @@ class FindingCauses:
                         session_cache=session_cache,
                         trial_cache=trial_cache,
                         include_fairness_goals=has_mandatory_balance_goals,
-                        session_focus={sid},
+                        session_focus=session_focus,
                         _skip_rounds=True,
                     )
                     errors = [
@@ -2077,7 +2130,7 @@ class FindingCauses:
             if not unassigned:
                 place_cache[cache_key] = None
                 return None
-            # Pass 1: find any provably free eligible person in O(1) before running canonical trials.
+            # Pass 1: find any provably free eligible person before running canonical trials.
             if quota_fast_eligible:
                 for pid in unassigned:
                     for peer in peers:

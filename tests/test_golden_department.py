@@ -231,7 +231,10 @@ def _instrument_preparation(monkeypatch, phases, clocks=_clocks):
     # Each label starts a new interval. Setup includes validation and model
     # initialisation. Constraints start with shortage checks. The tail includes
     # balance goals, remaining constraints, objectives and saved rota scoring.
-    instrument(cp_sat, 'PrepareCandidateEvidence', 'candidates')
+    # Time the constructor on the real class. The solver compares a method of this
+    # class with its default before it shares qualification work, so replacing the
+    # class would break that check or time the slower fallback.
+    instrument(cp_sat.PrepareCandidateEvidence, '__init__', 'candidates')
     instrument(cp_sat, 'direct_coverage_shortages', 'constraints')
     instrument(cp_sat_workload, 'add_workload_limits', 'workload', 'day_pairing_and_runs')
     instrument(cp_sat_quotas, 'add_quotas', 'quotas', 'tail')
@@ -264,7 +267,7 @@ def test_preparation_intervals_account_for_full_and_partial_builds(monkeypatch):
     from packages.domain import cp_sat_quotas, cp_sat_workload
 
     def build(value, *, repair):
-        evidence = cp_sat.PrepareCandidateEvidence(value)
+        evidence = cp_sat.PrepareCandidateEvidence(value).data
         if not repair:
             cp_sat.direct_coverage_shortages(evidence)
         cp_sat_workload.add_workload_limits(evidence)
@@ -273,8 +276,11 @@ def test_preparation_intervals_account_for_full_and_partial_builds(monkeypatch):
     def identity(value):
         return value
 
+    def construct(self, value):
+        self.data = value
+
     monkeypatch.setattr(cp_sat, '_prepare', build)
-    monkeypatch.setattr(cp_sat, 'PrepareCandidateEvidence', identity)
+    monkeypatch.setattr(cp_sat.PrepareCandidateEvidence, '__init__', construct)
     monkeypatch.setattr(cp_sat, 'direct_coverage_shortages', identity)
     monkeypatch.setattr(cp_sat_workload, 'add_workload_limits', identity)
     monkeypatch.setattr(cp_sat_quotas, 'add_quotas', identity)

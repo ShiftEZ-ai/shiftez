@@ -99,6 +99,11 @@ def test_the_live_preview_stops_a_drop_that_overlaps(browser, live_server, all_r
         tip = lane.locator(".tl-drag-tip")
         expect(tip.locator(".tl-gov.error")).to_be_visible()  # red, with its icon and words
         expect(tip.locator(".tl-gov.error [data-icon=alert]")).to_have_count(1)
+        # Still snapped to November. The same conflict stays visible through small pointer movements.
+        lb = lane.bounding_box()
+        page.mouse.move(x_of(lane, date(2026, 11, 13)), lb["y"] + lb["height"] / 2, steps=3)
+        expect(tip.locator(".tl-gov.error")).to_be_visible()
+        expect(lane.locator(".tl-ghost.blocked")).to_have_count(1)
         ratios = tip_contrast(page, tip.locator(".tl-gov.error"))
         assert min(ratios.values()) >= 4.5, ratios
         if os.getenv("TIMELINE_SHOTS"):

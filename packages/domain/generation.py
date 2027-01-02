@@ -85,7 +85,8 @@ from .staffing_combinations import CODE as STAFFING_COMBINATION_TARGET
 # 120: explicit eligible-duty quotas use the planned dates across linked rotas (#6248).
 # 122: exact regular workload exemptions use nominal days and skip exempt credits (#6248).
 # 123: count duties once per date-set occurrence (#6248).
-ALGORITHM_VERSION = "bounded-greedy-123"
+# 124: allocate separate credits only for opted-in occurrence minima (#6248).
+ALGORITHM_VERSION = "bounded-greedy-124"
 # Person-level errors that only the person's own duties decide (overlap, rest, travel, transitions, hours and duty limits).
 OWN_DUTY_CODES = {'TIME_OVERLAP', 'MIN_REST', 'TRAVEL_BUFFER', 'FORBIDDEN_TRANSITION', 'MAX_HOURS', 'MAX_DUTIES',
                   'CONSECUTIVE_DAYS', 'CONSECUTIVE_WEEKENDS', DAY_PAIRING_CODE, *DUTY_RUN_CODES.values()}
@@ -2592,11 +2593,15 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
             a, b = aware(shift['start']), aware(shift['end'])
             zone = data['organisation']['timezone']
             today = safety_scope_inputs(data, {'_current_safety_scope': True})  # the lists a mandatory number is checked on
-            for row in (baseline.get('quota_report') or {}).get('rows', []):
+            quota_rows = (baseline.get('quota_report') or {}).get('rows', [])
+            # Filling a met independent minimum may release its shared duty for an unmet one.
+            short = {r['person_id'] for r in quota_rows if r.get('independent_minimum') and r['status'] == 'below_minimum'}
+            for row in quota_rows:
                 lists = today if row['severity'] == 'mandatory' else data
                 # A clinic/week-specific shortfall must not trigger trials in an
                 # unrelated duty. The final validator still calculates credit.
-                if (row['status'] in {'below_minimum', 'below_target'}
+                can_release = row.get('independent_minimum') and row['person_id'] in short
+                if ((row['status'] in {'below_minimum', 'below_target'} or can_release)
                         and (not row['assignment_type_ids'] or shift['assignment_type_id'] in row['assignment_type_ids'])
                         and overlaps(a, b, local_midnight(date.fromisoformat(row['starts_on']), zone),
                                      local_midnight(date.fromisoformat(row['ends_on']), zone))

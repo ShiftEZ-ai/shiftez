@@ -469,7 +469,7 @@ export function suggestedSettings(e:RuleCatalogueEntry,before:Settings,value:Set
   return out;
 }
 /** The fields of a workload line's counting settings that its measure and period stand for. */
-const COUNTED=['metric','date_set_id','window','window_days','window_alignment','window_anchor_on','prorate_partial_windows','repeat','starts_on','ends_on'],COUNT_KINDS=['block_quota','max_duties','max_hours'];
+const COUNTED=['metric','date_set_id','independent_minimum','window','window_days','window_alignment','window_anchor_on','prorate_partial_windows','repeat','starts_on','ends_on'],COUNT_KINDS=['block_quota','max_duties','max_hours'];
 /** Lines as the server takes them: the measure, period and mode it derives from a Workload line's settings go back only
  *  when changed (they then replace what those settings counted), so the stored settings stay the one representation. */
 export function wire(lines:RuleLine[],saved:RuleLine[]):RuleLine[]{
@@ -3253,7 +3253,7 @@ export function countFields(e:RuleCatalogueEntry,w:RuleLine,editable:boolean,rea
     // workload_fields represents rolling alignment without a day count as one whole block.
     const alignment=quota.window_alignment??'rolling';
     const kind=alignment==='rolling'&&quota.window_days==null?'block':alignment;
-    return {kind,...(quota.date_set_id?{date_set_id:quota.date_set_id}:{}),...(quota.window_days!=null?{days:quota.window_days}:{}),...(quota.window_anchor_on?{anchor_on:quota.window_anchor_on}:{}),
+    return {kind,...(quota.date_set_id?{date_set_id:quota.date_set_id}:{}),...(quota.independent_minimum?{independent_minimum:true}:{}),...(quota.window_days!=null?{days:quota.window_days}:{}),...(quota.window_anchor_on?{anchor_on:quota.window_anchor_on}:{}),
       ...(quota.repeat!=null?{repeat:quota.repeat}:{}),...(quota.starts_on?{starts_on:quota.starts_on}:{}),...(quota.ends_on?{ends_on:quota.ends_on}:{}),
       ...(quota.prorate_partial_windows?{prorate_partial_windows:true}: {})} as WorkloadPeriod;
   };
@@ -3273,7 +3273,7 @@ export function countFields(e:RuleCatalogueEntry,w:RuleLine,editable:boolean,rea
   const alone=()=>['duties','scheduled_hours'].includes(measure.input.value)&&!['min','target','apply'].some(k=>k in (w.numbers||{}))&&!w.settings?.block_quota;
   const period=select('Period',e.periods.flatMap(v=>v===occurrencePeriod.value?[occurrencePeriod]:v==='rolling'?[{value:ANY_24,label:'Any 24 hours'},{value:v,label:words(v)}]:[{value:v,label:words(v)}]),
     was.kind==='rolling'&&was.days===1&&alone()?ANY_24:was.kind||'',true);
-  const dateSet=occurrenceSet(sets,was.date_set_id);
+  const dateSet=occurrenceSet(sets,was.date_set_id,was.independent_minimum);
   const days=field('Period days','number',was.days??'',{min:1,max:366,step:1});
   const hint=el('small',{class:'hint rc-period-hint',role:'status'}),own=button('Put the maximum on a line of its own',()=>split?.(),'',{class:'link-button'});
   const {block,anchor,repeat}=countingWindowEditor({starts_on:was.starts_on,ends_on:was.ends_on,anchor_on:was.anchor_on,repeat:was.repeat});
@@ -3307,14 +3307,14 @@ export function countFields(e:RuleCatalogueEntry,w:RuleLine,editable:boolean,rea
     const calendar=k==='day'||k==='rolling'&&quota,night=measure.input.value==='scheduled_hours'?' A night counts on both days.':'';
     hint.textContent=max&&calendar?`Midnight to midnight.${night}${k==='rolling'?' Because of the minimum or target on this line.':''}`:k===ANY_24?'A night counts whole.':'';
     hint.hidden=!hint.textContent;own.hidden=!(editable&&split&&max&&k==='rolling'&&splitMaximum({...w,measure:measure.input.value as RuleLine['measure'],period:{...w.period,kind:'rolling',days:n}}));
-    dateSet.wrap.hidden=k!==occurrencePeriod.value;dateSet.input.required=!dateSet.wrap.hidden;
+    dateSet.sync(k,'min' in (w.numbers||{}));
     days.wrap.hidden=!PERIOD_DAYS.includes(k);days.input.required=!days.wrap.hidden;
     block.node.hidden=k==='day'||!k||!editable&&!was.starts_on&&!was.ends_on;  // for a reader, no dates are nothing to show
     anchor.wrap.hidden=k!=='fixed';repeat.wrap.hidden=!REPEATS.includes(k);};
-  for(const x of [period.input,measure.input,days.input,dateSet.input])x.addEventListener('change',()=>{sync();paintWarn();});sync();
+  for(const x of [period.input,measure.input,days.input,dateSet.input,dateSet.independent.input])x.addEventListener('change',()=>{sync();paintWarn();});sync();
   // Opened unchanged: the check the page already has (the rule detail's); asked afresh only after an edit.
   if(known!==undefined)show(known);else paintWarn();
-  const grid=el('div',{class:'rc-lp-grid rc-counts'},measure.wrap,period.wrap,dateSet.wrap,days.wrap,el('div',{class:'span-2'},hint,' ',own),block.node,anchor.wrap,repeat.wrap,warn);
+  const grid=el('div',{class:'rc-lp-grid rc-counts'},measure.wrap,period.wrap,dateSet.wrap,dateSet.independent.wrap,days.wrap,el('div',{class:'span-2'},hint,' ',own),block.node,anchor.wrap,repeat.wrap,warn);
   for(const x of grid.querySelectorAll<HTMLInputElement|HTMLSelectElement>('input,select'))x.disabled=!editable;
   // After the line's fields are read (its Valid dates decide the warning too).
   read.push(()=>{sync();paintWarn();if(!editable||'apply' in (w.numbers||{})||!measure.input.value||!period.input.value)return;
@@ -3324,7 +3324,7 @@ export function countFields(e:RuleCatalogueEntry,w:RuleLine,editable:boolean,rea
     const has=(k:keyof WorkloadPeriod,on:boolean,v:unknown)=>on&&v||k in was&&(on||!v)?{[k]:v}:{};
     w.measure=measure.input.value as RuleLine['measure'];takeWeekend(w.measure);
     w.period={kind,...has('repeat',REPEATS.includes(kind),repeat.input.checked),
-      ...(kind===occurrencePeriod.value?{date_set_id:dateSet.input.value}:{}),...(PERIOD_DAYS.includes(kind)&&n>0?{days:n}:{}),
+      ...dateSet.read(),...(PERIOD_DAYS.includes(kind)&&n>0?{days:n}:{}),
       ...has('anchor_on',fixed,dateValue(anchor.input)||null),
       // Part blocks are prorated by working days automatically (quotas.py); a stored legacy switch is kept as it was
       // (still read by the server) and cleared only when the period stops being fixed, which the server requires.

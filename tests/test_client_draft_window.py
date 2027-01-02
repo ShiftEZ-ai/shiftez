@@ -231,7 +231,8 @@ def week_return(client_modules, scenario):
     source = (client_modules / 'app.js').read_text(encoding='utf-8')
     page = app_function(client_modules, 'schedulePage')
     reads = cut(page, r'\n    (const bareSchedule = .*?const initialViews = await savedViewsOutcome;)')
-    draft = cut(page, r'\n    (const cached = workspaceId .*?let pre = [^\n]+;)')
+    draft = (cut(page, r'\n    (const named = work\.find\([^\n]+;)\n')
+             + cut(page, r'\n    (const showsPeopleBand = .*?\n    let pre = [^\n]+;)\n'))
     published = cut(page, r'\n    (const sideBySide = layerMode .*?)\n    const issued = ')
     return node(whole_state(client_modules)
                 + ''.join(app_function(client_modules, name) for name in ('wholeRota', 'readAhead', 'takeAhead'))
@@ -252,6 +253,9 @@ const view='schedule',routeParts=['week','2026-10-06'],routeQuery=new URLSearchP
   document={querySelector:()=>null},sessionChanged=e=>e.code==='SESSION_CHANGED',couldntLoad=()=>'',notify=()=>{},
   fresh=[],pageReadSignal=()=>null,request=async path=>{fresh.push(path);return duties('fresh');},
   duties=(id,revision=2)=>({id,current_input_revision:revision,current_availability_revision:1});
+const calendars=[],useGrid=()=>true,academicEntries=days=>{calendars.push(days);return {};},
+  tabs=['calendar','left'].includes(scenario)?{view:{layout:'people',layers:{leave:true}}}:null,
+  jumpToDraft=false,exportSpan=null,shiftLink=null,routeShifts=[];
 let staffAllDuties=scenario==='colleagues',workspaceId=routeQuery.get('edit'),planDay=routeParts[1],planDayFromRoute=true,rotaRows=[],ahead=null,
   renderSerial=2,reuseFor=0,lostRota,jobsEarly,drawFailure;
 async function draw(mySerial){
@@ -276,17 +280,26 @@ await new Promise(setImmediate);
 if(scenario==='epoch')scheduleEpoch++;
 if(scenario==='range')planDay='2026-10-13';
 if(scenario==='scope')staffAllDuties=true;
+if(scenario==='left')renderSerial++;
 answers[whole].resolve(rota(2));
 await new Promise(setImmediate);
 if(scenario==='session'){dutyRevisions=latestDuties([]);answers[sessions].resolve(duties('old'));}
 for(const more of answers.slice(before.length))more.resolve(duties('later'));
 const shown=await pending.catch(e=>e.code),after=paths();
+const windows=scheduleCache.windows.size;let next;
 if(scenario==='normal'){reuseFor=++renderSerial;planDayFromRoute=false;await draw(renderSerial);}
-console.log(JSON.stringify({before,after,shown,fresh,extra:paths().slice(after.length),windows:scheduleCache.windows.size}));
+if(scenario==='left'){
+  // The draw that overtook it starts its own published read and never takes the one left behind.
+  const newer=draw(renderSerial);
+  for(const [i,{path}] of sent.entries())if(i>=after.length)
+    answers[i].resolve(path.includes('/schedule/sessions?')?duties('next'):path.includes('view=schedule')?rota(3):plannerMemo.page);
+  next=await newer;
+}
+console.log(JSON.stringify({before,after,shown,fresh,extra:paths().slice(after.length),windows,next,calendars}));
 """)
 
 
-@pytest.mark.parametrize('scenario', ['normal', 'colleagues', 'reject', 'stale', 'epoch', 'range', 'scope', 'session'])
+@pytest.mark.parametrize('scenario', ['normal', 'colleagues', 'reject', 'stale', 'epoch', 'range', 'scope', 'session', 'calendar'])
 def test_dated_week_return_reads_only_matching_published_days_alongside_whole(client_modules, scenario):
     got = week_return(client_modules, scenario)
     path = '/api/schedule/sessions?start=2026-10-04&end=2026-10-11'
@@ -302,6 +315,15 @@ def test_dated_week_return_reads_only_matching_published_days_alongside_whole(cl
     assert got['shown'] == expected.get(scenario, 'later' if scenario in replacement else 'early')
     assert got['windows'] == (0 if scenario == 'reject' else 1)
     assert got['extra'] == []
+    assert got['calendars'] == ([['2026-10-04', '2026-10-10']] if scenario == 'calendar' else [])
+
+
+def test_a_dated_return_overtaken_beside_its_calendar_read_leaves_the_newer_draw_its_own_days(client_modules):
+    got = week_return(client_modules, 'left')
+    path = '/api/schedule/sessions?start=2026-10-04&end=2026-10-11'
+    assert 'shown' not in got and got['windows'] == 0
+    assert got['after'] == got['before'] and got['before'].count(path) == 1
+    assert got['extra'].count(path) == 1 and got['next'] == 'next' and got['fresh'] == []
 
 
 def test_whole_reads_coalesce_until_answered_and_keep_the_newer_draft(client_modules):

@@ -3,25 +3,18 @@
  *  list, so a new setting is found the day it is added. */
 import {CONFIG_KINDS,areaOf,kindLabel,purposeOf} from './config_kinds.js';
 import {PWA_NOTIFICATION_EVENTS} from './generated.js';
-import {settingsOf} from './settings_defs.js';
+import {ANIMATION_GROUPS,settingsOf,WISH_TYPE_GROUP,wishTypeRows} from './settings_defs.js';
 
 /** `aim`: the words on the control itself, when they are not its label; `tab`: the page tab that holds it. */
 export interface Found{kind:string;key:string;label:string;line?:string;words?:string;group?:string;tab?:string;aim?:string}
 
-/** A panel's own labelled fields: their label, the help beside it, its heading. For fields built by their page. */
-export function fieldsIn(kind:string,panels:Record<string,Element>):Found[]{
-  const out:Found[]=[],text=(n:Element|null|undefined)=>(n?.textContent||'').replace(/\s+/g,' ').trim();
-  for(const [tab,panel] of Object.entries(panels)){
-    const seen=new Set<string>();
-    const add=(label:string,at:Element)=>{if(!label||seen.has(label))return;seen.add(label);
-      const set=at.closest('fieldset'),group=text(set?.querySelector('legend')),help=(n:Element|null|undefined)=>n?.querySelector<HTMLElement>('[data-help]')?.dataset.tip||'';
-      // Its own help explains it; the heading's help covers several fields, so it is searched but not shown.
-      const line=help(at.closest('.field-head'));
-      out.push({kind,key:`${tab}:${label}`,label,tab,...(line?{line}:{}),...(group&&group!==label?{group}:{}),words:help(set?.querySelector('legend'))});};
-    for(const at of panel.querySelectorAll('label'))add(text(at.querySelector('.check-text>span'))||text(at),at);
-    for(const at of panel.querySelectorAll('input[aria-label],select[aria-label]'))if(!at.closest('.field,label'))add(at.getAttribute('aria-label')!,at);
-  }
-  return out;
+/** Keep the label-based deep links and displayed order without mounting the controls or their preview. */
+export function autoScheduleFields():Found[]{
+  const entry=(tab:string,label:string,group:string,words=''):Found=>({kind:'auto_schedule',key:`${tab}:${label}`,label,tab,group,words});
+  return [
+    ...wishTypeRows().flatMap(({labels})=>Object.values(labels).flatMap(label=>label?[entry('preferences',label,WISH_TYPE_GROUP)]:[])),
+    ...Object.values(ANIMATION_GROUPS).flatMap(g=>Object.values(g.fields).map(label=>entry('animation',label,g.legend,g.help))),
+  ];
 }
 /** Every setting of `kinds` (the sections this person may open), each section itself first. */
 export function settingsIndex(kinds:readonly string[],built:readonly Found[]=[]):Found[]{

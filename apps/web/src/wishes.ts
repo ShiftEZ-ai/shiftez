@@ -7,7 +7,8 @@ import {helpHeading,keptListFailed,withIcon,el,field,select,check,emptyLine,week
 import {readFailed,unavailableNote} from './dom.js';  // a failed read (DL-045)
 import {overflowMore} from './dom.js';  // the one "+N" (DESIGN D8); the day's name says every wish
 import {fullNameOf} from './person_label.js';
-import {MAX_WISH_POINTS,WISH_KINDS,PATTERN_WISH_KINDS,WISH_RANGE_MAX_DAYS,type WishTypeSettings} from './generated.js';
+import {MAX_WISH_POINTS,WISH_KINDS,WISH_RANGE_MAX_DAYS,type WishTypeSettings} from './generated.js';
+import {isPatternWish as isPattern,WISH_TYPE_GROUP,wishTypeRows} from './settings_defs.js';
 import {dateRange,dateValue,setDateValue} from './date_picker.js';
 import {get,command,newest,ApiError,readOutcome,sessionChanged,type ReadOutcome} from './api.js';
 import {dataTable} from './table_view.js';
@@ -30,7 +31,6 @@ export {WISH_KIND_WORDS,wishKindLabel,wishWhenParts,wishWords,periodName,rotaWis
 const MONTH_LONG_FMT=new Intl.DateTimeFormat('en-GB',{month:'long',timeZone:'UTC'});
 const WEEKDAY_SHORT_FMT=new Intl.DateTimeFormat('en-GB',{weekday:'short',timeZone:'UTC'});
 const MONTH_YEAR_LONG_FMT=new Intl.DateTimeFormat('en-GB',{month:'long',year:'numeric',timeZone:'UTC'});
-const isPattern=(kind:string)=>(PATTERN_WISH_KINDS as readonly string[]).includes(kind);
 const OUTCOME:Record<string,[string,Tone]>={granted:['Granted','ok'],partly:['Partly granted','warn'],declined:['Not granted','err']};
 const iso=(d:Date)=>d.toISOString().slice(0,10);
 const shift=(day:string,n:number)=>iso(new Date(Date.parse(day+'T12:00:00Z')+n*86400000));
@@ -157,14 +157,13 @@ function editor(ctx:Context,data:WishList,person:string,choosePerson:boolean,day
 /** Configuration › Auto-schedule & scoring › Staff preferences: per kind, whether staff may ask for it, the points a new
  *  wish starts at and (dated kinds) whether it may repeat weekly. Approval metadata (not used yet, P5) is kept as stored. */
 export function wishTypeSettingsFields(stored:Record<string,WishTypeSettings>|undefined){
-  const rows=WISH_KINDS.map(kind=>{const s=stored?.[kind]||{},label=WISH_KIND_WORDS[kind][0];
-    const allowed=el('input',{type:'checkbox',class:'switch','aria-label':label,checked:s.allowed!==false}) as HTMLInputElement;
-    const points=el('input',{type:'number','aria-label':`Default points for ${label.toLowerCase()}`,value:String(s.default_points||1),required:true,min:1,max:MAX_WISH_POINTS,step:1}) as HTMLInputElement;
-    // Pattern kinds take a date range, never weekday repeats (StaffWishInput).
-    const repeat=isPattern(kind)?null:el('input',{type:'checkbox',class:'switch','aria-label':`${label} may repeat weekly`,checked:s.may_repeat!==false}) as HTMLInputElement;
+  const rows=wishTypeRows().map(({kind,labels})=>{const s=stored?.[kind]||{};
+    const allowed=el('input',{type:'checkbox',class:'switch','aria-label':labels.allowed,checked:s.allowed!==false}) as HTMLInputElement;
+    const points=el('input',{type:'number','aria-label':labels.points,value:String(s.default_points||1),required:true,min:1,max:MAX_WISH_POINTS,step:1}) as HTMLInputElement;
+    const repeat=labels.repeat===null?null:el('input',{type:'checkbox',class:'switch','aria-label':labels.repeat,checked:s.may_repeat!==false}) as HTMLInputElement;
     const sync=()=>{points.disabled=!allowed.checked;if(repeat)repeat.disabled=!allowed.checked;};allowed.addEventListener('change',sync);sync();
-    return {kind,s,label,allowed,points,repeat};});
-  const panel=el('fieldset',{class:'score-grid wish-kinds'},el('legend',{},'Kinds of wish'),
+    return {kind,s,label:labels.allowed,allowed,points,repeat};});
+  const panel=el('fieldset',{class:'score-grid wish-kinds'},el('legend',{},WISH_TYPE_GROUP),
     table(['Kind','Staff may ask','Default points','Weekly repeat'],rows.map(r=>[r.label,r.allowed,r.points,r.repeat||el('span',{class:'muted'},'—')])));
   return {panel,value:()=>({types:{...stored,...Object.fromEntries(rows.map(r=>[r.kind,{...r.s,allowed:r.allowed.checked,default_points:Number(r.points.value),...(r.repeat?{may_repeat:r.repeat.checked}:{})}]))}})};
 }

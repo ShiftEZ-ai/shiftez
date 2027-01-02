@@ -6,7 +6,7 @@ import type {Context} from './forms.js';
 import type {Row} from './types.js';
 
 export type DutyCalendar={events:Row[];pair_names?:Record<string,string>;input_revision:number;availability_revision:number};
-export type Upcoming={duties:Row[];pairs:Record<string,string>};
+export type Upcoming={duties:Row[];pairs:Record<string,string>;settled:Promise<void>};
 export type DutySpan={id?:string;assignment_id?:string;source_id?:string;start?:string;end?:string;[key:string]:unknown};
 
 const byStart=(a:Row,b:Row)=>Date.parse(a.start)-Date.parse(b.start);
@@ -148,5 +148,7 @@ export async function upcoming(ctx:Context,limit:number,readCalendar:(path:strin
   return {
     duties:selected.map(duty=>duty.turnaround?{...duty}:{...duty,turnaround:fallback?.get(key(duty))??null}),
     pairs,
+    // A full first window can be shown while the other reads (including their refusal handlers) are still running.
+    settled:together?.then(()=>undefined)??Promise.resolve(),
   };
 }

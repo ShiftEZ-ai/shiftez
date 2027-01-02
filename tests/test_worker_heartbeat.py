@@ -1,17 +1,71 @@
-"""External app heartbeats follow successful database/worker passes, never a blind timer."""
+"""Job lease renewals and external app heartbeats after successful database/worker passes."""
 import logging
 import threading
+from contextlib import contextmanager
 from types import SimpleNamespace
 
 import httpx
 import pytest
-from sqlalchemy import select
+from sqlalchemy import event, select
 
 from apps.api import models as m
 from apps.api.db import transaction
+from apps.api.services import planning
 from apps.api.services.operations import worker_state
 from apps.worker import main as worker
 from . import once_a_minute
+
+
+@contextmanager
+def check_renewal_sql(engine, job_id, *, generation=False):
+    """Count the separate control read, excluding the row locked to verify each lease."""
+    statements = []
+    written = threading.Event()
+
+    def observe(connection, _cursor, statement, *_args):
+        write = connection.info.get('rota_write', {})
+        context = write.get('context', {})
+        if context.get('job_phase') != 'heartbeat' or context.get('job_id') != job_id:
+            return
+        sql = ' '.join(statement.split())
+        if sql.startswith('UPDATE jobs SET ') and 'progress=' in sql:
+            statements.append(('progress', write['phase']))
+            written.set()
+        elif sql.startswith('SELECT jobs.search_control FROM jobs '):
+            statements.append(('controls', write['phase']))
+
+    event.listen(engine, 'after_cursor_execute', observe)
+    try:
+        yield written
+    finally:
+        event.remove(engine, 'after_cursor_execute', observe)
+    # Progress must reach the database inside renew(), before the transaction's final flush.
+    expected = [('progress', 'operation')]
+    if generation:
+        expected.append(('controls', 'operation'))
+    assert statements and statements == expected * statements.count(expected[0])
+
+
+def test_validation_renews_without_reading_search_controls(h, monkeypatch):
+    engine = h.app.state.engine
+    workspace = h.workspace()
+    job = h.command('coordinator', 'job.create', {'workspace_id': workspace['id'], 'kind': 'validation'},
+                    revision=workspace['revision'])['job']
+    revalidate = planning.revalidate
+
+    def wait_for_progress(*args, **kwargs):
+        assert written.wait(10)
+        return revalidate(*args, **kwargs)
+
+    monkeypatch.setattr(worker, 'JOB_HEARTBEAT_SECONDS', .01)
+    monkeypatch.setattr(planning, 'revalidate', wait_for_progress)
+    with check_renewal_sql(engine, job['id']) as written:
+        assert worker.process_one(engine, kinds=worker.CHECK_KINDS)
+    with transaction(engine) as db:
+        row = db.get(m.Job, job['id'])
+        draft = db.get(m.Workspace, workspace['id'])
+        assert row.status == 'succeeded' and row.attempts == 1
+        assert row.result == {**draft.validation, 'checked_revision': draft.revision}
 
 
 @pytest.fixture

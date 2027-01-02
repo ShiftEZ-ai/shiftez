@@ -402,6 +402,61 @@ console.log(JSON.stringify({{dryOk,dryUntouched,dryDomSame:beforeDryDom===afterD
     assert got['failDetached'] is False
 
 
+def test_month_builds_only_kept_lines_and_redraws_a_newly_urgent_group(client_modules):
+    from .test_client_schedule_facts import gap, session, workspace
+
+    shifts = [session(key, [key]) for key in 'abcdef']
+    data = workspace(shifts, coverage=[gap(s['id'], 1, 1) for s in shifts])
+    script = FAKE_DOM + DOM_EXTRA + f"""
+const month=await import({json.dumps((client_modules / 'schedule_month.js').as_uri())});
+const {{getSchedulePatcher}}=await import({json.dumps((client_modules / 'schedule_patch.js').as_uri())});
+const data={json.dumps(data)};
+""" + """
+const day='2027-03-01', host=document.createElement('div'), opts={show:'names',cells:'names'};
+body.append(host);
+const built=[],drags=[],opens=[];
+const shown=key=>({key,name:key,hue:'teal',icon(){built.push(key);return document.createElement('i');}});
+const board=data=>({
+  data,sessions:data.shifts,ctx:{me:{},catalogues:{people:[]}},days:[day],weekStart:0,today:'',zone:'UTC',
+  density:'compact',heads:{trouble:true},legend:{mark:n=>n,tag:()=>null},
+  hooks:{editable:true,selected:new Set(),dnd:(n,p)=>drags.push(p.person_id)},
+  name:id=>id,fullName:id=>id,open:(...args)=>opens.push(args),duty:s=>shown(s.id),
+  groups:ss=>ss.map(s=>({shown:shown(s.id),sessions:[s]}))
+});
+const read=h=>h.querySelectorAll('.wl-line').map(n=>[n.dataset.session,n.getAttribute('aria-label'),n.className]);
+month.monthLayout(host,board(data),opts);
+const before=read(host),initialIcons=built.splice(0),initialDrags=drags.splice(0);
+host.querySelector('.wl-rest').click();
+// Saving d suppresses its old check. The waiting e and the new problem on f displace b and c.
+const next={...data,shifts:data.shifts.map(s=>s.id==='d'?{...s,saving:'saving'}:s),
+  workspace:{...data.workspace,validation:{...data.workspace.validation,stale_shift_ids:['d','e'],
+  findings:[{shift_id:'f',severity:'error',code:'RULE_X',message:'Fix this'}]}}};
+const patch=getSchedulePatcher(host),change={board:board(next),options:opts};
+const prepared=patch({...change,dryRun:true}),during=read(host),patched=patch(change);
+const after=read(host),patchIcons=built.splice(0);
+host.querySelectorAll('.wl-line')[2].click();
+const fresh=document.createElement('div');month.monthLayout(fresh,board(next),opts);
+const paper=document.createElement('div');month.monthLayout(paper,{...board(next),hooks:undefined},{...opts,whole:true});
+const diff=document.createElement('div');
+month.monthLayout(diff,board(next),{...opts,show:'diff',usual:()=>({start:'09:00',end:'13:00'})});
+console.log(JSON.stringify({before,initialIcons,initialDrags,opens,prepared,during,patched,after,patchIcons,
+  fresh:read(fresh),paper:read(paper),diff:read(diff)}));
+"""
+    got = _run_node(script)
+    assert [line[0] for line in got['before']] == ['a', 'b', 'c', 'd e f']
+    assert got['prepared'] and got['during'] == got['before'] and got['patched']
+    assert got['after'] == got['fresh']
+    assert [line[0] for line in got['after']] == ['a', 'e', 'f', 'b c d']
+    assert 'checking' in got['after'][1][1].lower() and 'Fix this' in got['after'][2][1]
+    assert got['opens'] == [['day', '2027-03-01', ['2027-03-01']], ['session', 'f', list('abcdef')]]
+    assert [line[0] for line in got['paper']] == list('abcdef')
+    assert got['initialIcons'] == got['initialDrags'] == list('abc')
+    assert got['patchIcons'] == list('aef')
+    # A session can have a separate line for an unusual time. Hidden IDs retain first occurrence order.
+    assert [line[0] for line in got['diff']] == ['e', 'f', 'e', 'd a b c f']
+    assert '6 more lines' in got['diff'][-1][1] and 'Must fix: Fix this' in got['diff'][-1][1]
+
+
 def test_month_layout_incremental_patch_identity_parity_and_fail_closed(client_modules):
     """schedule_layouts.patchLayout patches ONLY affected day card(s) and week header(s) in place, preserves exact DOM
     identity (`===`) on all untouched day cards, matches a fresh full monthLayout render identically, and fails closed

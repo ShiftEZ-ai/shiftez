@@ -56,6 +56,7 @@ def test_listen_and_due_reconnect_precede_even_continuously_successful_dispatch(
     worker.notification_loop(loop.engine, loop.settings, loop.stopped, wake)
     assert attempts[:4] == [(0, 1, 1), (.5, 1, 1), (1, 2, 1), (1.5, 2, 1)]
     assert not loop.waits
+    assert recovered.notifies.call_args_list == [call(timeout=0, stop_after=1), call(timeout=10, stop_after=1)]
     wake.set.assert_called_once_with()
     assert [(r.message, r.error_code) for r in caplog.records] == [
         ('notification_listener_unavailable', 'OSError'), ('notification_listener_close_failed', 'OSError')]

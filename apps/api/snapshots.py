@@ -3051,22 +3051,23 @@ def _snapshot_window_inputs(db, department_ids, people, lo, hi, availability_lo,
     return values
 
 
-def _attach_draft_context(db, workspace, result, quota_policies, include_external):
+def _attach_draft_context(db, workspace, result, quota_policies, include_external, *, quota_since):
     """Bind the planned history and its revision evidence to the same quota horizon."""
     missing = set()
     hint = context_draft_hint(db, workspace, missing=missing)
-    since = _quota_since(quota_policies, result['organisation']['timezone']) if hint else None
-    result.update(_quota_context_hint(hint, since))
+    result.update(_quota_context_hint(hint, quota_since))
     if quota_policies and (missing or result.get('context_draft', {}).get('unresolved_before')
                            or hint and not include_external):
         result['quota_context']['complete'] = False
 
 
-def _quota_since(policies, zone):
+def _snapshot_quota_window(lo, hi, policies, zone):
+    start, end = _quota_window(None, None, policies, zone)
+    if start is None:
+        return lo, hi, None
     # Unlike the padded neighbour read, the quota's actual left edge decides
     # whether earlier links can contribute. Retain the local date and offset.
-    start, _ = _quota_window(None, None, policies, zone)
-    return start.astimezone(ZoneInfo(zone)).isoformat() if start is not None else None
+    return min(lo, start), max(hi, end), start.astimezone(ZoneInfo(zone)).isoformat()
 
 
 def _quota_window(lo, hi, policies, zone):
@@ -3316,9 +3317,10 @@ def _gather_snapshot(db, workspace, operational: bool = False, policy_overrides:
     from packages.domain.quotas import applicable_policies, MAX_SHIFTS, MAX_ROWS
     policy_limit = result["quota_policy_limit"]
     quota_policies = applicable_policies(result) if coverage_window is None else []
+    quota_since = None
     if quota_policies:
         # A whole block, not just the neighbouring rest window, must be loaded.
-        lo, hi = _quota_window(lo, hi, quota_policies, org.timezone)
+        lo, hi, quota_since = _snapshot_quota_window(lo, hi, quota_policies, org.timezone)
         result["quota_context"] = {"start": lo.isoformat(), "end": hi.isoformat(),
                                    "complete": True, "limit_exceeded": len({p['id'] for p in quota_policies}) > policy_limit or len(quota_policies) > MAX_ROWS}
     if include_fairness:
@@ -3428,7 +3430,7 @@ def _gather_snapshot(db, workspace, operational: bool = False, policy_overrides:
         if wishes != result["wishes"]:
             score_context["wishes"] = wishes
     result["focus_ids"] = [s["id"] for s in own]
-    _attach_draft_context(db, workspace, result, quota_policies, include_external)
+    _attach_draft_context(db, workspace, result, quota_policies, include_external, quota_since=quota_since)
     if include_external:
         publications, external = _snapshot_external_schedule(
             db, workspace, department_ids, lo, hi, org.timezone, MAX_SHIFTS + 1 if quota_policies else None,

@@ -27,9 +27,9 @@ def week(day, ident, previous, revision=1):
                            last_end=None, issued_zone=None, base_publication_id=None, replaces_publication_id=None)
 
 
-def third(monkeypatch, *, days=21, added=(), comparison='maximum', missing=False, published=False, archived=None):
+def third(monkeypatch, *, days=21, added=(), comparison='maximum', missing=False, published=False, archived=None, zone=ZONE):
     dates = [4, 11, 18, *added]
-    data = snapshot({'zone': ZONE, 'first': '2026-10-04', 'people': 1, 'duties': [[d - 4, 'day'] for d in dates],
+    data = snapshot({'zone': zone, 'first': '2026-10-04', 'people': 1, 'duties': [[d - 4, 'day'] for d in dates],
                      'rules': [], 'leave': [], 'cover': {'day': [1, 1]}, 'placed': [[i, 0] for i in range(len(dates))]})
     data['policies'] = [policy('Shared limit', {'kind': 'block_quota', 'starts_on': '2026-10-04',
         'ends_on': '2026-10-25', 'metric': 'duties', 'window_alignment': 'rolling', 'window_days': days,
@@ -50,11 +50,11 @@ def third(monkeypatch, *, days=21, added=(), comparison='maximum', missing=False
     db = SimpleNamespace(execute=lambda _: [b] if missing else [b, a])
     monkeypatch.setattr(schedule, 'counted_publications', lambda *args, **kwargs: pubs)
     policies = applicable_policies(data)
-    lo, hi = snapshots._quota_window(*snapshots.snapshot_window(c, ZONE), policies, ZONE)
+    lo, hi, since = snapshots._snapshot_quota_window(*snapshots.snapshot_window(c, zone), policies, zone)
     data['quota_context'] = {'start': lo.isoformat(), 'end': hi.isoformat(), 'complete': True,
                              'publications': [{'workspace_id': A, 'publication_id': p.id, 'sequence': 1} for p in pubs]}
-    snapshots._attach_draft_context(db, c, data, policies, True)
-    _, query = snapshots.external_schedule(db, c, [DEPARTMENT], lo, hi, ZONE, context_draft=data.get('context_draft'))
+    snapshots._attach_draft_context(db, c, data, policies, True, quota_since=since)
+    _, query = snapshots.external_schedule(db, c, [DEPARTMENT], lo, hi, zone, context_draft=data.get('context_draft'))
     # Exercise the actual query predicate, independent of the expected counts.
     selected = _EvaluatorCompiler(m.Shift).process(query.whereclause) if pubs or data.get('context_draft') else None
     data['shifts'] = own + [row for row in data['shifts'] if selected and selected(m.Shift(
@@ -63,6 +63,36 @@ def third(monkeypatch, *, days=21, added=(), comparison='maximum', missing=False
     data['input_manifest'] = manifest(data)
     data['fingerprint'] = data['input_manifest']['token']
     return data, snapshots.context_draft_hint(db, c)
+
+
+def test_linked_windows_resolve_each_quota_once_and_keep_local_history(monkeypatch):
+    from packages.domain import quotas
+
+    bounds = quotas.quota_context_bounds
+    calls = []
+
+    def counted(row, zone):
+        calls.append(row['definition']['rule']['starts_on'])
+        return bounds(row, zone)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(quotas, 'quota_context_bounds', counted)
+        data, hint = third(patch, days=14, added=(6,), zone='Europe/London')
+    assert calls == [date(2026, 10, day).isoformat() for day in range(5, 12)]
+    context = {'id': B, 'content_revision': 1, 'starts_on': '2026-10-11', 'ends_on': '2026-10-18',
+               'coverage_version': 2, 'quota_since': '2026-10-05T00:00:00+01:00',
+               'history': [{'id': A, 'content_revision': 2, 'starts_on': '2026-10-04', 'ends_on': '2026-10-11'}]}
+    assert data['context_draft'] == context
+    assert data['quota_context'] == {'start': '2026-09-15T23:00:00+00:00', 'end': '2026-11-25T23:00:00+00:00',
+                                     'complete': True, 'publications': []}
+    assert [s['id'] for s in data['shifts']] == [uid('d2'), uid('d1'), uid('d3')]
+    dirty = data['input_manifest']['dirty_hint']
+    assert dirty['context_draft'] == context == snapshots.checked_context_hint(hint, dirty)['context_draft']
+    report = evaluate(data)['quota_report']
+    assert report['complete'] and report['fingerprint'] == data['fingerprint'] == manifest(data)['token']
+    assert report['source_drafts'] == [{'workspace_id': B, 'content_revision': 1},
+                                       {'workspace_id': A, 'content_revision': 2}]
+    assert [row['actual'] for row in report['rows']] == [3, 3, 2, 2, 2, 2, 2]
 
 
 @pytest.mark.parametrize('comparison', ['maximum', 'minimum'])
@@ -254,8 +284,8 @@ def test_shortened_replacement_cannot_leave_issued_hours_in_the_minimum(monkeypa
     monkeypatch.setattr(schedule, 'counted_publications', lambda *args, **kwargs: [issued])
     monkeypatch.setattr(snapshots, 'shift_records', lambda db, rows: rows)
     policies = applicable_policies(data)
-    lo, hi = snapshots._quota_window(*snapshots.snapshot_window(c, ZONE), policies, ZONE)
-    snapshots._attach_draft_context(db, c, data, policies, True)
+    lo, hi, since = snapshots._snapshot_quota_window(*snapshots.snapshot_window(c, ZONE), policies, ZONE)
+    snapshots._attach_draft_context(db, c, data, policies, True, quota_since=since)
     _, query = snapshots.external_schedule(db, c, [DEPARTMENT], lo, hi, ZONE, context_draft=data['context_draft'],
                                            quota_context=data['quota_context'])
     selected = _EvaluatorCompiler(m.Shift).process(query.whereclause)

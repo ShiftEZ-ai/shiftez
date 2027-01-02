@@ -1,6 +1,6 @@
-import { useEffect, useMemo, useState } from 'react'
-import { DesktopNotice, Bdi, Legend } from '../../ui/clinical'
-import { Button, Input, Select, StatusBadge, Tabs } from '../../ui/primitives'
+import { useEffect, useState } from 'react'
+import { DesktopNotice, Bdi } from '../../ui/clinical'
+import { Button, Input, StatusBadge, Tabs } from '../../ui/primitives'
 import { readProgrammes, readRotationBoard } from './api'
 import type { BoardData, Programme } from './types'
 
@@ -22,54 +22,58 @@ export const PROGRAMME_TABS = [
 
 export type ProgrammeTab = typeof PROGRAMME_TABS[number][0]
 
-export function RotationBoard({ data: initial, programmes = [] }: { data?: BoardData; programmes?: Programme[] }) {
-  const [data, setData] = useState(initial)
+export function RotationBoard() {
   const [month, setMonth] = useState(() => new Date().toISOString().slice(0, 7))
-  const [selected, setSelected] = useState<{ row: string; block: string } | null>(null)
-  const [error, setError] = useState('')
+  const [result, setResult] = useState<{ data: BoardData } | { error: string }>()
+  const valid = /^\d{4}-(0[1-9]|1[0-2])$/.test(month)
 
   useEffect(() => {
-    if (initial) return
+    if (!valid) return
     const controller = new AbortController()
-    const [year, monthNumber] = month.split('-').map(Number)
     const start = `${month}-01`
-    const end = new Date(Date.UTC(year, monthNumber, 1)).toISOString().slice(0, 10)
-    void readRotationBoard(start, end, controller.signal)
-      .then(setData)
-      .catch(reason => setError(errorMessage(reason, 'Unable to load the rotation board.')))
+    const next = new Date(start)
+    next.setUTCMonth(next.getUTCMonth() + 1)
+    void readRotationBoard(start, next.toISOString().slice(0, 10), controller.signal)
+      .then(data => {
+        if (!controller.signal.aborted) setResult({ data })
+      })
+      .catch(reason => {
+        if (!controller.signal.aborted) setResult({ error: errorMessage(reason, 'Unable to load the rotation board.') })
+      })
     return () => controller.abort()
-  }, [initial, month])
-
-  const areas = useMemo(() => [...new Set(programmes.map(programme => programme.name))], [programmes])
-
-  if (!data) {
-    return (
-      <section aria-label="Rotation board" className="mt-4 rounded-panel border border-line p-6 text-muted">
-        {error ? <p role="alert" className="text-sm text-err">{error}</p> : 'Loading rotation board…'}
-      </section>
-    )
-  }
+  }, [month, valid])
 
   return (
     <section aria-labelledby="rotation-board-title" className="mt-8 space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div>
-          <h2 id="rotation-board-title" className="text-lg font-semibold">Rotation board</h2>
-          <p className="text-sm text-muted">Cohort or person × block planning grid</p>
-        </div>
+        <h2 id="rotation-board-title" className="text-lg font-semibold">Rotation board</h2>
         <div className="flex items-center gap-2">
-          <Input aria-label="Board month" type="month" value={month} onChange={event => setMonth(event.target.value)} />
+          <Input aria-label="Board month" type="month" value={month} onChange={event => {
+            setMonth(event.target.value)
+            setResult(undefined)
+          }} />
           <Button onClick={() => undefined}>Template planning</Button>
           <Button onClick={() => undefined}>Import reference</Button>
         </div>
       </div>
-      {error ? <p role="alert" className="text-sm text-err">{error}</p> : null}
-      <Legend items={areas.map((label, index) => ({ label, color: `duty-${['teal', 'sky', 'indigo', 'violet', 'pink'][index % 5]}` }))} />
+      {!result ? <p role="status">{valid ? 'Loading rotation board…' : 'Choose a month.'}</p>
+        : 'error' in result ? <p role="alert" className="text-sm text-err">{result.error}</p>
+        : <BoardGrid data={result.data} />}
+    </section>
+  )
+}
+
+function BoardGrid({ data }: { data: BoardData }) {
+  const [selected, setSelected] = useState<{ row: string; block: string } | null>(null)
+  if (!data.rows.length) return <p role="status">No trainees this month.</p>
+
+  return (
+    <>
       <div className="overflow-auto rounded-panel border border-line">
         <table className="w-full min-w-max border-collapse text-left text-sm">
           <thead>
             <tr>
-              <th className="sticky left-0 border-b border-line bg-surface px-3 py-2">Cohort / person</th>
+              <th className="sticky left-0 border-b border-line bg-surface px-3 py-2">Person</th>
               {data.blocks.map(block => (
                 <th key={block.id} className="border-b border-line px-3 py-2"><Bdi>{block.label}</Bdi></th>
               ))}
@@ -89,7 +93,7 @@ export function RotationBoard({ data: initial, programmes = [] }: { data?: Board
                       <button
                         type="button"
                         className={`min-h-11 min-w-28 rounded-control border px-2 text-left ${cell?.conflict ? 'border-err bg-err-soft' : 'border-line bg-subtle'} ${isSelected ? 'ring-2 ring-accent' : ''}`}
-                        aria-label={`${row.label}, ${block.label}`}
+                        aria-label={`${row.label}, ${block.label}, ${cell?.label ?? 'No entry'}${cell?.conflict ? ', Conflict' : ''}`}
                         aria-pressed={isSelected}
                         onClick={() => setSelected({ row: row.id, block: block.id })}
                         onKeyDown={event => {
@@ -107,7 +111,7 @@ export function RotationBoard({ data: initial, programmes = [] }: { data?: Board
                             {cell.conflict ? <StatusBadge status="err">Conflict</StatusBadge> : null}
                           </>
                         ) : (
-                          <span className="text-muted">Open</span>
+                          <span className="text-muted">—</span>
                         )}
                       </button>
                     </td>
@@ -125,7 +129,7 @@ export function RotationBoard({ data: initial, programmes = [] }: { data?: Board
           <Button onClick={() => setSelected(null)}>Clear</Button>
         </div>
       ) : null}
-    </section>
+    </>
   )
 }
 
@@ -188,7 +192,7 @@ export function ProgrammesPage({ programmes: initial = [] }: { programmes?: Prog
           <Tabs tabs={tabs} value={tab} onValueChange={value => setTab(value as ProgrammeTab)} />
         </div>
       </section>
-      <RotationBoard programmes={programmes} />
+      <RotationBoard />
     </>
   )
 }

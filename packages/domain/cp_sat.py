@@ -35,7 +35,7 @@ from .generation import (COVERAGE_CODES, allocation_index, allocation_overtime_a
                          replacement_summary, citation_finding_key, coverage_findings,
                          companion_pairing_required, companion_selectors, recorded_pair_fixed,
                          lead_options, generation_protection, has_supervisor_preference, repair_minima)
-from .time import DEFAULT_TIME_ZONE, aware, duration_hours, overlaps, zone_info
+from .time import DEFAULT_TIME_ZONE, aware, duration_hours, merge_intervals, overlaps, zone_info
 from .conditions import (COUNTED, EvaluationSnapshot, counting_views, cover_trigger_ids, eligible_supervisors, is_universal_scope, policy_rule_ids, reads_count_buckets, reported_rule_id,  # noqa: E501
                          safety_scope_inputs, scope_matches_throughout, scope_tree, with_older_limits)
 from .validation import attached_to, evaluate, finding_observations, capabilities_for, categories_for, exception_for, named_people, person_free, policy_applies, applicable_restriction_intervals, scope_intervals, session_matches, session_scope, type_department, within_dates, qualified_supervisor, lead_qualified, rule_coverage_people
@@ -1107,14 +1107,30 @@ def _proposal_checks(data, selected, tolerated, gap_before, *, editable=None):
     scope_from = min((aware(s['start']) for s in scope_shifts), default=None)
     scope_to = max((aware(s['end']) for s in scope_shifts), default=None)
 
+    @cache
+    def editable_windows():
+        return merge_intervals((s['start'], s['end']) for s in scope_shifts if s['id'] in editable)
+
+    def scope_anchor(f):
+        # A sole contribution identifies the credit, not the missing work. Rebalance temporarily
+        # removes movable seats, so the only credit left can be in a locked or linked session.
+        sid = f.get('shift_id')
+        if (f['code'] == 'QUOTA_BELOW_MINIMUM' and sid in by_id and sid not in editable
+                and f.get('start') and f.get('end')):
+            windows = editable_windows()
+            i = bisect_left(windows, (aware(f['end']),))
+            if i and windows[i - 1][1] > aware(f['start']):
+                return None
+        return sid
+
     def in_scope(f):
         detail = f.get('detail') or {}
         if f['code'] == leadership.LEAD_COUNT_CONFLICT:
             return not selected.isdisjoint(detail['affected_shift_ids'])
         if f['code'] == 'SUPERVISION_LEVEL' and detail.get('within') in {'calendar_week', 'week', 'rota'}:  # noqa: E501
             return not selected.isdisjoint(detail['affected_shift_ids'])
-        if f.get('shift_id') in by_id:
-            return f['shift_id'] in selected
+        if (sid := scope_anchor(f)) in by_id:
+            return sid in selected
         return not f.get('start') or not f.get('end') or scope_from is None or overlaps(
             aware(f['start']), aware(f['end']), scope_from, scope_to)
     def issue(f, *, classification='protected'):
@@ -1125,7 +1141,7 @@ def _proposal_checks(data, selected, tolerated, gap_before, *, editable=None):
                'message': (where(f) + ': ' if where(f) else '') + f['message'], 'detail': f['detail'], 'protected': True}
         if f['code'] == 'HANDOVER_OVERLAP' and in_scope(f) and editable.isdisjoint(f['detail']['affected_shift_ids']):
             row = {**handover_issue(data, by_id, editable, f), 'severity': severity}
-        if f.get('shift_id') in context_ids:
+        if scope_anchor(f) in context_ids:
             shift = by_id[f['shift_id']]
             month = aware(shift['start']).astimezone(local).strftime('%B')
             row['context'] = True
@@ -1153,7 +1169,7 @@ def _proposal_checks(data, selected, tolerated, gap_before, *, editable=None):
         previous = gap_before.get(citation_finding_key({**f, 'detail': {**detail, 'available': None}}))
         return previous is not None and detail.get('available', -1) >= previous
 
-    return in_scope, issues_where, kept_finding
+    return in_scope, issues_where, kept_finding, scope_anchor
 
 
 def _locked_supervision_keys(locked_staffing):
@@ -1198,7 +1214,7 @@ def _proposal_has_unexpected_errors(data, observations, kept_finding, locked_sup
 def checkpoint_has_unexpected_errors(snapshot, validation, prepared, diagnostic_proposal):
     """Check canonical errors against the translator's frozen baseline."""
     data = {**snapshot, 'policies': prepared['data']['policies']}
-    _, _, kept_finding = _proposal_checks(data, set(), prepared['tolerated'], prepared['gap_before'])
+    _, _, kept_finding, _ = _proposal_checks(data, set(), prepared['tolerated'], prepared['gap_before'])
     return _proposal_has_unexpected_errors(data, finding_observations(validation), kept_finding,
                                            _locked_supervision_keys(prepared['locked_staffing']), diagnostic_proposal)
 
@@ -1479,7 +1495,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
     fillable = {'COVERAGE_GAP', 'CAPABILITY_GAP', 'DISTINCT_PERSON_GAP', 'SCOPED_COVERAGE_GAP', 'QUOTA_BELOW_MINIMUM',
                 'SUPERVISION_PAIRING', 'SUPERVISION_GAP', 'LEAD_GAP', 'HANDOVER_OVERLAP', 'ALLOCATION_ORDER'}
     tolerated, gap_before = set(), {}
-    in_scope, issues_where, kept_finding = _proposal_checks(data, selected, tolerated, gap_before, editable=editable)
+    in_scope, issues_where, kept_finding, scope_anchor = _proposal_checks(data, selected, tolerated, gap_before, editable=editable)
     validation_started = time.monotonic()
     # Strict probes still need the fixed-context findings so unchanged
     # published/locked breaches can be reported without becoming a false model
@@ -1545,7 +1561,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
     protected_conflicts = [f for f in kept_findings if f['code'] != 'HANDOVER_OVERLAP'
         and in_scope(f) and not repairable_spread(f) and (
         f.get('person_id') and f['code'] not in fillable or f['code'] in assignment_limits
-        or f.get('shift_id') in selected_fixed)
+        or scope_anchor(f) in selected_fixed)
         and not (f['code'] == 'ATTACHMENT_PAIRING'
                  and (f['shift_id'], f['person_id']) in repairable_attachments)]
     if protected_conflicts or protected_handovers:
@@ -4817,7 +4833,7 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
         # Install the bounded search budget before proposal validation can poll a stopped continuation.
         control.search_budget = time_budget_seconds
         control.poll()
-    in_scope, issues_where, kept_finding = _proposal_checks(data, selected, tolerated, gap_before, editable=editable)
+    in_scope, issues_where, kept_finding, scope_anchor = _proposal_checks(data, selected, tolerated, gap_before, editable=editable)
     shifts = [shift for shift in data['shifts'] if not inactive(shift)]
     from packages.contracts.schemas import AutoscheduleAnimationSettings
     animation = AutoscheduleAnimationSettings.model_validate(snapshot.get('autoschedule_animation', {}))
@@ -5774,7 +5790,7 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
     context_ids = {s['id'] for s in shifts if s['id'] not in editable and s.get('workspace_id') and workspace_id
                    and s['workspace_id'] != workspace_id}
     for finding in validation.get('findings', []):
-        if finding.get('shift_id') in context_ids:
+        if scope_anchor(finding) in context_ids:
             finding['context'] = True
             month = aware(next(s for s in shifts if s['id'] == finding['shift_id'])['start']).astimezone(
                 ZoneInfo(data['organisation']['timezone'])).strftime('%B')
@@ -5853,11 +5869,11 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
     if feasibility_only:
         # A strict probe reports unchanged fixed workload breaches but must still reject a locked coverage gap.
         blocking_validation = [f for f in validation_observations
-                               if f['severity'] == 'error' and f.get('shift_id') not in context_ids
+                               if f['severity'] == 'error' and scope_anchor(f) not in context_ids
                                and (citation_finding_key(f) in locked_staffing_keys or not kept_finding(f))]
     else:
         blocking_validation = [f for f in validation_observations
-                               if f['severity'] == 'error' and f.get('shift_id') not in context_ids]
+                               if f['severity'] == 'error' and scope_anchor(f) not in context_ids]
     validation_ok = validation['valid'] or not blocking_validation
     result['optimality_proven'] = (not diagnostic_proposal and not feasibility_only and not locked_staffing
                                    and compiled_score_complete and validation_ok and len(tiers) == objective_count and all(t['proven_optimal'] for t in tiers))

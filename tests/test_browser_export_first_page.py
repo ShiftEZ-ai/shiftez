@@ -63,6 +63,18 @@ def test_page_1_is_shown_while_the_others_are_laid_out_and_closing_the_window_en
         assert pages.locator('.export-page-num').all_text_contents() == [f'Page {i + 1} of {count}' for i in range(count)]
         assert preview.locator('tbody td:first-child').all_text_contents() == [f'Person {i + 1} Sample' for i in range(150)]
 
+        # Switching format reuses the same rows. Hold the first layout step, before even the new page 1
+        # or the delayed busy indicator can replace the old, fully visible print preview.
+        page.evaluate("window.holding = true; window.previous = document.querySelector('.export-preview .export-doc')")
+        dialog.get_by_role('radio', name='Image (PNG)', exact=True).click()
+        page.wait_for_function('() => window.held.length > 0')
+        assert page.evaluate('window.previous.isConnected')
+        save = dialog.get_by_role('button', name='Save images (.zip)', exact=True)
+        expect(save).to_be_disabled()
+        page.evaluate('window.letGo()')
+        expect(save).to_be_enabled()
+        assert page.evaluate('!window.previous.isConnected')
+
         page.keyboard.press('Escape')
         expect(dialog).to_have_count(0)
         page.evaluate('window.open()')

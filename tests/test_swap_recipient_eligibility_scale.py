@@ -101,3 +101,128 @@ def test_colleague_eligibility_stays_under_one_second_cpu_budget(elapsed):
     # Before peer setup and resource checks were shared across colleagues, this request took 1.1-1.8 s; it now takes
     # about 0.7-0.9 s on a loaded host. The ceiling keeps the calibrated headroom of test_performance_budget.py.
     assert elapsed < python_budget(1.25), elapsed
+
+
+@pytest.fixture(scope='module')
+def shared_offer(scale_harness):
+    """Ten returns each. Leave was recorded after publication for someone staying on the offer."""
+    from tests.test_older_problems_stop import switch_older_problems
+    from tests.test_organisation_isolation import second_organisation
+
+    h = scale_harness()
+    fixture = seed_department_swap_fixture(h, shared_offer=True, return_days=10)
+    switch_older_problems(h, True)
+    with transaction(h.app.state.engine, write=True) as db:
+        other = second_organisation(db, db.get(m.Identity, h.seed['identities']['staff']).password_hash)
+    h.seed['identities'].update(other['identities'])
+    h.client('staff')
+    return h, path(fixture['duty1_id'])
+
+
+def measure_offer(h, url, monkeypatch):
+    pairs = []
+    pair = swaps.Eligibility.pair
+
+    def counted(self, first_id, second_id, *args, **kwargs):
+        pairs.append(second_id)
+        return pair(self, first_id, second_id, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(swaps.Eligibility, 'pair', counted)
+        started = time.process_time()
+        result = h.get('staff', url)
+        return result, len(pairs), time.process_time() - started
+
+
+def test_one_staying_colleagues_absence_blocks_every_return_without_trials(shared_offer, monkeypatch):
+    from tests.test_organisation_isolation import OTHER
+
+    result, trials, _ = measure_offer(*shared_offer, monkeypatch)
+    assert len(result['recipients']) == 149
+    assert trials == 0
+    assert result['no_eligible_recipients_reason'] == swaps.UNKNOWN_AUDIENCE_REASON
+    for row in result['recipients']:
+        assert row['eligible'] is False
+        assert row['message'] == "Can't take this duty."
+        assert row['findings'] == [{'code': 'COLLEAGUE_NOT_FREE', 'message': row['message']}]
+    h, url = shared_offer
+    foreign = h.get(OTHER + 'staff', url, status=404)
+    assert foreign['error']['code'] == 'SWAP_ASSIGNMENT_NOT_FOUND'
+
+
+@pytest.mark.cpu_budget
+def test_shared_offer_matches_exhaustive_picker_at_department_scale(shared_offer, monkeypatch, record_property):
+    actual, trials, elapsed = measure_offer(*shared_offer, monkeypatch)
+    monkeypatch.setattr(swaps.Eligibility, 'staying_participant_away', lambda *_: False)
+    expected, baseline_trials, baseline = measure_offer(*shared_offer, monkeypatch)
+    for name, count, seconds in [('exhaustive', baseline_trials, baseline), ('shared', trials, elapsed)]:
+        record_property(f'{name}_pairs', count)
+        record_property(f'{name}_cpu_seconds', round(seconds, 4))
+    # One already works on the offered session and another holds no duty to return.
+    assert (baseline_trials, trials) == (147 * 10, 0)
+    assert actual == expected
+    assert elapsed < python_budget(0.5), (elapsed, baseline)
+
+
+@pytest.mark.unit
+def test_picker_keeps_return_specific_findings_and_can_use_a_later_return(monkeypatch):
+    """First return conflicts with the proposer's leave. The other works unless the staying peer is away."""
+    from datetime import UTC, date, datetime
+    from types import SimpleNamespace
+
+    from tests.clock_support import freeze_clock
+    from tests.test_hotfix_placement_seniority import _base_snapshot
+
+    freeze_clock(monkeypatch, datetime(2027, 1, 1, tzinfo=UTC))
+
+    def duty(day, people):
+        start, end = [f'2027-01-0{day}T{hour}:00:00Z' for hour in ('08', '12')]
+        return dict(id=str(day), start=start, end=end, assignment_type_id='t', location_id='l', service_ids=['s'],
+                    participants=[dict(id=f'{pid}{day}', person_id=pid, shift_id=str(day), start=start, end=end,
+                                       overtime=False, participation='staff') for pid in people])
+
+    issued = _base_snapshot(
+        people_specs=[dict(id=p, name=p) for p in 'abc'], locations=[dict(id='l', name='Place')],
+        services=[dict(id=s, name=s) for s in ('s', 'other')], types=[dict(id='t', name='Clinic', definition={})],
+        shifts=[duty(4, 'ab'), duty(5, 'c'), duty(6, 'c')])
+    offer, early, late = issued['shifts']
+    late['service_ids'] = ['other']
+    pub = SimpleNamespace(id='p', department_id=issued['workspace']['department_id'], snapshot=issued,
+                          starts_on=date(2027, 1, 4), ends_on=date(2027, 1, 11), effective_until=None)
+    away = dict(id='leave', person_id='b', kind='recorded_leave', start=offer['start'], end=offer['end'])
+    leave = [away, dict(id='early', person_id='a', kind='recorded_leave', start=early['start'], end=early['end'])]
+    settings = {'older_problems_stop': True}
+    db = SimpleNamespace(get=lambda *_: SimpleNamespace(display_settings=settings))
+    def snapshot(*args, own_shifts, **kwargs):
+        return {**issued, 'shifts': own_shifts, 'availability': leave}
+
+    monkeypatch.setattr(swaps, 'domain_snapshot', snapshot)
+    monkeypatch.setattr(swaps, 'promised_duties', lambda *_: set())
+
+    def option(planner=False):
+        actor = SimpleNamespace(permits=lambda *_: planner, person_id='a')
+        preview = swaps.Eligibility(db, pub, audience=True, reader=swaps.staff_reader(actor))
+        person = SimpleNamespace(id='c', display_name='C')
+        return swaps.recipient_options(actor, preview, 'a4', [person], 'exchange')[0]
+
+    assert option()['findings'] == [{'code': 'COLLEAGUE_NOT_FREE', 'message': "Can't take this duty."}]
+    assert [f['code'] for f in option(planner=True)['findings']] == ['UNAVAILABLE']
+    grant = next(r for r in issued['eligibilities'] if r['service_id'] == 'other' and r['person_id'] == 'a')
+    with monkeypatch.context() as patch:
+        patch.setitem(grant, 'duty_mode', 'overtime')
+        assert [f['code'] for f in option(planner=True)['findings']] == ['UNAVAILABLE', 'NOT_ELIGIBLE']
+    settings['older_problems_stop'] = False
+    grant['duty_mode'] = 'regular'
+    assert option()['eligible']
+    grant['duty_mode'] = 'overtime'
+    assert not option()['eligible']
+    grant['duty_mode'] = 'regular'
+    settings['older_problems_stop'] = True
+    for field, value in [('retracted', True), ('effective_until', offer['start']), ('person_id', 'a')]:
+        with monkeypatch.context() as patch:
+            patch.setitem(away, field, value)
+            assert option()['eligible'], field
+    offer['participants'][1]['override_reason'] = 'Synthetic audited override'
+    assert option()['eligible']
+    leave.append(dict(id='late', person_id='a', kind='recorded_leave', start=late['start'], end=late['end']))
+    assert not option()['eligible']

@@ -46,11 +46,11 @@ _SNAPSHOT_FACT_KEYS = (
 _FACT_KEY_SET = frozenset(_SNAPSHOT_FACT_KEYS)
 
 
-def _fact_token(data):
+def _fact_token(data, keys=_SNAPSHOT_FACT_KEYS):
     """Identity-and-size token of immutable snapshot facts; invalidates when any fact is replaced or resized."""
     return tuple(
         (id(v), len(v)) if isinstance(v, (list, dict, set, tuple)) else id(v)
-        for v in (data.get(k) for k in _SNAPSHOT_FACT_KEYS)
+        for v in (data.get(k) for k in keys)
     )
 
 
@@ -60,7 +60,7 @@ class EvaluationSnapshot(dict):
     __slots__ = ('fact_token', 'has_current_safety', 'session_selectors', 'scope_answers', 'session_kinds',
                  'safety_view', 'location_ancestors', 'scope_person_answers', 'universal_scopes', 'interval_meta',
                  'person_change_points', 'session_match_meta', 'session_sigs', 'clock_boundaries', 'clock_matches',
-                 'policy_meta', 'avail_people', 'away_rot_people')
+                 'policy_meta', 'avail_people', 'away_rot_people', 'availability_intervals')
 
     def __init__(self, facts, *, fact_token=None):
         super().__init__(facts)
@@ -77,6 +77,7 @@ class EvaluationSnapshot(dict):
         self.universal_scopes, self.interval_meta, self.person_change_points = {}, {}, {}
         self.session_match_meta, self.session_sigs = {}, {}
         self.clock_boundaries, self.clock_matches, self.policy_meta = {}, {}, {}
+        self.availability_intervals = {}
         self.safety_view = None
 
     def __reduce_ex__(self, protocol):
@@ -124,16 +125,18 @@ def snapshot_with_token(snapshot_cls, facts, fact_token):
     return snapshot_cls(facts)
 
 
-def bound_fact_cache(cache, data):
+def bound_fact_cache(cache, data, *, extra=()):
     """Return *cache* only when bound to *data*'s immutable facts; never reuse across modified copies."""
     if cache is None:
         return None
     tok = data.fact_token if type(data) is EvaluationSnapshot else _fact_token(data)
+    if extra:
+        tok = tok, extra, _fact_token(data, extra)
     owner = cache.get('__fact_owner__')
     if owner is None:
         if not cache:
             # Keep every fact container alive with its address so a later copy cannot reuse a dead object's id.
-            cache['__fact_owner__'] = (tok, tuple(data.get(k) for k in _SNAPSHOT_FACT_KEYS))
+            cache['__fact_owner__'] = (tok, tuple(data.get(k) for k in _SNAPSHOT_FACT_KEYS + extra))
             return cache
         return None
     return cache if owner[0] == tok else None
@@ -444,8 +447,9 @@ SAFETY_SCOPE_DEFINITIONS = {
 FLAT_ONE = {'programme_ids': 'programme_id', 'rotation_type_ids': 'rotation_type_id',
             'assignment_type_ids': 'assignment_type_id', 'location_ids': 'location_id'}
 _LEGACY_SAFETY_SCOPE_FIELDS = {single: many for many, single in FLAT_ONE.items()} | {
+    'relief_date_set_id': 'date_set_ids',
     'category_id': 'category_ids', 'trainee_category_ids': 'category_ids', 'overflow_category_ids': 'category_ids',
-    'from_location_id': 'location_ids', 'to_location_id': 'location_ids'}
+    'from_location_id': 'location_ids', 'to_location_id': 'location_ids', 'date_set_id': 'date_set_ids'}
 
 
 def safety_scope_uses_changes(definition, changes, *, tag_views=()):
@@ -2311,7 +2315,7 @@ def _changes_on_a_date(context):
 
     def first(lines):
         """One line for each pair of dates, those near the work first: most lines find their answer at once. None where no date is near."""
-        lines = list({(when, freeze_key([line['definition']['rule'].get(key) for key in ('window_days', 'window_alignment', 'repeat', 'starts_on', 'ends_on')])): (line, who, when)
+        lines = list({(when, freeze_key([line['definition']['rule'].get(key) for key in ('window_days', 'window_alignment', 'date_set_id', 'independent_minimum', 'repeat', 'starts_on', 'ends_on')])): (line, who, when)
                       for line, who, when in lines}.values())
         if work() is None or len(lines) < 2:
             return lines
@@ -3108,10 +3112,14 @@ def setup_excludes(data, policy, shift):
     at any time and for anyone. False also means unknown, so callers still ask the complete question."""
     if type(data) is not EvaluationSnapshot or ('_date_projection' in shift and shift['_date_projection']):
         return False
+    # External commitments have no duty setup. Leave them to the full policy's department check.
+    duty_type = shift.get('assignment_type_id')
+    if duty_type is None:
+        return False
     v = _val()
     scope = v.policy_session_scope(data, policy)  # Without the people it names, who would each need their own answer.
     type_id = scope.get('assignment_type_id')
-    if type_id and type_id != shift['assignment_type_id']:
+    if type_id and type_id != duty_type:
         return True
     if ('service_ids' in scope or 'service_id' in scope) and not v.service_scope_matches(scope, shift):
         return True

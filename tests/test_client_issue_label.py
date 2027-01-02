@@ -50,6 +50,25 @@ def run(client_modules, expr, arg):
     return json.loads(out.stdout)
 
 
+def test_grouping_repeated_findings_does_not_revisit_every_prefix(client_modules):
+    # Count array iteration (including spread) in this isolated Node process.
+    # Copying each prefix adds 32,640 visits. Allow a few full passes.
+    findings = [issue('Over capacity', f's{n // 4}', 'warning' if n < 255 else 'error')
+                for n in range(256)]
+    said, visits = run(client_modules, """(() => {
+      const xs=Object.freeze(a.map(Object.freeze)), issues=new Set(xs);
+      const iterate=Array.prototype[Symbol.iterator];
+      let visits=0;
+      Array.prototype[Symbol.iterator]=function*(){
+        for(const item of iterate.call(this)){if(issues.has(item))visits++;yield item;}
+      };
+      try{return [m.issueLabel(xs),visits];}
+      finally{Array.prototype[Symbol.iterator]=iterate;}
+    })()""", findings)
+    assert said == '256 issues. Must fix: Over capacity (64 sessions)'
+    assert visits <= 4 * len(findings)
+
+
 def test_one_finding_that_is_both_must_fix_and_could_improve_is_said_once(client_modules):
     # Live check F1: grouped by identity (its code and words), never by severity and words; the worse mark wins.
     xs = [dict(issue('People of a kind per session', 's1'), code='PEOPLE_PER_SESSION'),

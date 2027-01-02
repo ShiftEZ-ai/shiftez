@@ -23,7 +23,7 @@ def github(h, monkeypatch):
     """Before live_server forks: a data key for the server and a GitHub check that accepts tokens ending in 'good'."""
     from apps.api.services import github_integrations
     soon = clock_now() + timedelta(days=5)  # the app's clock (tests run it at a fixed date)
-    monkeypatch.setattr(github_integrations, 'check_repository', lambda repo, token: (token.endswith('good'), soon))
+    monkeypatch.setattr(github_integrations, 'check_repository', lambda repo, token, *, deadline: (token.endswith('good'), soon))
     h.server_env = {**getattr(h, 'server_env', {}), 'FMUC_DATA_KEY': '6d3e458f35f5c893e6617b39c13de5f300060d6f7b87d84efe5597e5a27fdf24'}
 
 

@@ -19,7 +19,7 @@ from .api_security_support import enumerate_command_kinds, enumerate_routes
 from .test_api_get_role_privacy_sweep import GET_EXPECTATIONS, UNEXERCISED_GET_ROUTES
 from .test_api_route_signed_out_sweep import PUBLIC_ROUTES
 
-pytestmark = pytest.mark.invariant(guards=("apps/api/", "packages/contracts/"))
+pytestmark = [pytest.mark.integration, pytest.mark.invariant(guards=("apps/api/", "packages/contracts/"))]
 
 
 def test_every_authenticated_get_route_has_a_declared_expectation():

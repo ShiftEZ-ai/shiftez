@@ -1,4 +1,5 @@
 import {byValue,dutyTime,personTags,priorityTag,type Dim,DIMENSIONS} from './schedule_dimensions.js';
+import type {LoadForm,LoadNumber} from './load_bar.js';
 import type {LiveHost} from './autoschedule_live.js';
 import type {BenchHost} from './wb_bench.js';
 import {dutyRole,onlyRotaCoordinator,TERMS} from './terms.js';
@@ -228,12 +229,13 @@ export type TableLook={/** It is drawn once, from the first day it covers. */ban
   /** The view's sort on people by id, given each one's load; ties by name. `day`: the one their rank is read on. */people:(load:(id:string)=>{hours:number;duties:number},day:string)=>(a:string,b:string)=>number};
 export type GridLook={heading:(toggle:HTMLElement,by:HeadBy,open:boolean,sessions:Row[])=>void;row:(head:HTMLElement,hour:number,session:Row)=>void;
   /** The colour of a session, or of one duty on it (the view's palette and colour rules). */tint?:(s:Row,p?:Row)=>string;
-  /** The groups by name in the view's order, the empty ones it shows included; null: this grid's own order. */groups?:(sessions:Row[])=>string[]|null;/** Whether the view hides this group of its Group by, by name. */hides?:(group:string)=>boolean;
+  /** The groups by name in the view's order, the empty ones it shows included; null: this grid's own order. */groups?:(sessions:Row[])=>string[]|null;/** In rows of people: whether the view leaves this duty of theirs out (a quick filter for a person). */leaves?:(s:Row,p:Row)=>boolean;/** Whether the view hides this group of its Group by, by name. */hides?:(group:string)=>boolean;
   /** Trainees a team shows; 0: the supervisor and how many. */teamRows?:()=>number|undefined;/** The view's sort on two rows, by their sessions; 0 leaves them to the grid. */rows?:(a:Row[],b:Row[])=>number;
   /** A person's name on a session, for what the view adds to it (their rank). */person?:(chip:HTMLElement,person:Row,session:Row)=>void;
   /** The grid's day columns, by how many sessions each has. */columns?:(grid:HTMLElement,heads:HTMLElement[],sessions:number[])=>void;
   /** A day's heading, for what the view adds to it. */day?:(head:HTMLElement,day:string)=>void;
   /** The grid of codes and counts (schedule_grid.ts), dressed. */table?:TableLook;
+  /** How a person's totals are drawn (person_load.ts), and the way to change it. */load?:{form:LoadForm;number:LoadNumber;open?:()=>void};
   /** The List's columns and how the open view arranges its table. */list?:(columns:Column<Row>[],sessions:Row[])=>Pick<TableSpec<Row>,'columns'|'arrange'>;
   /** A group was opened or closed by hand. */folded?:()=>void;
   summary:(cell:SummaryCell)=>HTMLElement[];
@@ -257,12 +259,12 @@ export function drawnPeople(s:Row):{shown:Row[];hidden:string[]}{
   const v=weekView.personView,first=new Set(weekView.matchPeople),given=(s.participants||[]) as Row[];
   // SW3-A-31: the people searched come first, so a cell's "+N more" never hides a match.
   const all=first.size?[...given.filter(p=>first.has(p.person_id)),...given.filter(p=>!first.has(p.person_id))]:given;
-  const here=v&&v.display!=='duty'?v.people.filter(id=>all.some(p=>p.person_id===id)):[];
-  // A session none of them is on matched another way, or Show › whole duty: it is drawn whole.
-  if(!v||!here.length)return {shown:all,hidden:[]};
-  const keep=new Set(here.flatMap(id=>shownPeople(all,id,v.display)));
-  const shown=all.filter(p=>keep.has(p));
-  return {shown,hidden:shown.length===all.length?[]:[...new Set(all.filter(p=>!shown.includes(p)).map(p=>p.person_id as string))]};
+  if(!v||v.display==='duty'||!v.people.length)return {shown:all,hidden:[]};
+  const shown=shownPeople(all,v.people,v.display);
+  if(shown.length===all.length)return {shown:all,hidden:[]};
+  const keep=new Set(shown),hidden=new Set<string>();
+  for(const p of all)if(!keep.has(p))hidden.add(p.person_id);
+  return {shown,hidden:[...hidden]};
 }
 /** A grouping level's order: 1 A → Z (the default), −1 Z → A. */
 export const groupWay=(dim:string)=>weekView.groupSort.some(([k,d])=>k===dim&&d==='desc')?-1:1;
@@ -553,6 +555,11 @@ export function coverOf(data:WorkspaceData){
   return out;
 }
 export const LOCKED_WORDS='Locked: kept as-is by auto-schedule';
+/** Padlock mark for one or more locked draft sessions, shared across every Schedule layout. */
+export function lockMark(key?:Legend|null,n=1):HTMLElement{
+  const words=n>1?`${n} locked`:'locked',
+    mark=el('span',{class:'wl-lock',role:'img','data-export-skip':'','aria-label':words,'data-tip':`${words[0].toUpperCase()+words.slice(1)}: auto-schedule keeps it as it is`},icon('lock'));
+  return key?key.mark(mark,'locked',el('span',{class:'lg-mark lg-icon','aria-hidden':'true'},icon('lock')),LOCKED_WORDS):mark;}
 /** Beside a session, or a count of them, whose check is out of date: the clock, in words on hover, for a reader and on paper. */
 export function waitMark(w:{id?:unknown;validation?:unknown}|null|undefined,key?:Legend|null,n=0):HTMLElement{
   const words=waitSays(w,n),paper=weekView.forPrint,
@@ -775,6 +782,7 @@ export function sessionItems(ctx:Context,hooks:Pick<WeekHooks,'name'|'details'|'
         open?markOpen(key,el('span',{class:'ag-open'},`${open} open`),el('span',{class:'ag-open lg-mark','aria-hidden':'true'},'1 open'))
           :gap?(role=>markRoleGap(key,el('span',{class:'ag-open'},ROLE_GAP_WORDS[role]),role,el('span',{class:'ag-open lg-mark','aria-hidden':'true'},'!')))(gap):null,
         others.length?agIssue(others):null,
+        o.data&&!s.context&&s.locked&&!weekView.forPrint?lockMark(key):null,
         o.data&&!o.hidePlanningBadges&&!isClosed(s)&&outOfDate(o.data.workspace).has(String(s.id))?waitMark(o.data.workspace,key):null);
       // Open places, rule issues and closures are written on the item; the key explains its colour (Colour by) and marks.
       b.classList.add('duty-'+colours.seen(s,b));
@@ -830,10 +838,10 @@ export function dayAgenda(ctx:Context,visible:Row[],period:Period,onPage:(page:n
     const items=[...inDay.get(day)||[]].sort((a,b)=>String(a.start).localeCompare(String(b.start)));
     const mine=items.filter(s=>!isClosed(s)&&s.participants.some((p:Row)=>p.person_id===me)).length;
     // The day's issues rolled up on its heading (D78), as the Week grid's day header does.
-    const dayIssues=issuesOn(day);
+    const dayIssues=issuesOn(day),waits=planner&&!hidePlanningBadges?items.filter(s=>!isClosed(s)&&outOfDate(planner.data.workspace).has(String(s.id))).length:0;
     return el('section',{class:'ag-day','aria-label':formatDate(day,zone)},
       (planner?(h:HTMLElement)=>tag(h,{kind:'day',label:dayTitle(day),day,days:[day],shifts:items.map(s=>s.id)},{pin:true}):(h:HTMLElement)=>h)(el('h3',{class:'ag-head',...(day===today?{'aria-current':'date'}:{})},el('span',{},formatDay(day,'UTC')),day===today?el('span',{class:'ag-today'},'Today'):null,
-        dateMarks(planner?.data.date_set_markers?.[day]),issueMarker(dayIssues,{title:formatDate(day,zone),key}),
+        dateMarks(planner?.data.date_set_markers?.[day]),issueMarker(dayIssues,{title:formatDate(day,zone),key}),waits?waitMark(planner!.data.workspace,key,waits):null,
         mine&&!onlyMine?el('span',{class:'ag-mine-count'},mine===1?'Your duty':`${mine} of your duties`):el('span',{class:'muted'},items.length?String(items.length):''),
         planner?.add?(()=>{const b=el('button',{type:'button',class:'icon-button ag-add','aria-label':'Add session on '+formatDate(day,zone),'data-tip':'Add session'},icon('plus'));b.addEventListener('click',()=>planner.add!(day));return b;})():null)),
       items.length?el('ul',{class:'ag-list'},...items.map(s=>el('li',{},item(s,day)))):emptyLine(agendaEmptyWords(1,personal),null,'ag-none'));
@@ -859,10 +867,10 @@ export function dayAgenda(ctx:Context,visible:Row[],period:Period,onPage:(page:n
   const earlier=(to:number)=>{
     const past=period.days.slice(0,to),sessions=past.flatMap(d=>inDay.get(d)||[]).filter(s=>!isClosed(s)),w=planner?.data.workspace;
     const open=sessions.reduce((n,s)=>n+openBeside(cover.get(s.id),false),0),gap=planner&&hidePlanningBadges&&!open?sessions.map(s=>roleGap(planner.data,s.id,cover.get(s.id))).find(Boolean):'';
-    const waits=!!w&&!hidePlanningBadges&&sessions.some(s=>outOfDate(w).has(String(s.id)));
+    const waitCount=w&&!hidePlanningBadges?sessions.filter(s=>outOfDate(w).has(String(s.id))).length:0;
     const words=open?`${open} open`:gap?ROLE_GAP_WORDS[gap]:'';
     const b=carryIssues(el('button',{type:'button',class:'ag-gap ag-earlier','data-focus-key':'ag-earlier','aria-label':[`Earlier · ${plural(to,'day')}`,open?plural(open,'open place'):words].filter(Boolean).join(' · ')},el('span',{},`Earlier · ${plural(to,'day')}`),words?el('span',{class:'ag-open'},words):null),
-      past.flatMap(d=>issuesOn(d,true)),{title:'Earlier days',key,wait:waits?{mark:waitMark(w!,key),words:checkWords(w!).toLowerCase()}:null});
+      past.flatMap(d=>issuesOn(d,true)),{title:'Earlier days',key,wait:waitCount?{mark:waitMark(w!,key,waitCount),words:checkWords(w!).toLowerCase()}:null});
     b.addEventListener('click',()=>{earlierOpen.add(at);const all=rows(0,to);b.replaceWith(...all);all[0].tabIndex=-1;all[0].focus();});
     return b;
   };
@@ -1314,7 +1322,7 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
     const short=t.short,over=!short&&t.over;
     const pub=inForce(day),unread=!t.need&&t.old>0;  // only sessions that wait for their check: "0/0" would read as nobody needed
     // A published day hides its bar (CSS): only a draft day's numbers and bar are entered in the key.
-    const bar=tallies&&checked&&!unread?dayNumbers(el('span',{class:'wk-bar'+(short?' short':over?' over':''),'aria-hidden':'true'},el('span',{})),outside(day)?0:t.sessions):'';if(bar)(bar.firstChild as HTMLElement).style.setProperty('width',t.pct+'%');
+    const bar=tallies&&checked&&!unread&&(!t.old||short)?dayNumbers(el('span',{class:'wk-bar'+(short?' short':over?' over':''),'aria-hidden':'true'},el('span',{})),outside(day)?0:t.sessions):'';if(bar)(bar.firstChild as HTMLElement).style.setProperty('width',t.pct+'%');
     const label=(checked&&checks?unread?waitingWords(t.old,t.ended):staffingWords(t):plural(t.sessions,'session')+(w.status==='published'?'':' · not checked yet'))+(filtered?' · filtered':'');
     const named=data.date_set_markers?.[day];
     const cell=el('div',{class:'wk-day'+(short?' short':over?' over':'')+dayCls(day),role:'columnheader',tabindex:0,'aria-label':`${formatDate(day,zone)}${named?.length?' · '+dateMarkWords(named):''} · ${outsideWords(data,day)||label}${data.context&&day===w.starts_on?' · the draft starts':''}`},
@@ -1330,7 +1338,7 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
       const dayShifts=onDay(day),ids=new Set(dayShifts.map(s=>s.id));
       const errs=checks?findings.filter(f=>f.severity==='error'&&f.shift_id&&ids.has(f.shift_id)):[],warns=checks?findings.filter(f=>f.severity!=='error'&&f.shift_id&&ids.has(f.shift_id)):[];
       const byRule=new Map<string,number>();for(const f of errs)byRule.set(f.message,(byRule.get(f.message)||0)+1);
-      const lines=[!checks?null:!checked?(hooks.checking?line('na','Checking…','Open places and issues show when the check finishes'):line('na','Not checked yet','Run a rota check to see staffing and rules')):t.short?line('warn','Session staffing',`${plural(t.open,'place')} still open${t.over?` · ${t.have} assigned across ${t.need} needed`:''}`):t.over?line('info','Session staffing',`Overfilled: ${t.have} assigned for ${plural(t.need,'needed place')}`):line('ok','Session staffing','Every session meets its minimum'),
+      const lines=[!checks?null:!checked?(hooks.checking?line('na','Checking…','Open places and issues show when the check finishes'):line('na','Not checked yet','Run a rota check to see staffing and rules')):t.short?line('warn','Session staffing',`${plural(t.open,'place')} still open${t.over?` · ${t.have} assigned across ${t.need} needed`:''}`):t.over?line('info','Session staffing',`Overfilled: ${t.have} assigned for ${plural(t.need,'needed place')}`):t.old?line('na','Session staffing',staffingWords(t)):line('ok','Session staffing','Every session meets its minimum'),
         ...[...byRule.entries()].slice(0,4).map(([m,n])=>line('err',m,n>1?`${n} times on this day`:'Once on this day')),
         warns.length?line('info',`${warns.length} suggestion${warns.length>1?'s':''}`,'Optional preferences and targets'):null,
         ...wished.slice(0,4).map(x=>line('info',fullNameOf(people.get(x.person_id))||'Someone','Wish: '+wishWords(x,ctx.catalogues.assignment_types||[])))].filter(Boolean) as HTMLElement[];
@@ -1417,7 +1425,7 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
     const heads=all.filter(s=>dayOf(s)===day&&!isClosed(s)).reduce((n,s)=>n+s.participants.length,0);
     const tip=checked&&t.need&&heads!==t.have?{'data-tip':`${heads} on the grid · ${t.have} count towards the minimum`}:{};
     const state=t.short?'short':t.over?'over':'ok',word=t.short?' short':t.over?' over':t.old?'':' filled',mark=t.old&&checks?waitMark(w,key,t.old):null;
-    const own=weekView.forPrint||!t.sessions||!checked||!t.need?null:weekView.look?.summary({waiting:mark,shut:isCollapsed,sessions:all.filter(s=>dayOf(s)===day),have:t.have,need:t.need,state,note:[word.trim()||waitingWords(t.old),tip['data-tip']].filter(Boolean).join(' · '),
+    const own=weekView.forPrint||!t.sessions||!checked||!t.need?null:weekView.look?.summary({waiting:mark,shut:isCollapsed,sessions:all.filter(s=>dayOf(s)===day),have:t.have,need:t.need,state,note:[word.trim()||waitingWords(t.old,t.ended),tip['data-tip']].filter(Boolean).join(' · '),
       trouble:s=>checks&&!isClosed(s)&&(!!openPlaces(cover.get(s.id))||errorsFor(s.id).length>0),words:s=>`${dayLabel(day)} ${time(s)}`,hour,open:s=>hooks.open?hooks.open(s):openPanel({kind:'session',shift:s.id})});
     if(own)return el('div',{class:'wk-cell wk-sum wg-day'+dayCls(day),role:'gridcell'},...own);
     return el('div',{class:'wk-cell wk-sum'+dayCls(day),role:'gridcell'},!t.sessions?el('span',{class:'wk-none'},'—'):checked&&t.need?el('span',{class:state==='ok'&&t.old?'wk-none':state,...tip},el('b',{},`${t.have}/${t.need}`),word):el('span',{class:'wk-none'},`${t.sessions} session${t.sessions>1?'s':''}`),mark);
@@ -1459,7 +1467,7 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
       // Status only (SI-07): what it needs and how it stands; who may work it and supervision are configuration.
       const t=tally(r.shifts);
       return [hcHead(String(req||mins[0]||'–'),r.type,`${r.time} · ${r.place} · ${r.shifts.length} day${r.shifts.length>1?'s':''} this ${unit}`,`duty-${r.colour}`),el('ul',{class:'hc-lines'},
-        line(t.short?'warn':'info',mins.length?`Needs ${Math.max(...mins)} ${Math.max(...mins)===1?'person':'people'}`:'No minimum staffing set',checked&&t.need?`${t.have}/${t.need} ${t.short?'short':t.over?'over':'filled'} this ${unit}`:''),
+        line(t.short?'warn':'info',mins.length?`Needs ${Math.max(...mins)} ${Math.max(...mins)===1?'person':'people'}`:'No minimum staffing set',checked&&t.need?`${t.have}/${t.need} ${t.short?'short':t.over?'over':t.old?waitingWords(t.old,t.ended):'filled'} this ${unit}`:''),
         ...[...byRule.entries()].slice(0,2).map(([m,n])=>line('err',m,`${n} time${n>1?'s':''} this ${unit}`))),
         ...ruleSummary(rt)];
     },400);
@@ -1542,6 +1550,7 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
     // A session's marks a Month cell leaves out (its lock, clash and later chips) are not entered in the key.
     cell.append(...drawnMarks(()=>{const chips:HTMLElement[]=[];for(const s of list){if(chips.length>=limit)break;chips.push(...chipsOf([s]).filter(n=>!n.querySelector('.wk-pending')));}return chips.slice(0,limit);},c=>c));
     const twice=bookedHere(list,cell);if(twice.length)cell.append(el('span',{class:'wk-cell-mark'},issueMarker(twice,{title:`${groupName}, ${formatDate(d,zone)}`,key})));
+    const locked=list.filter(s=>s.locked&&!s.context).length;if(locked&&!weekView.forPrint)cell.append(lockMark(key,locked));
     const waits=list.filter(s=>stale.has(s.id)&&!s.saving).length;if(waits&&total<=limit)cell.append(el('span',{class:'wk-cell-mark'},waitMark(w,key,waits)));
     if(total>limit){
       const more=overflowMore(total-limit,['entry','entries'],{of:`on ${formatDate(d,zone)}, ${groupName}`,action:'show all',cls:'pchip more',
@@ -2939,21 +2948,22 @@ function sessionPanel(ctx:Context,data:WorkspaceData,shift:Row,state:Panel,hooks
   const held=asks.held('panel',key,f=>askBody(f),findingKey);
   const list=el('div',{class:'wk-cands'},elapsed('Finding who can work it',held.started));
   const search=panelSearch('Find a person','Search',undefined,'wk-search');search.value=state.q||'';
+  search.addEventListener('input',()=>{if(search.isConnected)state.q=search.value;});
   body.append(search,list);
   // While this panel saves, a press on its held controls does nothing (capture: before their own handlers).
   list.addEventListener('click',e=>{if(list.getAttribute('aria-busy')==='true'&&(e.target as Element).closest('button')){e.preventDefault();e.stopPropagation();}},true);
   focusFill(search);
-  const draw=(result:Row)=>candidateList({result,list,search,code:id=>hooks.code(people.get(id)),replace:!!state.replace,issue,onSearch:q=>{state.q=q;},
+  const draw=(result:Row)=>candidateList({result,list,search,code:id=>hooks.code(people.get(id)),replace:!!state.replace,issue,
     assign:(c,reason,form)=>void assignPerson(c,result,reason,form),supervisorPick:(c,plan,redraw)=>supervisorPick(c,plan,result,redraw)});
   // A provisional page: its people (final for each), one line while the rest are checked; the final page replaces it.
   let final=false;
-  const page=(rows:Row)=>{if(final||!list.isConnected)return;draw(rows);list.append(el('p',{class:'muted fix-still',role:'status'},'Still checking others…'));};
+  const page=(rows:Row|null)=>{if(!final&&list.isConnected)candidatePage(list,held.started,rows,draw);};
   held.on.add(page);if(held.page)page(held.page);
   held.final.then(result=>{final=true;held.on.delete(page);
     // SW3-A-10 (maintenance): the server says before anyone is picked when this replace is not the reader's to make.
-    if(result.replace_refusal){search.remove();list.replaceChildren(note(`${result.replace_refusal}.`,'info'));return;}
+    if(result.replace_refusal)search.remove();
     draw(result);
-  }).catch(error=>{held.on.delete(page);if(!list.isConnected)return;
+  }).catch(error=>{held.on.delete(page);retireCandidates(list);if(!list.isConnected)return;
     // Another session was opened meanwhile (its ask stopped this one): nothing to say here.
     if((error as {code?:string}).code==='STOPPED')return;
     list.replaceChildren(note((error as Error).message,'error',error),button('Try again',()=>{asks.forget(key);redrawCurrent?.();},'secondary small'));});
@@ -2962,11 +2972,13 @@ function sessionPanel(ctx:Context,data:WorkspaceData,shift:Row,state:Panel,hooks
   function supervisorPick(c:Row,plan:StaffingSupervisionPlan,result:Row,render:()=>void){
     const pick=select(`Who supervises ${nameOf(c)}`,plan.choices.map(x=>({value:x.supervisor_person_id,label:x.display_name})),'',false,'Choose…');
     pick.wrap.classList.add('wk-pick');
-    pick.input.addEventListener('change',()=>{const chosen=pick.input.value;if(!chosen)return;pick.input.disabled=true;
-      void fillOptions(askBody(result.issue_gone?'':findingKey,chosen)).then(fresh=>{if(!list.isConnected)return;const next=(fresh.candidates as Row[]).find(x=>x.person_id===c.person_id);
+    const owner=candidateViews.get(list);
+    const stopped=()=>!list.isConnected||candidateViews.get(list)!==owner;
+    pick.input.addEventListener('change',()=>{const chosen=pick.input.value;if(!chosen||stopped())return;pick.input.disabled=true;
+      void fillOptions(askBody(result.issue_gone?'':findingKey,chosen),{stopped}).then(fresh=>{if(stopped())return;const next=(fresh.candidates as Row[]).find(x=>x.person_id===c.person_id);
         if(fresh.workspace_revision!==w.revision||!next){notify('The rota changed. Open the session again to see who can work it now.','warning');return;}
         result.candidates=(result.candidates as Row[]).map(x=>x===c?{...next,assignment_stamp:fresh.assignment_stamp,source_fingerprint:fresh.source_fingerprint}:x);render();},
-        e=>{pick.input.disabled=false;notify((e as Error).message,'error',undefined,e);});});
+        e=>{if(stopped())return;pick.input.disabled=false;notify((e as Error).message,'error',undefined,e);});});
     return pick.wrap;
   }
   async function assignPerson(candidate:Row,result:Row,overrideReason='',form?:HTMLFormElement){
@@ -3029,6 +3041,16 @@ export function benchFill(hooks:WeekHooks,w:Row,shift:Row,replace='',leaver=''){
         else notify((error as Error).message,'error',undefined,error);
         return null;}}};
 }
+// A panel keeps its search and list nodes across pages. Only the current answer may respond to them.
+const candidateViews=new WeakMap<HTMLElement,()=>void>();
+function retireCandidates(list:HTMLElement){candidateViews.get(list)?.();candidateViews.delete(list);}
+// The other surface's preview may be withdrawn while this surface still awaits its own answer.
+function candidatePage(list:HTMLElement,started:number,rows:Row|null,draw:(rows:Row)=>void){
+  if(rows)return draw(rows);
+  retireCandidates(list);
+  list.replaceChildren(elapsed('Finding who can work it',started));
+}
+
 /** Who can take a place (the draft fill panel, and Replace or Add on a published session): the server's candidates in its
  *  order, searchable, with their facts. The first who passes every rule is the one primary Assign; each Assign is named
  *  after its person. "Break rule and assign" (RUL-E04: a reason, then the armed confirm) only where `breakable` allows:
@@ -3036,7 +3058,7 @@ export function benchFill(hooks:WeekHooks,w:Row,shift:Row,replace='',leaver=''){
 let blockedSerial=0,alsoSerial=0,lockWhySerial=0;
 export function candidateList(o:{result:Row;list:HTMLElement;search:HTMLInputElement;code:(personId:string)=>string;replace:boolean;issue?:FillIssue;
   assign:(c:Row,overrideReason?:string,form?:HTMLFormElement)=>void;supervisorPick?:(c:Row,plan:StaffingSupervisionPlan,redraw:()=>void)=>HTMLElement;
-  breakable?:(c:Row)=>boolean;onSearch?:(q:string)=>void;
+  assignBlockedBy?:()=>string;breakable?:(c:Row)=>boolean;
   /** How many who fit are shown before "Show all N" (the session panel 8; the Fix list's fix in place fewer). */
   limit?:number;
   /** The Fix list's fix in place: each card says the server's one short reason (fill-options reason_short) instead of
@@ -3045,14 +3067,26 @@ export function candidateList(o:{result:Row;list:HTMLElement;search:HTMLInputEle
   // SW3-A-15: only where the server says it may be overridden (never a double booking or a safety rule): a candidate
   // without the answer is not offered it.
   const {result,list,search,issue}=o,breakable=o.breakable||((c:Row)=>c.override_allowed===true);
+  retireCandidates(list);
   if(result.replace_refusal){list.replaceChildren(note(`${result.replace_refusal}.`,'info'));return;}
   // The list is never read out as a whole: only how many there are, once typing pauses (as in the picker).
   let counted='',saying=0;
-  const sayCount=()=>{window.clearTimeout(saying);saying=window.setTimeout(()=>{if(alive(list))announce(counted,true);},400);};
-  const supervisorPick=(c:Row,plan:StaffingSupervisionPlan)=>o.supervisorPick?.(c,plan,render)||'';
   let warnOpen=false,whole=false;
+  const filter=()=>{whole=false;render();sayCount();};
+  const dispose=()=>{search.removeEventListener('input',filter);window.clearTimeout(saying);};
+  const current=()=>candidateViews.get(list)===dispose;
+  const active=()=>current()&&alive(list);
+  const sayCount=()=>{
+    window.clearTimeout(saying);
+    const timer=saying=window.setTimeout(()=>{
+      const valid=()=>timer===saying&&active();
+      if(valid())announce(counted,true,valid);
+    },400);
+  };
+  const supervisorPick=(c:Row,plan:StaffingSupervisionPlan)=>o.supervisorPick?.(c,plan,render)||'';
   const warned=(d:HTMLDetailsElement)=>{d.addEventListener('toggle',()=>{warnOpen=d.open;});return d;};
   const render=()=>{
+    if(!current())return;
     const q=search.value.trim().toLowerCase();
     const match=(c:Row)=>!q||nameOf(c).toLowerCase().includes(q)||o.code(c.person_id).toLowerCase().includes(q);
     // Who resolves the issue comes first within the server's own order (a stable sort); unknown is never promised.
@@ -3067,8 +3101,9 @@ export function candidateList(o:{result:Row;list:HTMLElement;search:HTMLInputEle
       // Several qualified supervisors on the session: one is chosen here, then this person is checked again with them.
       const plan=c.supervision as StaffingSupervisionPlan|null|undefined,choose=!!plan&&!plan.proposal&&plan.choices.length>0,open=choose||!!plan?.choice_required,paired=open?'':supervisedBy(c),roles=handoverFields(c,render);
       // "Add with a warning": an advisory finding only; breaking a mandatory rule is a different, armed button (SR-13).
-      const assign=choose||handoverOpen(c)?null:button(tone==='ok'?'Assign':'Assign with warning',()=>o.assign(c),tone==='ok'?primary?'primary small':'secondary small':'secondary small warn',
-        {'aria-label':tone==='ok'?`Assign ${nameOf(c)}`:`Assign ${nameOf(c)} with a warning`,...(o.brief?{'data-busy':'Saving…'}:{})});
+      const why=o.assignBlockedBy?.();
+      const assign=choose||handoverOpen(c)?null:button(tone==='ok'?'Assign':'Assign with warning',()=>active()&&o.assign(c),tone==='ok'?primary?'primary small':'secondary small':'secondary small warn',
+        {disabled:!!why,why:why||'','aria-label':tone==='ok'?`Assign ${nameOf(c)}`:`Assign ${nameOf(c)} with a warning`,...(o.brief?{'data-busy':'Saving…'}:{})});
       const reason=o.brief&&c.reason_short?String(c.reason_short):'';
       return el('div',{class:'wk-cand '+tone},el('div',{class:'wk-cand-top'},avatar(nameOf(c),'duty'),el('strong',{},nameOf(c)),assign),
         reason?el('div',{class:'wk-reason-row'},el('p',{class:'wk-reason'+(tone==='warn'?' warn':''),'data-ctip':reason},reason),others(c)?moreReasons(c,1,nameOf(c),['warning','warnings']):null):tone==='ok'?el('ul',{class:'wk-facts'},...(paired?[el('li',{},'With '+paired)]:[]),...facts(c).map((t,i)=>el('li',{class:i===0&&shortRest(c)?'warn':'','data-tip':i===0&&shortRest(c)?SHORT_REST:undefined},t)),resolves(c),leavesGap(c)?el('li',{class:'warn'},NOT_ALONE):null):
@@ -3085,7 +3120,7 @@ export function candidateList(o:{result:Row;list:HTMLElement;search:HTMLInputEle
       el('div',{class:'wk-h3-row'},el('h3',{class:'wk-h3'},o.replace?'Can take over':'Can work this session'),el('small',{class:'muted'},`${ok.length} ${ok.length===1?'person':'people'}`),
         // How the list is worked out: contextual help, not a paragraph under it (S-10).
         result.basis?el('button',{type:'button',class:'icon-button bare','aria-label':'How this list is worked out','data-help':'','data-tip':result.basis},icon('help')):''),
-      ...(ok.length?ok.slice(0,limit).map((c:Row,i:number)=>card(c,'ok',i===0)):result.provisional_page?[]:q?[emptyLine(rows.length?'No people who pass every rule match this search.':'No people match this search.',button('Clear search',()=>{search.value='';o.onSearch?.('');render();search.focus();},'secondary small'))]:[emptyLine('Nobody passes every rule for this session.')]),
+      ...(ok.length?ok.slice(0,limit).map((c:Row,i:number)=>card(c,'ok',i===0)):result.provisional_page?[]:q?[emptyLine(rows.length?'No people who pass every rule match this search.':'No people match this search.',button('Clear search',()=>{if(!current())return;search.value='';search.dispatchEvent(new Event('input',{bubbles:true}));search.focus();},'secondary small'))]:[emptyLine('Nobody passes every rule for this session.')]),
       ok.length>limit?moreButton('ok',ok.length,limit):'',
       ...(!warn.length?[]:!o.brief?[el('h3',{class:'wk-h3'},'Would add a warning · '+warn.length),...warn.slice(0,limit).map((c:Row)=>card(c,'warn')),...(warn.length>limit?[moreButton('warn',warn.length,limit)]:[])]
         // UIUX-AUDIT L21: in the Fix list the people who fit stay the one choice; who would add a warning folds behind its
@@ -3118,19 +3153,20 @@ export function candidateList(o:{result:Row;list:HTMLElement;search:HTMLInputEle
               ...also,offered&&handoverFields(c,render)||''),
               f.kind==='NOT ELIGIBLE'?null:c.supervision&&!c.supervision.proposal?(c.supervision.choices.length?supervisorPick(c,c.supervision)||null:null):breakable(c)&&!handoverOpen(c)?anyway:null);})));}),
         blocked.length>shownBlocked?moreButton('blocked',blocked.length,shownBlocked):''):'',
-      '');
+      result.provisional_page?el('p',{class:'muted fix-still',role:'status'},'Still checking others…'):'');
   };
   /** Everyone, and the focus on the first person who was not there. */
   const moreButton=(tone:'ok'|'warn'|'blocked',total:number,from:number)=>{const b=el('button',{type:'button',class:'link-button'},`Show all ${total}`);
-    b.addEventListener('click',()=>{whole=true;render();const next=list.querySelectorAll<HTMLElement>(tone==='blocked'?'.wk-blocked-group li':`.wk-cand.${tone}`)[from],control=next?.querySelector<HTMLElement>('button,select');
+    b.addEventListener('click',()=>{if(!active())return;whole=true;render();const next=list.querySelectorAll<HTMLElement>(tone==='blocked'?'.wk-blocked-group li':`.wk-cand.${tone}`)[from],control=next?.querySelector<HTMLElement>('button,select');
       if(next&&!control)next.tabIndex=-1;(control||next)?.focus();});return b;};
-  search.addEventListener('input',()=>{whole=false;o.onSearch?.(search.value);render();sayCount();});
+  candidateViews.set(list,dispose);
+  search.addEventListener('input',filter);
   /** RUL-E04: breaking a mandatory rule (leave, time away, protected time, an "at most 0" line) is a manual, reasoned
    *  decision: a required reason, then the same-button armed confirm. The blocking issue stays visible after saving. */
   function breakRule(candidate:Row,opener:HTMLButtonElement){
     const row=opener.closest('li')!,open=row.querySelector('form.wk-override');
     if(open){open.remove();opener.setAttribute('aria-expanded','false');return;}
-    const form=reasonForm(nameOf(candidate),(reason,form)=>o.assign(candidate,reason,form));
+    const form=reasonForm(nameOf(candidate),(reason,form)=>{if(active())o.assign(candidate,reason,form);});
     row.append(form);opener.setAttribute('aria-expanded','true');
     const why=opener.getAttribute('aria-describedby'),input=form.querySelector('input')!;if(why)input.setAttribute('aria-describedby',why);input.focus();
   }
@@ -3173,12 +3209,11 @@ export function inlineFill(o:{data:WorkspaceData;shift:Row;issue?:FillIssue;limi
   const busy=(on:boolean)=>list.querySelectorAll('button').forEach(b=>(b as HTMLButtonElement).disabled=on);
   // A provisional page: its people, assignable, and one line while the rest are checked; the final page replaces it.
   let final=false;
-  const page=(rows:Row)=>{if(final||!list.isConnected||assigning.has(flight))return;draw(rows);list.append(el('p',{class:'muted fix-still',role:'status'},'Still checking others…'));};
+  const page=(rows:Row|null)=>{if(!final&&list.isConnected&&!assigning.has(flight))candidatePage(list,held.started,rows,draw);};
   held.on.add(page);if(held.page)page(held.page);
   void held.final.then(result=>{final=true;held.on.delete(page);
-    if(result.replace_refusal){list.replaceChildren(note(`${result.replace_refusal}.`,'info'));return;}
     draw(result);
-  }).catch(error=>{held.on.delete(page);if(!list.isConnected)return;const code=(error as {code?:string}).code;
+  }).catch(error=>{held.on.delete(page);retireCandidates(list);if(!list.isConnected)return;const code=(error as {code?:string}).code;
     // Another session was chosen meanwhile: nothing to say here; this one can be asked for again.
     if(code==='STOPPED'){list.replaceChildren(button('Show who can work it',()=>box.replaceWith(inlineFill({...o,ask:true})),'secondary small'));return;}
     // The rota moved on while it was checked: say so, and read the rota again before asking (its revision is the job's).

@@ -111,6 +111,28 @@ def test_usage_period_uses_organisation_midnight_across_dst(tenants):
     assert usage["jobs"] == 2
 
 
+def test_usage_period_rejects_only_unrepresentable_boundaries(h):
+    path = "/api/billing/usage?from="
+    with transaction(h.app.state.engine, write=True) as db:
+        db.get(m.Organisation, h.seed["organisation_id"]).timezone = "Etc/GMT-2"  # UTC+02:00
+    error = h.get("billing", path + "0001-01-01&to=0001-01-02", status=422)["error"]
+    assert error["code"] == "USAGE_PERIOD_INVALID"
+    assert error["message"] == "Local midnight falls outside the UTC date range. Choose a later usage start date."
+    assert h.get("billing", path + "0001-01-02")["period"] == {
+        "starts_on": "0001-01-02", "ends_on": "0001-02-01"}
+
+    error = h.get("billing", path + "9999-12-01", status=422)["error"]
+    assert error["code"] == "USAGE_PERIOD_INVALID"
+    assert error["message"] == "The next month is outside the date range. Specify an end date or start earlier."
+    assert h.get("billing", path + "9999-12-01&to=9999-12-31")["period"] == {
+        "starts_on": "9999-12-01", "ends_on": "9999-12-31"}
+
+    with transaction(h.app.state.engine, write=True) as db:
+        db.get(m.Organisation, h.seed["organisation_id"]).timezone = "UTC"
+    assert h.get("billing", path + "0001-01-01&to=0001-01-02")["period"] == {
+        "starts_on": "0001-01-01", "ends_on": "0001-01-02"}
+
+
 def test_job_admission_separates_resources_and_rechecks_at_claim(h):
     from sqlalchemy import select
     from apps.worker.main import claim_job

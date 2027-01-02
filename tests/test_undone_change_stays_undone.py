@@ -10,7 +10,7 @@ from apps.api.db import transaction
 from apps.api.services import published_changes
 from apps.worker.main import deliver_notifications
 from .clock_support import freeze_clock
-from .test_published_changes import configure_urgent
+from .test_published_changes import configure_urgent, leave_display
 from .unit_seed import fast_publish, fast_shift, fast_workspace
 
 DAYS = [(f'2026-10-0{day}T08:00:00+02:00', f'2026-10-0{day}T12:00:00+02:00') for day in (6, 7, 8)]
@@ -646,3 +646,71 @@ def test_a_long_list_reads_no_more_of_its_history(rota, monkeypatch, before):
     new, published = versions(lambda: step(h, draft, 'publish')['publication_id'])
     assert (first, withdrawn, again, approved, published) == (0, 2, 4, 6, 7)
     assert schedule(h, new) == KEPT
+
+
+@pytest.mark.parametrize('second_reason', [None, 'sick'])
+def test_two_replacements_keep_their_issued_assignments_in_the_approval_diff(h, second_reason):
+    first, second, cover = h.seed['people']
+    other = h.configure('people', {'display_name': 'Synthetic cover'})['record']['id']
+    h.command('coordinator', 'membership.create', {
+        'person_id': other, 'category_id': h.seed['category'], 'starts_on': '2020-01-01'})
+    h.command('credentialer', 'eligibility.create', {
+        'person_id': other, 'service_id': h.seed['services'][0], 'starts_on': '2020-01-01'})
+    workspace = fast_shift(h, fast_workspace(h), people=[first, second])['workspace']
+    pub = fast_publish(h, workspace)['publication_id']
+    [shift] = duties(h, pub)
+    seats = {p['person_id']: p['id'] for p in shift['participants']}
+    expected = []
+    # Edit in reverse publication order so a positional match swaps the outcomes.
+    for old, new, reason in zip(reversed(seats), (cover, other), ('sick', second_reason), strict=True):
+        facts = {'kind': 'replace', 'assignment_id': seats[old], **({'absence_reason': reason} if reason else {})}
+        result = listed(h, pub, 'publication.change', {**facts, 'shift_id': shift['id'], 'person_id': new})
+        expected.append({**facts, 'records_absence': bool(reason)})
+    [draft] = result['change_diff']['sessions']
+    candidate = send(h, pub)
+    [review] = h.get('approver', '/api/workspaces/' + candidate['id'])['change_diff']['sessions']
+    assert draft['after']['id'] != review['after']['id']
+    for session in (draft, review):
+        assert {p['person_id']: p['id'] for p in session['before']['participants']} == seats
+        assert session['changes'] == expected
+    leave_display(h, 'none')
+    [hidden] = h.get('approver', '/api/workspaces/' + candidate['id'])['change_diff']['sessions']
+    assert hidden['changes'] == [{k: v for k, v in fact.items() if k != 'absence_reason'} for fact in expected]
+
+
+@pytest.mark.parametrize('uncovered', [True, False])
+@pytest.mark.parametrize('kind', ['replace', 'sick'])
+def test_only_the_kept_replacement_can_record_and_notify_an_absence(rota, kind, uncovered):
+    from .test_older_problems_stop import switch_older_problems
+
+    h, pub = rota
+    switch_older_problems(h, False, absence_can_publish_uncovered=uncovered)
+    undo(h, pub, change(h, pub, 'sick' if kind == 'replace' else 'replace'))
+    change(h, pub, kind)
+    records = kind == 'sick'
+    expected = {'kind': 'replace', 'assignment_id': duties(h, pub)[0]['participants'][0]['id'],
+                'records_absence': records, **KINDS[kind]}
+    draft = pending(h, pub)
+    assert draft['absence_can_publish_uncovered'] is uncovered
+    [kept] = [row for row in draft['changes'] if row['status'] == 'draft']
+    assert kept['records_absence'] is records
+    assert kept.get('absence_reason') == KINDS[kind].get('absence_reason')
+    assert 'reason' not in kept
+    candidate = send(h, pub)
+    [session] = h.get('approver', '/api/workspaces/' + candidate['id'])['change_diff']['sessions']
+    assert session['changes'] == [expected]
+    review = next(row for row in h.get('approver', '/api/home')['attention'] if row['key'] == 'reviews')
+    assert review['amendment'] == {'changes': 1, 'reasons': ['sick'] if records else []}
+    assert told(h) == (set(), set())
+    step(h, candidate, 'approve', 'approver')
+    assert told(h) == (set(), {('absence_approved', 'P0')} if records else set())
+    new = step(h, candidate, 'publish')['publication_id']
+    assert schedule(h, new) == [('P2',), *PUBLISHED[1:]]
+    who = h.seed['people'][0]
+    with transaction(h.app.state.engine) as db:
+        stored = db.execute(select(m.Availability.person_id, m.Availability.private_reason).where(
+            m.Availability.kind == 'actual_absence')).all()
+        assert stored == ([(who, 'sick')] if records else [])
+        notices = db.scalars(select(m.Outbox).where(m.Outbox.kind.in_(['absence_approved', 'availability'])))
+        assert sorted((o.kind, o.payload['person_id'], len(o.payload['spans'])) for o in notices) == (
+            [('absence_approved', who, 1), ('availability', who, 1)] if records else [])

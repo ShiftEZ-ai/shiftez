@@ -1,7 +1,11 @@
 from datetime import UTC, datetime
 
+import pytest
+
 from packages.domain import validation
 from packages.contracts.schemas import Conditions
+from packages.domain.conditions import EvaluationSnapshot
+from tests import rota_strategies as rota
 
 
 def row(sid, service):
@@ -97,6 +101,83 @@ def test_directional_hidden_gap_does_not_let_intermediate_duty_hide_rest(monkeyp
     gaps = list(workload_gaps(policy_data, rule, [a, c, b], {'a'}, lambda row: True,
                               policy=policy_obj, pid='p'))
     assert [(gap['previous']['id'], gap['current']['id']) for gap in gaps] == [('a', 'b')]
+
+
+@pytest.mark.parametrize('scope,mismatch', [
+    ({'service_ids': ['service-a']}, {'service_ids': ['service-c']}),
+    ({'assignment_type_id': 'type'}, {'assignment_type_id': 'other'}),
+])
+def test_scoped_source_needs_a_typed_duty_in_the_rules_department(scope, mismatch):
+    target = {'match': 'all', 'conditions': [{'field': 'service_ids', 'op': 'any', 'values': ['service-b']}]}
+    scoped = policy(to_where=target)
+    scoped['definition']['scope'] = scope
+    source, dest = row('source', 'service-a'), row('target', 'service-b')
+    other = ({**source[0], 'id': 'other', **mismatch}, *source[1:])
+    facts = {'organisation': {'timezone': 'UTC'}, 'types': {'type': {'department_id': 'dept'}, 'other': {'department_id': 'dept'}}}
+    for view in (dict, EvaluationSnapshot):
+        data = view(facts)
+        assert validation.pair_matches(data, scoped, 'person', source, dest)
+        assert not validation.pair_matches(data, scoped, 'person', other, dest)
+        for fields in ({}, {'service_ids': [], 'location_id': None}):
+            external = ({'id': 'external:other', **fields}, {}, *source[2:])
+            assert not validation.pair_matches(data, scoped, 'person', external, dest)
+        missing = view({**facts, 'types': {'type': {}}})
+        assert not validation.pair_matches(missing, scoped, 'person', source, dest)
+
+
+@pytest.mark.parametrize('scope', [{'service_ids': [rota.CLINIC]}, {'assignment_type_id': rota.uid('day')}])
+@pytest.mark.parametrize('rule', [
+    {'kind': 'min_rest', 'hours': 17},
+    {'kind': 'forbidden_transition', 'from_type_ids': [rota.uid('day')], 'to_type_ids': [rota.uid('day')]},
+])
+@pytest.mark.parametrize('other,side,rest_error,transition_error', [
+    ('external before', 'to_where', None, None),
+    ('external before', 'from_where', None, None),
+    ('external after', 'to_where', None, None),
+    ('external after', 'from_where', 'MIN_REST', 'EXTERNAL_CLASSIFICATION_UNKNOWN'),
+    ('internal before', 'to_where', 'MIN_REST', 'FORBIDDEN_TRANSITION'),
+])
+def test_external_commitment_on_either_side_of_a_scoped_rule(scope, rule, other, side, rest_error, transition_error):
+    """An external duty cannot match a scoped side, but it still counts as an unrestricted target."""
+    from packages.domain import cp_sat, generation
+
+    case = {'zone': 'Etc/UTC', 'first': '2027-06-15', 'people': 1, 'duties': [[0, 'day']],
+            'cover': {'day': [1, 1]}, 'placed': [], 'rules': [], 'leave': []}
+    data = rota.snapshot({**case, 'neighbours': [[-1, 'day', 0]] if other == 'internal before' else []})
+    where = {'match': 'all', 'conditions': [{'field': 'service_ids', 'op': 'any', 'values': [rota.CLINIC]}]}
+    data['policies'] = [rota.policy('Scoped pair', {**rule, side: where}, scope)]
+    pid, sid = rota.uid('p0'), rota.uid('d0')
+    if other != 'internal before':
+        start, end = rota.duty_times(case, [-1 if other == 'external before' else 1, 'day'])
+        data['availability'] = [{'id': rota.uid('elsewhere'), 'person_id': pid, 'kind': 'external_commitment',
+                                 'start': start.isoformat(), 'end': end.isoformat()}]
+    code = rest_error if rule['kind'] == 'min_rest' else transition_error
+    blocked = code is not None
+    exact = cp_sat.generate(data, 5, deterministic=True)
+    greedy = generation.generate(data, 5, deterministic=True)
+    assert exact['solver_status'] == ('INFEASIBLE' if blocked else 'OPTIMAL')
+    assert greedy['status'] == ('candidate_with_gaps' if blocked else 'candidate_feasible')
+    assert 'required_cover_repair' not in greedy
+    for result in (exact, greedy):
+        assert [(a['shift_id'], a['participant']['person_id']) for a in result['additions']] == ([] if blocked else [(sid, pid)])
+    checked = validation.evaluate(rota.with_places(data, {(sid, pid)}))
+    assert [(f['code'], f['severity']) for f in checked['findings']] == ([(code, 'error')] if blocked else [])
+
+
+def test_activated_service_scope_allows_a_duty_after_unclassified_external_work(h):
+    service, typ = h.seed['services'][0], h.seed['type']
+    h.policy({'kind': 'forbidden_transition', 'from_type_ids': [typ], 'to_type_ids': [typ],
+              'to_where': {'match': 'all', 'conditions': [{'field': 'service_ids', 'op': 'any', 'values': [service]}]}},
+             {'service_ids': [service]})
+    h.command('coordinator', 'availability.record', {
+        'person_id': h.seed['people'][0], 'kind': 'external_commitment', 'private_reason': 'Synthetic duty',
+        'start': '2026-10-04T08:00:00+02:00', 'end': '2026-10-04T16:00:00+02:00',
+    })
+    workspace = h.shift(h.workspace(), '2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00')['workspace']
+    data = h.snapshot(workspace)
+    assert data['shifts'][0]['participants'][0]['person_id'] == h.seed['people'][0]
+    assert not {f['code'] for f in validation.evaluate(data)['findings']} & {
+        'FORBIDDEN_TRANSITION', 'EXTERNAL_CLASSIFICATION_UNKNOWN'}
 
 
 def test_directional_external_commitment_cp_sat_matches_validator(h, monkeypatch):

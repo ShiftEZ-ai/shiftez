@@ -535,6 +535,8 @@ def test_supervision_proration_ignores_nonsupervised_duties_in_mixed_rota_and_st
     report = f.goal_report(data, data['policies'][0], planned_values=({A: 4, B: 2}, {}))
     rows = {r['person_id']: (r['available_days'], r['expected']) for r in report['people']}
     assert rows == {A: (28.0, 4.0), B: (14.0, 2.0)}
+    first, last = f.rota_dates(data)
+    assert f.eligibility_intervals(data, data['policies'][0], B, first, last) == [(date(2026, 10, 15), last)]
 
     # Static fallback (no matching shifts) with mixed static types + service-scoped supervisor grant on SVC.
     for g in data['grants']:
@@ -807,3 +809,191 @@ def test_lead_turns_legacy_type_snapshot_without_definition_does_not_raise():
     pol_legacy = all_legacy['policies'][0]
     assert f.eligibility_intervals(all_legacy, pol_legacy, A, date(2026, 10, 1), date(2026, 10, 29)) == []
     assert f.eligibility_intervals(all_legacy, pol_legacy, B, date(2026, 10, 1), date(2026, 10, 29)) == []
+
+
+@pytest.mark.parametrize('mode', ['clinic', 'rank', 'skill', 'programme', 'restriction'])
+def test_eligibility_intervals_preserve_gaps_and_clip_to_the_requested_window(mode):
+    spans = [('2026-10-01', '2026-10-08'), ('2026-10-22', '2026-10-29')]
+    data = _world(mode=mode, b_extra_spans=spans)
+    before = deepcopy(data)
+    policy = data['policies'][0]
+    first, last = date(2026, 10, 3), date(2026, 10, 27)
+    assert f.eligibility_intervals(data, policy, A, first, last) == [(first, last)]
+    assert f.eligibility_intervals(data, policy, B, first, last) == [
+        (first, date(2026, 10, 8)), (date(2026, 10, 22), last)]
+    assert f.eligibility_intervals(data, policy, B, first, first) == []
+    assert data == before
+
+
+@pytest.mark.parametrize('first,transition,last', [
+    ('2026-03-22', '2026-03-29', '2026-04-05'),
+    ('2026-10-18', '2026-10-25', '2026-11-01'),
+])
+def test_eligibility_boundaries_use_local_dates_across_dst(first, transition, last):
+    data = _world(first=first, last=last, b_start=transition, days=(transition,), tz='Europe/London')
+    policy = data['policies'][0]
+    start, cut, end = map(date.fromisoformat, (first, transition, last))
+    assert f.eligibility_intervals(data, policy, A, start, end) == [(start, end)]
+    assert f.eligibility_intervals(data, policy, B, start, end) == [(cut, end)]
+
+
+def test_deactivation_cuts_off_eligibility_even_with_no_shift_on_the_boundary():
+    data = _world(b_start='2026-10-03', b_inactive_from='2026-10-15')
+    assert f.eligibility_intervals(data, data['policies'][0], B, *f.rota_dates(data)) == [
+        (date(2026, 10, 3), date(2026, 10, 15))]
+
+
+def test_reduced_snapshot_falls_back_to_scoped_membership():
+    data = _world(mode='rank', goal_scope={'category_ids': [CAT_JR]})
+    del data['people'][B]['active']
+    first, last = f.rota_dates(data)
+    assert f.eligibility_intervals(data, data['policies'][0], B, first, last) == [(first, date(2026, 10, 15))]
+    assert f.eligibility_intervals(data, data['policies'][0], A, first, last) == []
+
+
+def test_combined_goal_joins_only_applicable_sources_and_merges_adjacent_intervals():
+    data = _world(mode='restriction')
+    data['policies'] = data['policies'][:1]
+    policy = data['policies'][0]
+    junior, senior = deepcopy(policy), deepcopy(policy)
+    junior['definition']['scope'] = {'category_ids': [CAT_JR]}
+    senior['definition']['scope'] = {'category_ids': [CAT_SR], 'person_id': B}
+    first, last = f.rota_dates(data)
+    combined = f.comparison_goal([junior, senior])
+    assert f.eligibility_intervals(data, junior, B, first, last) == [(first, date(2026, 10, 15))]
+    assert f.eligibility_intervals(data, senior, B, first, last) == [(date(2026, 10, 15), last)]
+    assert f.eligibility_intervals(data, combined, B, first, last) == [(first, last)]
+    assert f.eligibility_intervals(data, combined, A, first, last) == []
+
+
+def test_regular_and_overtime_service_eligibility_are_distinct_profiles():
+    data = _world(days=(5, 7))
+    regular, overtime = data['shifts']
+    overtime['overtime'] = True
+    data['eligibilities'][1]['duty_mode'] = 'overtime'
+    data['_person_dates_cache'] = {}
+    first, last = f.rota_dates(data)
+    policy = data['policies'][0]
+    expected = [(date(2026, 10, 15), last)]
+    assert f.eligibility_intervals(data, policy, B, first, last, shifts=[regular]) == []
+    assert f.eligibility_intervals(data, policy, B, first, last, shifts=[overtime]) == expected
+    assert f.eligibility_intervals(data, policy, B, first, last) == expected
+    assert f.eligibility_intervals(data, policy, B, first, last, shifts=reversed(data['shifts'])) == expected
+
+
+def test_only_capabilities_required_for_every_seat_limit_intervals():
+    data = _world(mode='skill')
+    first, last = f.rota_dates(data)
+    policy = data['policies'][0]
+    for shift in data['shifts']:
+        requirement = shift['type_snapshot']['definition']['requirements'][0]
+        requirement.update(maximum=2, minimum=2, target=2, distinct_capability_seats=True)
+        requirement['capabilities'].append({'capability_id': _uid(55), 'minimum': 1})
+    assert f.eligibility_intervals(data, policy, B, first, last) == [(date(2026, 10, 15), last)]
+    for shift in data['shifts']:
+        shift['type_snapshot']['definition']['requirements'][0]['maximum'] = None
+    assert f.eligibility_intervals(data, policy, B, first, last) == [(first, last)]
+
+
+def test_dated_restriction_splits_eligibility_at_its_own_boundaries():
+    data = _world(mode='restriction', b_start='2026-11-01')
+    data['policies'][1].update(starts_on='2026-10-05', ends_on='2026-10-16')
+    first, last = f.rota_dates(data)
+    assert f.eligibility_intervals(data, data['policies'][0], B, first, last) == [
+        (first, date(2026, 10, 5)), (date(2026, 10, 16), last)]
+
+
+@pytest.mark.parametrize('scope_start,blocked', [('10:00', False), ('09:00', False), ('08:30', True)])
+def test_restriction_needs_a_shared_clock_window_on_the_representative_weekday(scope_start, blocked):
+    # Friday's duty is after B's promotion. Its clock applies even to a short earlier span without a Friday.
+    data = _world(mode='restriction', days=(16,))
+    restriction = data['policies'][1]['definition']
+    restriction['scope'].update(weekdays=[4], start_time=scope_start, end_time='11:00')
+    restriction['rule'].update(weekdays=[4], start_time='08:00', end_time='09:00')
+    first, last = f.rota_dates(data)
+    for start in (first, date(2026, 10, 13)):
+        expected = [(date(2026, 10, 15) if blocked else start, last)]
+        assert f.eligibility_intervals(data, data['policies'][0], B, start, last) == expected
+
+
+@pytest.mark.parametrize('exception', ['fixed_snapshot', 'participant'])
+def test_series_placement_exceptions_survive_profile_deduplication_in_either_order(exception):
+    data = _world(days=(16, 19))
+    first, last = f.rota_dates(data)
+    fixed, allowed = data['shifts']
+    for shift in data['shifts']:
+        shift['series_id'] = _uid(87)
+        shift['series_snapshot'] = {'definition': {'usual_assignees_fixed': True, 'default_person_ids': [A]}}
+    if exception == 'fixed_snapshot':
+        allowed['series_snapshot']['definition']['default_person_ids'] = [B]
+    else:
+        allowed['participants'] = [{'person_id': B, 'start': allowed['start'], 'end': allowed['end']}]
+    policy = data['policies'][0]
+    assert f.eligibility_intervals(data, policy, B, first, last, shifts=[fixed]) == []
+    for pair in ([fixed, allowed], [allowed, fixed]):
+        assert f.eligibility_intervals(data, policy, B, first, last, shifts=pair) == [(date(2026, 10, 15), last)]
+
+
+@pytest.mark.parametrize('mode,metric', [('lead', 'lead_turns'), ('restriction', 'duties')])
+def test_static_duty_respects_dated_lead_authority_and_standing_restrictions(mode, metric):
+    data = _world(mode=mode, rule_overrides={'metric': metric, 'assignment_type_ids': [TYPE]})
+    policy = data['policies'][0]
+    first, last = f.rota_dates(data)
+    assert f.eligibility_intervals(data, policy, A, first, last, shifts=()) == [(first, last)]
+    assert f.eligibility_intervals(data, policy, B, first, last, shifts=()) == [(date(2026, 10, 15), last)]
+
+
+@pytest.mark.parametrize('clock_on', ['scope', 'rule'])
+def test_static_duty_does_not_assume_a_clock_for_a_partial_restriction(clock_on):
+    data = _world(mode='restriction', rule_overrides={'assignment_type_ids': [TYPE]})
+    data['policies'][1]['definition'][clock_on].update(start_time='08:00', end_time='09:00')
+    first, last = f.rota_dates(data)
+    assert f.eligibility_intervals(data, data['policies'][0], B, first, last, shifts=()) == [(first, last)]
+
+
+def test_static_service_scope_applies_only_its_own_standing_restrictions():
+    data = _world(mode='restriction', rule_overrides={'service_ids': [SVC]})
+    policy = data['policies'][0]
+    first, last = f.rota_dates(data)
+    scope = data['policies'][1]['definition']['scope']
+    scope['service_ids'] = [SVC_OTHER]
+    assert f.eligibility_intervals(data, policy, B, first, last, shifts=()) == [(first, last)]
+    scope['service_ids'] = [SVC]
+    assert f.eligibility_intervals(data, policy, B, first, last, shifts=()) == [(date(2026, 10, 15), last)]
+
+
+def test_static_lead_type_uses_standing_lead_policy_dates_when_no_type_lead_is_stored():
+    data = _world(mode='restriction', rule_overrides={'metric': 'lead_turns', 'assignment_type_ids': [TYPE]})
+    data['policies'][1].update(starts_on='2026-10-08', definition=PolicyDefinition.model_validate({
+        'severity': 'mandatory', 'scope': {'category_ids': [CAT_SR], 'assignment_type_id': TYPE},
+        'rule': {'kind': 'team_lead_requirement', 'minimum': 1, 'maximum': 1},
+    }, context={'historical': True}).model_dump(mode='json'))
+    first, last = f.rota_dates(data)
+    for person, day in ((A, 8), (B, 15)):
+        assert f.eligibility_intervals(data, data['policies'][0], person, first, last, shifts=()) == [
+            (date(2026, 10, day), last)]
+
+
+def test_clock_intersection_uses_the_actual_spring_forward_duty():
+    data = _world(mode='restriction', first='2026-03-01', last='2026-04-01', days=(29,), tz='Europe/London')
+    data['shifts'][0].update(start='2026-03-29T00:30:00+00:00', end='2026-03-29T02:00:00+00:00')
+    # The missing hour cannot restrict the duty, even if an ordinary Sunday also falls in this interval.
+    restriction = data['policies'][1]['definition']
+    restriction['rule'].update(weekdays=[6], start_time='00:30', end_time='02:30')
+    restriction['scope'].update(weekdays=[6], start_time='01:00', end_time='02:00')
+    first, last = f.rota_dates(data)
+    assert f.eligibility_intervals(data, data['policies'][0], B, first, last) == [(first, last)]
+    restriction['scope']['end_time'] = '02:15'
+    assert f.eligibility_intervals(data, data['policies'][0], B, first, last) == []
+
+
+@pytest.mark.parametrize('operational', [False, True])
+def test_static_lead_qualification_needs_no_shift_times_for_segmented_staffing(operational):
+    data = _world(mode='lead', rule_overrides={'metric': 'lead_turns', 'assignment_type_ids': [TYPE]})
+    data['operational'] = operational
+    data['workspace']['status'] = 'published' if operational else 'draft'
+    rows = data['types'][TYPE]['definition']['requirements']
+    rows[:] = [{**rows[0], 'to_minute': 60}, {**rows[0], 'from_minute': 60}]
+    first, last = f.rota_dates(data)
+    assert f.eligibility_intervals(data, data['policies'][0], B, first, last, shifts=()) == [
+        (date(2026, 10, 15), last)]

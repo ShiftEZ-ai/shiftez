@@ -417,6 +417,12 @@ def _footprint(item, value):
     return max(1, count)
 
 
+_COUNTING_ADAPTERS = {
+    key: TypeAdapter(s.BlockQuota.model_fields[key].annotation)
+    for key in s.BULK_COLLECTIONS["policy_lines"]["fields"]["counting"]["schema"]["properties"]
+}
+
+
 def _rule_items(db, actor, value, records):
     """Editing selected lines proposes one complete rule version per affected rule."""
     require(value.get("item_kind") in (None, "rule.propose"), "BULK_GOVERNED",
@@ -446,11 +452,10 @@ def _rule_items(db, actor, value, records):
                                 for key in line["numbers"]), "BULK_CHANGE_UNSUPPORTED",
                             "Counting windows belong to quota lines")
                     patch = change.get("value")
-                    properties = s.BULK_COLLECTIONS["policy_lines"]["fields"]["counting"]["schema"]["properties"]
                     require(change.get("how", "set") == "set" and isinstance(patch, dict) and patch
-                            and patch.keys() <= properties.keys(), "BULK_CHANGE_UNSUPPORTED",
+                            and patch.keys() <= _COUNTING_ADAPTERS.keys(), "BULK_CHANGE_UNSUPPORTED",
                             "Choose counting dates, repeat or the block anchor")
-                    patch = {key: json_value(TypeAdapter(s.BlockQuota.model_fields[key].annotation).validate_python(part))
+                    patch = {key: json_value(_COUNTING_ADAPTERS[key].validate_python(part))
                              for key, part in patch.items()}
                     settings = line.setdefault("settings", {})
                     settings["block_quota"] = {**settings.get("block_quota", {}), **patch}
@@ -2550,18 +2555,38 @@ def _redact_anonymised_rows(db, rows):
     anonymised = db.info.get("anonymised_records", {})
     if not anonymised:
         return
+    from .audit_log import former_staff_label, without_overtime_withdrawal
+    from .leavers import ABSENCE_REPORT_TEXTS
 
     def scrub(part):
         if isinstance(part, dict):
             ident, person = part.get("id"), part.get("person_id")
-            clean = anonymised.get(ident, {}) if isinstance(ident, str) else {}
-            owned = bool(clean) or isinstance(person, str) and person in anonymised
-            return {key: "" if owned and key in {"note", *TYPED_LEAVE_TEXT} else scrub(clean.get(key, value))
-                    for key, value in part.items()}
+            fields = anonymised.get(ident, ()) if isinstance(ident, str) else ()
+            owned = bool(fields) or isinstance(person, str) and person in anonymised
+            clean = {key: "" if owned and key in {"note", *TYPED_LEAVE_TEXT} else scrub(value)
+                     for key, value in part.items()}
+            # A reference can only redact the existing projection, including in arbitrary nested JSON.
+            for key in (clean.keys() & fields) - {"id"}:
+                if key == "display_name" and clean[key]:
+                    clean[key] = former_staff_label(ident if ident in db.info.get("anonymised_people", ()) else None)
+                elif key == "details" and isinstance(clean[key], dict):
+                    for field in (*ABSENCE_REPORT_TEXTS, "absence_reason", "reporter_category", "withdrawn_approval"):
+                        clean[key].pop(field, None)
+                elif key == "overtime" and isinstance(clean[key], dict):
+                    clean[key] = without_overtime_withdrawal(clean[key])
+                else:
+                    clean[key] = [] if isinstance(clean[key], list) else "" if isinstance(clean[key], str) else None
+            return clean
         return [scrub(value) for value in part] if isinstance(part, list) else part
 
     for row in rows:
         row.update(scrub(row))
+        if row.get("target_id") in anonymised:
+            for key in ("before", "after"):
+                if key in row:
+                    row[key] = {}
+        if not row.get("record") and not row.get("results"):
+            continue
         for reply in row.get("results", []):
             if reply.get("authorization_command", {}).get("kind") == "tag.members":
                 refs = reply.get("added", []) + reply.get("removed", [])
@@ -2587,7 +2612,7 @@ def _redact_anonymised_rows(db, rows):
         owned = ids.intersection(anonymised)
         if owned and owned == ids:
             # Anonymisation never copies the removed personal details into its receipt, only how many records it cleared.
-            row.update(before={}, after={}, record=anonymised[next(iter(owned))], undoable=False, results=[
+            row.update(before={}, after={}, undoable=False, results=[
                 {key: reply[key] for key in ("scrubbed", "affected_count")}
                 for reply in row.get("results", []) if "scrubbed" in reply])
             row["irreversible_count"] = row.get("irreversible_count", 0) + row.get("reversible_count", 0)
@@ -2735,10 +2760,8 @@ def _check_rows(db, actor, value, items, settings, only=None, undo_source=None, 
             value = deepcopy(value)
             replace_withdrawal_reasons(value, reason, shared)
             items = value["items"]
-        result = _simulate_rows(db, actor, value, items, settings, only, undo_source, cover=cover,
-                                include_leavers=include_leavers)
-        _redact_anonymised_rows(db, result[0])
-        return result
+        return _simulate_rows(db, actor, value, items, settings, only, undo_source, cover=cover,
+                              include_leavers=include_leavers)
     finally:
         _restore_preview_metadata(db, previous, state)
 
@@ -2976,6 +2999,8 @@ def _simulate_rows(db, actor, value, items, settings, only=None, undo_source=Non
     sources = _impact_sources(db, actor, value, items, cover=cover)
     rows = _preview_rows(db, actor, value, items, settings, only, undo_source, include_leavers=include_leavers)
     result = _attribute_impacts(db, actor, value, items, rows, sources, undo_source, cover=cover)
+    # Diagnostic rollback also restores the field masks from before the trial.
+    _redact_anonymised_rows(db, result[0])
     trial = db.info.pop("_bulk_preview_trial", None)
     if trial:
         savepoint, previous, state, plan = trial
@@ -3442,9 +3467,9 @@ def _apply_prepared(db, actor, value, items, settings, *, only, undo_source, sta
                  "issues": suggestions.get(index, {}).get("issues", [])}
                 for index, item in kept if index not in indexed)
     rows.sort(key=lambda row: row["index"])
-    counts, groups = _summary(rows)
     anonymised = db.info.get("anonymised_records", {})
     _redact_anonymised_rows(db, rows)
+    counts, groups = _summary(rows)
     undo_summary = _undo_summary(value, items, rows)
     if value.get("staged_id"):
         from .bulk_staged import applied

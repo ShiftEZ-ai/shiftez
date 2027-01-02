@@ -1,6 +1,7 @@
 """M4 public backend contracts and synthetic end-to-end provider acceptance."""
 from email import message_from_bytes, policy
 from datetime import timedelta
+from zoneinfo import ZoneInfo
 
 import pytest
 from pydantic import ValidationError
@@ -9,7 +10,7 @@ from sqlalchemy import inspect, select
 from apps.api import models as m
 from apps.api.db import transaction
 from apps.api.errors import Problem
-from apps.api.services import mailboxes
+from apps.api.services import email_messages, mailboxes
 from tests.outbox_support import process_one_after_undo as process_one
 from packages.contracts import schemas as s
 from .governance_support import identity
@@ -113,6 +114,16 @@ def test_draft_bcc_addresses_fallback_missing_and_to_setting(h):
     assert changed['To'] == 'account@example.test' and changed['Bcc'] is None
 
 
+def test_event_email_distinguishes_both_sides_of_a_repeated_hour():
+    assert email_messages._local_event_span('2026-10-25T00:30:00Z', '2026-10-25T01:30:00Z', ZoneInfo('Europe/London')) == (
+        '25 Oct 2026 01:30 UTC+01:00 – 25 Oct 2026 01:30 UTC+00:00')
+
+
+def test_event_email_preserves_seconds_and_local_dates_across_midnight():
+    assert email_messages._local_event_span('2026-10-04T18:14:45Z', '2026-10-04T18:15:15Z', ZoneInfo('Asia/Kathmandu')) == (
+        '04 Oct 2026 23:59:45 UTC+05:45 – 05 Oct 2026 00:00:15 UTC+05:45')
+
+
 def test_event_draft_matches_feed_uid_and_override_details(h):
     staff_address(h)
     row = event(h)
@@ -124,6 +135,11 @@ def test_event_draft_matches_feed_uid_and_override_details(h):
     uid = f"UID:event-{occurrence['id']}@rota.invalid"
     assert uid in feed and uid in invite.get_content()
     assert invite.get_param('method') == 'REQUEST'
+    for body in ('plain', 'html'):
+        prose = mail.get_body(preferencelist=(body,)).get_content()
+        assert '04 Oct 2026 09:00 UTC+02:00 – 04 Oct 2026 10:00 UTC+02:00' in prose
+        assert '2026-10-04T07:00' not in prose
+    assert 'DTSTART:20261004T070000Z' in invite.get_content() and 'DTEND:20261004T080000Z' in invite.get_content()
     changed = h.command('coordinator', 'event.occurrence.update', {'value': input_of(row, heading='Changed occurrence'),
         'reason': 'Synthetic changed occurrence'}, occurrence['id'], occurrence['revision'])['occurrence']
     mail = parsed(h.client('coordinator').get(f"/api/events/{changed['id']}/draft.eml"))

@@ -458,12 +458,12 @@ def test_summary_rechecks_stale_legacy_and_incomplete_checks_read_only(h, monkey
 
 
 
-@pytest.mark.parametrize('version', ['score-v13', 'score-v14', 'current'])
+@pytest.mark.parametrize('version', ['score-v13', 'score-v14', 'score-v15', 'score-v16', 'current'])
 def test_summary_rescores_a_check_saved_by_an_earlier_score_engine_at_identical_settings(h, monkeypatch, version):
-    """score-v13 is main's engine and score-v14 a retired one; only the engine differs from the saved check."""
+    """Only the score version differs from the saved check."""
     from apps.api.services import rota_summary as service
     from packages.domain import score
-    assert score.VERSION == 'score-v15'  # A later bump must extend the earlier versions above.
+    assert score.VERSION == 'score-v17'  # A later bump must extend the earlier versions above.
     w = h.shift(h.workspace(), people=[])['workspace']
     with transaction(h.app.state.engine, write=True) as db:
         row = db.get(m.Workspace, w['id'])

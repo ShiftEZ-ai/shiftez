@@ -40,9 +40,10 @@ from apps.api.snapshots import (FAIRNESS_QUALIFICATION_KEYS, POLICY_ORDER, SCHED
 from .common import scoped
 from .date_sets import data as date_set_data
 from .people import attach_rotation_mentors, period_records, period_sources
+from .rule_leavers import _meet, _subtract
 from .schedule import (any_archived, as_worked, counted_publications, current_publications, in_force_snapshot, know_archived,
                        worked_days, zone_of)
-from apps.api.services.common import neutral_rota_name, rota_names
+from apps.api.services.common import neutral_rota_name, neutral_rota_names, rota_names
 
 ALL_ROLES = ("coordinator", "approver", "admin")
 READERS = s.PERMISSIONS["fairness.read_team"]  # read-only: programme leads are department-wide, as on the planner
@@ -142,11 +143,15 @@ def _dashboard_inputs(db, actor, workspace_id, *, with_publications=False, with_
         # Automatic checks replace the score without advancing either revision.
         # Published rotas cannot be rechecked and share the unnamed planner body.
         if planner_goals and workspace.status in UNPUBLISHED_ROTA_STATES:
-            from apps.api.snapshots import context_draft_hint, remember_baseline_hint
+            from apps.api.snapshots import checked_context_hint, context_draft_hint, remember_baseline_hint
             baseline = remember_baseline_hint(db, workspace, revisions.baseline_id, revisions.payload_hash)
-            # The earlier draft this rota is planned from decides, with its own duties, whether the check is current.
-            target = (*target, revisions.validation_stamp or check_stamp(db, workspace), *baseline,
-                      *context_draft_hint(db, workspace).values())
+            hint = context_draft_hint(db, workspace)
+            context = hint.get('context_draft', {})
+            if context.get('history') or context.get('unresolved_before'):
+                # Balance shows the saved score. An edit outside its quota windows leaves that score current.
+                dirty = db.scalar(select(W.validation['input_manifest']['dirty_hint']).where(W.id == workspace.id))
+                hint = checked_context_hint(hint, dirty)
+            target = (*target, revisions.validation_stamp or check_stamp(db, workspace), *baseline, *hint.values())
     else:
         workspace = None
         revisions = db.execute(query).one()
@@ -639,7 +644,7 @@ def history(db, data, policies, alternations=None):
 
     prepare_history_window(db, data)
     data = {**data, '_line_index_cache': {}, '_person_dates_cache': {}, '_person_rows': index_person_rows(data),
-            '_fair_share_eligibility': {}}
+            '_fair_share_eligibility': {}, '_eligibility_rule_cache': {}}
     department = data['workspace']['department_id']
     groups = f.goal_groups(data, policies, ranked=None)
     goals = {f.goal_identity(p): p for group in groups for p in group}
@@ -691,7 +696,7 @@ def history(db, data, policies, alternations=None):
             **published_places(data, issued_places(snapshot)),
             'organisation': {**data['organisation'], 'timezone': snapshot.get('timezone') or data['organisation']['timezone']},
             '_line_index_cache': {}, '_person_dates_cache': {}, '_policy_applies_cache': {},
-            '_scope_interval_cache': {}, '_bucket_keys_cache': {}, '_fair_share_eligibility': {},
+            '_scope_interval_cache': {}, '_bucket_keys_cache': {}, '_fair_share_eligibility': {}, '_eligibility_rule_cache': {},
             '_policy_applies_people': True}
         context['_person_rows'] = index_person_rows(context)
         context['_fair_share_history_shifts'] = snapshot['shifts']
@@ -772,7 +777,7 @@ def history(db, data, policies, alternations=None):
                 if needs_eligible_days or needs_offered:
                     # Preserve exact eligible-day spans across both published rotas and uncovered gaps before/between them.
                     gap_elig = []
-                    for gap_lo, gap_hi in f._subtract_date_intervals(request['raw'][pid], pub_spans):
+                    for gap_lo, gap_hi in _subtract([request['raw'][pid]], pub_spans):
                         gap_elig.extend(f.eligibility_intervals(data, request['policy'], pid, gap_lo, gap_hi))
                     full_elig = f._merge_date_intervals([*pub_elig, *gap_elig])
                     if needs_offered:
@@ -1234,7 +1239,7 @@ def _goals_uncached(db, actor, workspace, who, first, last):
     # from the facts already loaded. The number only: never why a day is missing.
     here = {pid: len(f.member_days(data, pid, *f.rota_dates(data)))
             for pid in {r['person_id'] for report in result for r in report['people']}} if planner else {}
-    return {'workspace': {'id': workspace.id, 'name': neutral_rota_name(workspace.name), 'status': workspace.status,
+    return {'workspace': {'id': workspace.id, 'name': neutral_rota_name(db, workspace), 'status': workspace.status,
                           'starts_on': workspace.starts_on.isoformat(), 'ends_on': workspace.ends_on.isoformat()},
             'goals': result if planner else personal_goals(result, actor.person_id),
             'rota_days_available': here,
@@ -1359,13 +1364,14 @@ def score_trend(db, department_id, first, last):
     P, W = m.Publication, m.Workspace
     rows = db.execute(current_publications(db, [department_id], as_query=True)
                       .with_only_columns(P.id, P.workspace_id, W.name, P.sequence, P.starts_on, P.ends_on, P.validation)
-                      .where(P.starts_on >= first, P.starts_on < last))
+                      .where(P.starts_on >= first, P.starts_on < last)).all()
+    labels = neutral_rota_names(db, {wid: name for _, wid, name, *_ in rows})
     result = []
     for pid, wid, name, seq, a, b, validation in rows:
         score = (normalized_check(validation) or {}).get('score') or {}
         value = score.get('score')
         result.append({
-            'publication_id': pid, 'workspace_id': wid, 'name': neutral_rota_name(name), 'sequence': seq,
+            'publication_id': pid, 'workspace_id': wid, 'name': labels[wid], 'sequence': seq,
             'starts_on': a.isoformat(), 'ends_on': b.isoformat(), 'score': value,
             'publishable': score['publishable'] if value is not None else None,
             'components': {key: item['value'] for key, item in score['components'].items()} if value is not None else {},
@@ -1772,7 +1778,7 @@ def _distribution_eligibility_spans(db, actor, data, rule, first, last, people, 
                       'definition': {'scope': {'conditions': tree}, 'rule': {**rule, 'period': 'rota'}}}
         ctx = {**data, '_person_dates_cache': {}}
         for pid in people:
-            spans[pid] = f._intersect_date_intervals(spans[pid], f.goal_intervals(ctx, who_policy, pid, first, last))
+            spans[pid] = list(_meet(spans[pid], f.goal_intervals(ctx, who_policy, pid, first, last)))
     return spans
 
 

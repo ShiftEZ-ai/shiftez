@@ -120,3 +120,110 @@ def test_score_trials_on_an_indexed_check_recheck_only_the_moved_person(monkeypa
     assert actual == full
     assert checked == before
     assert calls and set(calls) <= {pid for _, pid in moves}
+
+
+def test_placement_trials_share_fixed_inputs_and_keep_each_supervision_and_wish_result(monkeypatch):
+    from packages.domain import date_sets, generation, score_normalization
+    from tests.test_domain_validation_large_scale_speed import _multi_clinic_department, _policy
+
+    data, clinics, staff = _multi_clinic_department(n_clinics=3, people_per_clinic=5, n_days=3)
+    target = data['shifts'][1]
+    supervisor, _, trainee, candidate, _ = staff[clinics[1]]
+    target['participants'][1]['supervisor_person_id'] = supervisor
+    data['policies'].append(_policy('Extra hours', data['department']['id'], {'kind': 'allocation_overtime'},
+                                    scope={'person_id': candidate}, severity='advisory'))
+    data['policies'].append(_policy('Clinic spread', data['department']['id'], {'kind': 'spread_evenly'},
+                                    scope={'service_ids': [clinics[1]]}, severity='advisory'))
+    data['wishes'] = [{'id': pid, 'person_id': pid, 'kind': kind, 'first_day': '2026-03-25',
+                       'last_day': '2026-03-25', 'weight': 1}
+                      for pid, kind in ((supervisor, 'prefer_on'), (candidate, 'prefer_off'))]
+    proposal = {'participation': 'trainee', 'supervisor_person_id': supervisor, 'overtime': True}
+    added = {'id': 'why-' + candidate, 'shift_id': target['id'], 'person_id': candidate,
+             'start': target['start'], 'end': target['end'], **proposal}
+    original = copy.deepcopy(data)
+    checked = validation.evaluate(data, session_parts=True, explain_findings=False)
+    base = score.schedule_score(data, checked, limit=0)
+    expected, full_results = {}, {}
+    for pid, wishes in ((supervisor, [{'text': 'on duty Wed 25 Mar', 'granted': True}]),
+                        (candidate, [{'text': 'off Wed 25 Mar', 'granted': False}]), (trainee, [])):
+        seats = [p for p in target['participants'] if p['person_id'] != pid]
+        if pid == candidate:
+            seats.append(added)
+        fresh = {**data, 'shifts': [dict(s, participants=seats) if s is target else s for s in data['shifts']]}
+        check = validation.evaluate(fresh, explain_findings=False)
+        after = score.schedule_score(fresh, check, limit=0)
+        full_results[pid] = check, after
+        effect = score.score_effect(after, base) if pid == candidate else score.score_effect(base, after)
+        expected[pid] = {**effect, 'wishes': wishes}
+
+    calls, trial_results = Counter(), []
+    for module, name in ((generation, 'overtime_authority'), (date_sets, 'prepare_date_sets'),
+                         (score_normalization, 'rule_opportunities'),
+                         (validation, 'evaluate'), (validation, 'qualification_failures'), (score, 'schedule_score')):
+        real = getattr(module, name)
+
+        def counted(*args, _real=real, _name=name, **kwargs):
+            calls[_name] += 1
+            result = _real(*args, **kwargs)
+            if _name == 'schedule_score':
+                trial_results.append((args[1], result))
+            return result
+
+        monkeypatch.setattr(module, name, counted)
+    prepared = validation.prepare_assignment_trials(data)
+    prepared['_partial'] = {'complete': True, 'assignment_only': True, 'previous': checked}
+    prepared['_supervision_commitments'] = validation.supervision_commitments(prepared)
+    commitments = copy.deepcopy(prepared['_supervision_commitments'])
+    trial_cache = {}
+    for repeat, order in enumerate((list(expected), list(reversed(expected)))):
+        calls.clear()
+        trial_results.clear()
+        actual = score.placement_effects(prepared, checked, target['id'], order, base_score=base,
+                                         proposals={candidate: proposal}, trial_cache=trial_cache)
+        assert actual == expected
+        assert trial_results == [full_results[pid] for pid in order]
+        # Reversing the same trials can reuse the dated qualifications from the first pass.
+        qualifications = calls.pop('qualification_failures', 0)
+        assert qualifications == 0 if repeat else qualifications > 0
+        assert calls == {'overtime_authority': 1, 'prepare_date_sets': 1, 'rule_opportunities': 1,
+                         'evaluate': 3, 'schedule_score': 3}
+        assert prepared['_supervision_commitments'] == commitments
+        assert '_allocation_index' not in prepared
+    assert data == original
+
+
+def test_why_keeps_each_quota_result_and_the_full_ordered_answer(monkeypatch):
+    from apps.api.services import staffing
+    from packages.contracts.schemas import WhyInput
+    from packages.domain import score_normalization
+    from tests.clock_support import freeze_clock
+    from tests.test_validation_score_wave2_equivalence import _rich_department
+
+    freeze_clock(monkeypatch)
+    data = _rich_department(n_people=6, n_days=2, shifts_per_day=1, include_rot_leave=False, include_shapes=False)
+    data['workspace']['revision'] = 1
+    data['policies'] = [p for p in data['policies'] if p['name'] in {'quota-target', 'min-rest'}]
+    value = WhyInput(workspace_id=data['workspace']['id'], expected_revision=1, shift_ids=[data['focus_ids'][0]])
+    original = copy.deepcopy(data)
+    with monkeypatch.context() as fresh:
+        def independent(source, strengths, quotas, **kwargs):
+            return score_normalization.rule_normalization(source, strengths, quotas)
+
+        fresh.setattr(score, 'rule_normalization', independent)
+        expected = staffing.why(data, {}, value)
+
+    calls = []
+    real = score_normalization.rule_opportunities
+
+    def counted(source):
+        calls.append(real(source))
+        return calls[-1]
+
+    monkeypatch.setattr(score_normalization, 'rule_opportunities', counted)
+    actual = staffing.why(data, {}, value)
+    assert actual == expected
+    rows = actual['sessions'][0]['rows']
+    assert Counter(r['group'] for r in rows) == {'assigned': 2, 'free': 4}
+    assert any(r['effect']['rules'] for r in rows)
+    assert calls == [{}, {}]  # One base and one batch, even when only quotas contribute.
+    assert data == original

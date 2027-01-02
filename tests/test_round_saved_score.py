@@ -430,3 +430,76 @@ def check_minimum_repair(h, monkeypatch, fixed, alternative_fixed=None):
     assert score.progress_score(summary['score_saved']) == saved
     assert summary['score'] == summary['score_saved']
     assert summary['score_delta'] == round(saved['total'] - before['uncapped_score'], 1)
+
+
+def test_applied_overtime_pair_replaces_stale_saved_credit(cp_sat_engine, monkeypatch):
+    from unittest.mock import Mock
+
+    from apps.api.services import planning
+    from .test_autoschedule_backend_audit import drain
+    from .test_qualification_mode_hosted import restrict_grant
+    from .test_supervision_booking_mode import credits
+
+    h = cp_sat_engine
+    typ, trainee, (supervisor, _) = single_trainee_round(h, monkeypatch, limited=False, minimum=2)
+    pid = trainee['person_id']
+    h.policy({'kind': 'allocation_overtime'}, {'person_id': pid}, severity='advisory')
+    restrict_grant(h, extra_first=True)
+    w = h.shift(h.workspace(), typ=typ, people=[supervisor])['workspace']
+    job = create(h, w, scope('person_ids', pid), generation_options={'mode': 'fill_gaps'})
+    assert process_one(h.app.state.engine, settings=h.settings, solver_workers=1)
+    with transaction(h.app.state.engine) as db:
+        result = db.get(m.Job, job['id']).result
+    [addition] = result['additions']
+    seat = addition['participant']
+    assert seat['person_id'] == pid and seat['overtime'] and seat['supervisor_person_id'] == supervisor['person_id']
+    applied = h.command('coordinator', 'generation.apply', {'workspace_id': w['id'], 'job_id': job['id'],
+                        'reason': 'Apply the supervised overtime place'}, revision=w['revision'])
+    assert applied['reconciliation']['status'] == 'applied'
+    drain(h)
+    source = h.snapshot(applied['workspace'])
+    defaults = source['department']['generation_defaults']
+    fresh = evaluate(source)
+    [place] = fresh['trainee_places']
+    assert fresh['valid'] and place['filled'] == 1 and credits(source) == (1, 1)
+    saved = score.schedule_score(source, fresh, defaults)
+    assert saved['version'] == score.VERSION == 'score-v17'
+    assert all(saved[key] > 0 for key in ('score', 'raw', 'uncapped_score'))
+
+    evaluate_complete = Mock(wraps=planning.evaluate_complete)
+    monkeypatch.setattr(planning, 'evaluate_complete', evaluate_complete)
+    with transaction(h.app.state.engine, write=True) as db:
+        row = db.get(m.Workspace, w['id'])
+        original = deepcopy(row.validation)
+        assert result['summary']['score_saved'] == saved == original['score']
+        assert original['trainee_places'] == [place]
+        assert planning.complete_check(original, source, defaults)
+        reused = planning.revalidate(db, row, reuse=True, include_internal=True)
+        evaluate_complete.assert_not_called()
+        assert reused == original and reused['fingerprint'] == source['fingerprint']
+
+        # Keep the manifest and dependencies current so only the score version rejects reuse.
+        stale = deepcopy(reused)
+        stale['score'].update(score=0.0, raw=0.0, uncapped_score=0.0)
+        stale['trainee_places'][0]['filled'] = 0
+        assert planning.complete_check(stale, source, defaults)
+        stale['score']['version'] = 'score-v16'
+        assert not planning.complete_check(stale, source, defaults)
+        row.validation = stale
+
+    with transaction(h.app.state.engine, write=True) as db:
+        row = db.get(m.Workspace, w['id'])
+        assert row.validation == stale
+        refreshed = planning.revalidate(db, row, reuse=True, include_internal=True)
+        evaluate_complete.assert_called_once()
+        assert refreshed['fingerprint'] == source['fingerprint']
+        assert refreshed['valid'] and refreshed['trainee_places'] == [place]
+        assert refreshed['score'] == row.validation['score'] == saved
+
+    current = h.snapshot(applied['workspace'])
+    assert current['fingerprint'] == source['fingerprint'] and credits(current) == (1, 1)
+    with transaction(h.app.state.engine) as db:
+        stored = db.get(m.Workspace, w['id']).validation
+        assert planning.complete_check(stored, current, defaults)
+        assert stored['valid'] and stored['trainee_places'] == [place]
+        assert stored['score'] == saved

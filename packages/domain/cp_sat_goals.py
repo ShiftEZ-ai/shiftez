@@ -596,8 +596,10 @@ def add_balance_goals(model, data, choices, participants, overtime_choices, pair
                 avail = {pid: value // divisor for pid, value in avail.items()}
             else:
                 if equal:
-                    eq = {pid: equal_share_weight(data, comparison, pid) for pid in who}
-                    avail = {pid: int(eq[pid]) if eq[pid].denominator == 1 else max(0, round(float(eq[pid]))) for pid in who}
+                    avail = {pid: int(equal_share_weight(data, comparison, pid)) for pid in who}
+                    # Reduced weights keep coefficients small: everyone eligible throughout weighs 1.
+                    divisor = math.gcd(*avail.values()) or 1
+                    avail = {pid: value // divisor for pid, value in avail.items()}
                 else:
                     avail = {pid: max(0, round(rows[pid]['available_days'])) for pid in who}
             days = sum(avail.values())

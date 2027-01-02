@@ -96,25 +96,37 @@ def test_browser_regexes_have_no_backspaces_and_busy_class_matches():
 def test_the_browser_fixture_runs_cyclic_gc_only_on_the_test_thread_after_its_contexts_close():
     """G62: a held route's suspended coroutine, collected on a thread with another running loop, sent to the driver from
     there and broke the connection (KeyError '<call id>'). The fixture keeps cyclic GC off during the test and collects on
-    teardown, after the contexts are closed."""
+    teardown, after the contexts are closed. After the worker's first test it also sets aside what is left (gc.freeze)."""
     import gc
+    import threading
     from . import test_browser
-    events, finalizers = [], []
+    events = []
     context = SimpleNamespace(close=lambda: events.append('context closed'))
     raw = SimpleNamespace(on=lambda *a: None, remove_listener=lambda *a: None, contexts=[context])
-    session = SimpleNamespace(ensure=lambda: raw, alive=lambda: True)
-    request = SimpleNamespace(addfinalizer=finalizers.append, fixturenames=[], node=SimpleNamespace(nodeid='t', get_closest_marker=lambda name: None))
-    collect = gc.collect
-    try:
-        gc.collect = lambda *a: events.append(('collected', gc.isenabled()))
+    session = SimpleNamespace(ensure=lambda whole: raw, alive=lambda: True, settled=False)
+    collect, freeze, thread = gc.collect, gc.freeze, threading.get_ident()
+
+    def noted(what):
+        return lambda *a: events.append((what, gc.isenabled(), threading.get_ident() == thread))
+
+    def one_test():
+        events.clear()
+        finalizers = []
+        request = SimpleNamespace(addfinalizer=finalizers.append, fixturenames=[], config=SimpleNamespace(getoption=lambda name: 'chromium'),
+                                  node=SimpleNamespace(nodeid='t', get_closest_marker=lambda name: None))
         fixture = test_browser.browser.__wrapped__(session, request, 'earlier')
         next(fixture)
-        assert not gc.isenabled()
+        assert not gc.isenabled() and events == []
         with pytest.raises(StopIteration):
             next(fixture)
         for finalizer in reversed(finalizers):
             finalizer()
-        assert events == ['context closed', ('collected', False)] and gc.isenabled()
+        assert gc.isenabled()
+        return list(events)
+    try:
+        gc.collect, gc.freeze = noted('collected'), noted('frozen')
+        assert one_test() == ['context closed', ('collected', False, True), ('frozen', False, True)]
+        assert one_test() == ['context closed', ('collected', False, True)]
     finally:
-        gc.collect = collect
+        gc.collect, gc.freeze = collect, freeze
         gc.enable()

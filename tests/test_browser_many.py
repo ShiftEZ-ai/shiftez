@@ -26,12 +26,21 @@ def test_programme_membership_for_several_people_previews_and_saves_one_each(bro
         form.get_by_label('Programme', exact=True).select_option(programme['id'])
         form.get_by_label('Effective from', exact=True).fill('2026-10-01')
         form.get_by_label('Effective until (included)', exact=True).fill('2026-10-31')
+        form.get_by_role('button', name='Add training year').click()
+        year = form.get_by_label('Training year', exact=True)
+        expect(year).to_have_value('')
+        year.fill('4')
+        form.get_by_label('Year ends (included)', exact=True).fill('2026-10-15')
         form.get_by_role('button', name='Preview impact', exact=True).click()
         expect(form.get_by_text('2 records will be saved.', exact=True)).to_be_visible(timeout=20000)
         form_submit(form).click()
         expect(page.get_by_text('2 records saved, one for each person.', exact=False)).to_be_visible()
         saved = h.get('coordinator', '/api/catalogues')['programme_memberships']
         assert sorted(r['person_id'] for r in saved if r['programme_id'] == programme['id']) == sorted(chosen)
+        for member in (r for r in saved if r['programme_id'] == programme['id']):
+            assert member['training_years'] == [{'year': 4, 'starts_on': '2026-10-01', 'ends_on': '2026-10-16'}]
+            membership = page.locator(f'#main [data-row="{member["id"]}"]')
+            expect(membership).to_contain_text('Training year 4 · 1–15 Oct 2026')
     finally:
         context.close()
 

@@ -18,6 +18,21 @@ const turn=()=>atWork(new Promise(done=>realSetTimeout(done,20)));  // the page'
 """
 
 
+def test_worker_probes_release_both_bodies_even_when_the_older_answer_arrives_last(client_modules):
+    got = run(client_modules, "()=>'ok'", LATE + """
+        late('full',503);
+        const first=m.probeWorkers(),finishFirst=give;
+        late('full',200);
+        const next=m.reprobeWorkers('job-1');
+        give();
+        const up=await next,released=cancelled;
+        finishFirst();
+        const old=await first;
+        console.log(JSON.stringify({up,old,known:m.workersKnown(),released,cancelled}));
+    """)
+    assert got == {'up': True, 'old': False, 'known': True, 'released': 1, 'cancelled': 2}
+
+
 @pytest.mark.parametrize('body', ['full', 'fails', 'locked', 'none'])
 @pytest.mark.parametrize('ask', ["m.request('/api/pulse')", "m.request('/api/commands',{method:'POST',body:'{}'})", "m.downloadBlob('/api/file')"])
 def test_an_answer_after_a_change_of_person_is_refused_as_before_and_ended(client_modules, ask, body):

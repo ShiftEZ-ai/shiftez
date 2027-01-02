@@ -5,7 +5,7 @@ import copy
 from datetime import date, timedelta
 
 import pytest
-from sqlalchemy import event, func, select
+from sqlalchemy import event, func, select, text
 
 from apps.api import models as m, publication_rules, workspace_baselines
 from apps.api.db import transaction
@@ -335,7 +335,8 @@ def test_batched_history_reads_and_single_outbox_write_per_org(h, monkeypatch):
     try:
         worker._published_limit_notices_progress.pop(engine, None)
         worker._published_limit_notices_due[engine] = 0
-        assert worker.tell_published_limit_notices(engine) == 3
+        # Without the time budget, which has its own test: a slow machine would end this pass after the first rota.
+        assert worker.tell_published_limit_notices(engine, budget_seconds=float('inf')) == 3
     finally:
         event.remove(engine, 'before_cursor_execute', count_sql)
 
@@ -440,6 +441,86 @@ def test_time_bounded_slicing_resumes_across_ticks(h, monkeypatch):
     notes = planner_notes(h, 'coordinator')
     assert len(notes) == 2
     assert {note['link']['workspace_id'] for note in notes} == {ws['id'] for ws in published}
+
+
+@pytest.mark.parametrize('database', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)])
+def test_a_rota_whose_check_failed_is_checked_again_until_it_is_named(request, monkeypatch, database):
+    """One error must never leave a broken limit unsaid, nor hide the rotas checked after it."""
+    h = request.getfixturevalue('h' if database == 'sqlite' else 'pg')
+    freeze_clock(monkeypatch, lambda: IN_FORCE_NOW)
+    published, _ = publish_many_broken(h, monkeypatch, [
+        ('Synthetic failing rota 1', '2026-10-04', '2026-10-11', (FRIDAY, SATURDAY)),
+        ('Synthetic failing rota 2', '2026-10-11', '2026-10-18', (
+            ('2026-10-16T08:00:00+02:00', '2026-10-16T16:00:00+02:00'),
+            ('2026-10-17T08:00:00+02:00', '2026-10-17T16:00:00+02:00'))),
+    ])
+    engine = h.app.state.engine
+    check, checked, failing = notices._missed_for_publication, [], True
+
+    def failing_first(db, publication, *args, **kwargs):
+        checked.append(publication.id)
+        if failing and publication.id == checked[0]:
+            db.execute(text('SELECT 1 / 0'))  # PostgreSQL refuses every later read of this transaction
+            raise RuntimeError('Synthetic fault of one rota')
+        return check(db, publication, *args, **kwargs)
+    monkeypatch.setattr(notices, '_missed_for_publication', failing_first)
+    now = worker.time.monotonic()
+    monkeypatch.setattr(worker.time, 'monotonic', lambda: now)
+    worker._published_limit_notices_progress.pop(engine, None)
+    worker._published_limit_notices_due[engine] = 0
+
+    def ticks():
+        return [worker.tell_published_limit_notices(engine) for _ in range(4)]
+    assert sum(ticks()) == 1  # the rota after the failing one
+    first, second = checked
+    now += worker.PUBLISHED_LIMIT_NOTICE_SECONDS
+    assert sum(ticks()) == 0
+    assert checked == [first, second, first]  # the failing one alone, once in each wait
+    failing = False
+    now += worker.PUBLISHED_LIMIT_NOTICE_SECONDS
+    assert sum(ticks()) == 1
+    assert checked == [first, second, first, first]
+    assert worker._published_limit_notices_due[engine] is None
+    assert engine not in worker._published_limit_notices_progress
+
+    with transaction(engine, write=True) as db:
+        worker.dispatch_batch(db)
+    assert sorted(note['link']['workspace_id'] for note in planner_notes(h)) == sorted(ws['id'] for ws in published)
+
+
+def test_an_organisation_whose_check_fails_holds_up_no_other_and_is_checked_again(h, monkeypatch):
+    from apps.api.auth import PASSWORDS
+    from .conftest import TEST_PASSWORD
+    from .test_organisation_isolation import second_organisation
+
+    freeze_clock(monkeypatch, lambda: IN_FORCE_NOW)
+    publish_broken(h, monkeypatch, 'new rank')
+    engine, own = h.app.state.engine, h.seed['organisation_id']
+    with transaction(engine, write=True) as db:
+        second_organisation(db, PASSWORDS.hash(TEST_PASSWORD))
+        other = db.scalar(select(m.Organisation.id).where(m.Organisation.id != own))
+    monkeypatch.setattr(notices, 'organisations_to_check', lambda db: [other, own])
+    check, checked, failing = notices.missed_limits_slice, [], True
+
+    def failing_other(db, organisation_id, *args, **kwargs):
+        checked.append(organisation_id)
+        if failing and organisation_id == other:
+            raise RuntimeError('Synthetic fault of one organisation')
+        return check(db, organisation_id, *args, **kwargs)
+    monkeypatch.setattr(notices, 'missed_limits_slice', failing_other)
+    now = worker.time.monotonic()
+    monkeypatch.setattr(worker.time, 'monotonic', lambda: now)
+    worker._published_limit_notices_progress.pop(engine, None)
+    worker._published_limit_notices_due[engine] = 0
+
+    assert worker.tell_published_limit_notices(engine) == 1
+    assert worker.tell_published_limit_notices(engine) == 0
+    assert checked == [other, own]
+    failing = False
+    now += worker.PUBLISHED_LIMIT_NOTICE_SECONDS
+    assert worker.tell_published_limit_notices(engine) == 0
+    assert checked == [other, own, other]
+    assert worker._published_limit_notices_due[engine] is None
 
 
 def test_notice_waits_after_worker_start(h, monkeypatch):

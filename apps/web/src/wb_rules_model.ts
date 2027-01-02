@@ -5,7 +5,7 @@ import {whenWords,daysText,numbersNode,sourceWords,appliesWord,unitText,unitWord
 import type {RuleList} from './rules_tree.js';
 import type {RuleLine} from './generated.js';
 import type {RulesView} from './wb_view.js';
-import {wbIcon,type WbIcon} from './wb_icons.js';
+import {wbIcon,type WbIcon} from './icons.js';
 
 /** The page as its parts read it. */
 export interface RulesDesk{view:()=>RulesView;list:()=>RuleList;

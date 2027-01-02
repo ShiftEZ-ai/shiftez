@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 
+from .test_forced_colors import _forced_color_blocks, _parse_rules
 from .test_theme_colour_tokens_guard import _strip_css_comments
 
 pytestmark = pytest.mark.invariant(guards=("apps/web/public/",))
@@ -193,13 +194,47 @@ def test_more_icon_button_meets_3_to_1_and_dots_stroke_is_legible():
     assert not low, low
 
 
+@pytest.fixture(scope='module')
+def asset_sheets():
+    """Include styles loaded on demand, such as the shared Schedule and Rules workbench."""
+    return {p.name: p.read_text(encoding='utf-8') for p in (PUBLIC / 'assets').glob('*.css')}
+
+
+def theme_palettes():
+    blocks = {'light': block(':root,.export-sheet'), 'dark': block(':root[data-theme=dark]'),
+              'system dark': block('@media (prefers-color-scheme:dark){:root:not([data-theme=light])')}
+    return {theme: dict(re.findall(r'(--[\w-]+):(#[0-9A-Fa-f]{6})\b', text)) for theme, text in blocks.items()}
+
+
+@pytest.mark.parametrize('selector', ['.wb-grip', '.wb-ib.small'])
+def test_workbench_grips_and_visibility_buttons_meet_3_to_1(asset_sheets, selector):
+    """The hidden eye has both small and off, so check any override as well as the normal icon."""
+    css = _strip_css_comments(asset_sheets['workbench.css'])
+    rules = dict(_parse_rules(css))
+    colors = [rules[selector]['color']]
+    if selector == '.wb-ib.small':
+        colors.append(rules.get('.wb-ib.off', {}).get('color', colors[0]))
+    for theme, values in theme_palettes().items():
+        for color in set(colors):
+            token = re.fullmatch(r'var\((--[\w-]+)\)', color).group(1)
+            for bg in ('--surface', '--hover'):
+                assert _contrast(values[token], values[bg]) >= 3, (theme, selector, token, bg)
+
+
+def test_workbench_open_tab_keeps_keyboard_focus_inside_the_clipped_strip(asset_sheets):
+    css = _strip_css_comments(asset_sheets['workbench.css'])
+    resets = [s for s, d in _parse_rules(css) if '.wb-tab' in s and 'outline' in d]
+    assert resets == ['.wb-tab.is-open:not(:focus-visible)']
+    assert '.wb-tab:focus-visible{outline-offset:-2px}' in css
+    forced = dict(_parse_rules(''.join(_forced_color_blocks(css))))
+    assert forced['.wb-tab:focus-visible']['outline-offset'] == '-2px!important'
+
+
 def test_focus_visible_indicators_meet_3_to_1_in_both_themes():
     """WCAG 2.2 SC 1.4.11 / 2.4.7 / 2.4.13: every :focus-visible outline or stroke token meets >= 3:1 contrast on page
     surfaces in light and both dark blocks, and low-contrast --accent-ring is never used as a sole :focus-visible
     indicator (paired only with a >= 3:1 border or inset ring)."""
-    blocks = {'light': block(':root,.export-sheet'), 'dark': block(':root[data-theme=dark]'),
-              'system dark': block('@media (prefers-color-scheme:dark){:root:not([data-theme=light])')}
-    palettes = {theme: dict(re.findall(r'(--[\w-]+):(#[0-9A-Fa-f]{6})\b', text)) for theme, text in blocks.items()}
+    palettes = theme_palettes()
     surfaces = ('--surface', '--bg', '--sub', '--hover')
 
     def low_contrast(token):
@@ -432,12 +467,11 @@ def pale(rules):
     return [(name, s) for name, s, b in rules if re.search(r'(?<![-\w])opacity\s*:', b)]
 
 
-def test_what_waits_for_an_answer_stays_readable():
+def test_what_waits_for_an_answer_stays_readable(asset_sheets):
     """#4700: a view, list or count still on screen while the next answer is read turns grey, never pale. In every
     stylesheet there is, those loaded with a page of their own and later ones too."""
-    sheets = {p.name: p.read_text(encoding='utf-8') for p in (PUBLIC / 'assets').glob('*.css')}
-    assert {'app.css', 'wb_schedule.css', 'wb_rules.css'} <= set(sheets)
-    rules = waiting_styles(sheets)
+    assert {'app.css', 'wb_schedule.css', 'wb_rules.css'} <= set(asset_sheets)
+    rules = waiting_styles(asset_sheets)
     assert not pale(rules)
     for part in ('.schedule-view[aria-busy="true"]', '.dt-body[aria-busy="true"]', '.page-behind :is(.fix-pills', '.wg-pbody[aria-busy=true]'):
         assert any(part in s and 'filter:grayscale(1)' in b for _, s, b in rules), part

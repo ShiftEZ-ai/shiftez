@@ -32,6 +32,7 @@ from sqlalchemy.pool import QueuePool
 from sqlalchemy.sql.expression import RollbackToSavepointClause
 from sqlalchemy.util.queue import Empty, Queue
 from packages.contracts import schemas as s
+from . import metrics
 from .errors import Problem
 from .settings import Settings
 
@@ -128,6 +129,7 @@ class RequestDatabase:
     ms: float = 0.0
     # The handler declares whether the user asked to save, independent of its SQL transactions.
     write_intent: bool = False
+    idempotency_replayed: bool = False
     activity_at: datetime | None = None
     has_session_cookie: bool = False
 
@@ -758,6 +760,8 @@ def stamp_snapshot_inputs(session, _flush_context, _instances):
         if isinstance(row, (m.Department, m.Organisation, m.RoleBinding, m.SelfApprovalPermission)):
             session.info.get('_request_parents', {}).clear()
             session.info.get('_request_authority', {}).clear()
+        if isinstance(row, m.Department):
+            session.info.get('_tx_dept_revisions', {}).clear()
         if isinstance(row, m.OrganisationSettings):
             session.info.pop('_organisation_settings_cache', None)
         if isinstance(row, m.PublicationChangeList) and (
@@ -894,6 +898,8 @@ def stamp_snapshot_input_statement(execution):
             SelfApprovalPermission.__tablename__):
         session.info.get('_request_parents', {}).clear()
         session.info.get('_request_authority', {}).clear()
+    if table is not None and getattr(table, 'name', None) == Department.__tablename__:
+        session.info.get('_tx_dept_revisions', {}).clear()
     if table is not None and getattr(table, 'name', None) == PublicationChangeList.__tablename__:
         session.info.pop('_published_change_cache', None)
     if table is not None and getattr(table, 'name', None) == OrganisationSettings.__tablename__:
@@ -1325,6 +1331,7 @@ if hasattr(os, "register_at_fork"):
 
 # Operational faults recorded by sanitized code: service health reports them (operational_faults).
 # Faults tied to an engine stay scoped to its root Engine so independent apps or test harnesses never leak counts.
+CONNECTION_QUARANTINED = "database_connection_quarantined"
 _fault_guard = Lock()
 _faults: dict[str, int] = {}
 _engine_faults: WeakKeyDictionary = WeakKeyDictionary()
@@ -1366,10 +1373,10 @@ def _quarantine(driver_connection, context, *, engine=None):
     try:
         with _fault_guard:
             target = _engine_faults.setdefault(_root_engine(engine), {}) if engine is not None else _faults
-            target["database_connection_quarantined"] = target.get("database_connection_quarantined", 0) + 1
+            target[CONNECTION_QUARANTINED] = target.get(CONNECTION_QUARANTINED, 0) + 1
             if driver_connection is not None:
                 _quarantined.add(driver_connection)
-        log.error("database_connection_quarantined", extra={**context, "known": driver_connection is not None})
+        log.error(CONNECTION_QUARANTINED, extra={**context, "known": driver_connection is not None})
         if driver_connection is not None:
             driver_connection.close()
     except Exception as error:
@@ -1390,6 +1397,14 @@ _checkout_deadline: ContextVar[float | None] = ContextVar("checkout_deadline", d
 
 class _DeadlineQueue(Queue):
     def get(self, block=True, timeout=None):
+        # Only the pool queue can measure waiting separately from connect and pre-ping.
+        started = time.monotonic()
+        try:
+            return self._get_with_deadline(block, timeout)
+        finally:
+            metrics.REGISTRY.observe("db_pool_checkout_wait_seconds", time.monotonic() - started, {"pool": "default"})
+
+    def _get_with_deadline(self, block, timeout):
         deadline = _checkout_deadline.get()
         if not block or deadline is None:
             return super().get(block, timeout)
@@ -2058,6 +2073,7 @@ def discard_released_snapshot_savepoint(session):
 def discard_rolled_back_snapshot(session, previous_transaction):
     session.info.get('_request_parents', {}).clear()
     session.info.get('_request_authority', {}).clear()
+    session.info.get('_tx_dept_revisions', {}).clear()
     session.info.pop('_isolated_publication', None)
     session.info.pop('_baseline_hints', None)
     session.info.pop('_baseline_meta_rows', None)
@@ -2098,6 +2114,7 @@ def discard_finished_snapshot_input_state(session, transaction):
         session.info.pop('_baseline_meta_rows', None)
         session.info.pop('_request_workspace_criteria', None)
         session.info.pop('_snapshot_input_revisions', None)
+        session.info.pop('_tx_dept_revisions', None)
         session.info.pop('_read_projection_memo', None)
         session.info.pop('_conversion_receipts', None)
         session.info.pop('_organisation_settings_cache', None)
@@ -2146,6 +2163,8 @@ def bind_organisation(db, organisation_id):
         raise OrganisationContextError("Bind the organisation before any savepoint")
     # Set before recording, so a refused connection leaves the session unbound and a new transaction sets it once.
     _set_organisation(db.connection(), organisation_id)
+    if bound is None:
+        db.info.get('_tx_dept_revisions', {}).clear()
     db.info["rota_organisation_id"] = organisation_id
 
 
@@ -2407,6 +2426,9 @@ def transaction(engine, write: bool = False, *, deadline=None, context=None, ser
             if engine.dialect.name == "postgresql" and state["context"].get("lock_diagnostic"):
                 # A lock timeout must be observed on this connection before the outer rollback.
                 state["lock_diagnostic_savepoint"] = session.begin_nested()
+        if serialized_write:
+            # The writer lock keeps department inputs stable even under READ COMMITTED.
+            session.info['_tx_dept_revisions'] = {}
         with _write_phase(state, "operation") if write else nullcontext():
             yield session
         activity = session.info.get('_session_activity')

@@ -7,7 +7,8 @@ import re
 import pytest
 from playwright.sync_api import expect
 
-from .test_browser import add_filter, browser, live_server, navigate, open_config, open_rota, save_dialog, sign_in  # noqa: F401
+from .test_browser import (add_filter, browser, holding, live_server, navigate, open_config, open_rota,  # noqa: F401
+                           route_fetch, save_dialog, sign_in, wait_until)
 from .test_browser_rule_catalogue import catalogue_rule, flag, line, shot
 from .test_browser_rule_catalogue_v2 import themed
 
@@ -39,6 +40,17 @@ def reason(page, text, label):
     dialog.get_by_label('Reason', exact=True).fill(text)
     dialog.get_by_role('button', name=label, exact=True).click()
     expect(dialog).not_to_be_visible()
+
+
+def reviewed_adjustment(page, text, label, revision):
+    with page.expect_response(lambda r: r.url.endswith('/api/catalogue/preview') and
+                              r.request.post_data_json['kind'] == 'date_set.adjust') as checked, \
+         page.expect_request(lambda r: r.url.endswith('/api/commands') and
+                             r.post_data_json.get('kind') == 'date_set.adjust') as write:
+        reason(page, text, label)
+    proposal = checked.value.request.post_data_json
+    assert proposal['expected_revision'] == revision
+    assert write.value.post_data_json == {**proposal, 'expected_fingerprint': checked.value.json()['source_fingerprint']}
 
 
 def test_admin_creates_a_set_with_gregorian_and_hijri_entries_and_sees_their_dates(browser, live_server, h):
@@ -78,7 +90,50 @@ def test_admin_creates_a_set_with_gregorian_and_hijri_entries_and_sees_their_dat
         expect(second.locator('.ds-hijri-words')).to_have_text('1 Shawwal – 4 Shawwal')
         expect(second.locator('.ds-when')).to_have_text('The Gregorian dates are worked out when you save.')
         dialog.get_by_label('Change reason', exact=True).fill('Department holidays for planning')
-        save_dialog(dialog)
+        # Even on the first save a failed impact must keep the editor and never send a create.
+        creates = []
+        page.on('request', lambda r: creates.append(r) if r.url.endswith('/api/commands') and
+                r.post_data_json.get('kind') == 'catalogue.create' else None)
+        page.route('**/api/catalogue/preview', lambda route: route.fulfill(
+            status=502, content_type='text/html', body='Bad Gateway'), times=1)
+        dialog.locator('.form-footer button[type=submit]').click()
+        expect(dialog.locator('.configuration-impact')).to_have_attribute('data-impact-state', 'error')
+        expect(dialog.get_by_label('Name', exact=True)).to_have_value('Public holidays')
+        assert not creates
+
+        def malformed(route):
+            # Keep a valid binding for this exact proposal but truncate its comparison.
+            response = route_fetch(route)
+            assert response.ok
+            route.fulfill(response=response, json={**response.json(), 'workspace_count': 1,
+                                                   'impacts': [{'introduced': []}]})
+
+        page.route('**/api/catalogue/preview', malformed, times=1)
+        dialog.locator('.form-footer button[type=submit]').click()
+        expect(dialog.get_by_text('The date check was incomplete.', exact=False)).to_be_visible()
+        assert not creates and not h.get('admin', '/api/date-sets')['date_sets']
+        page.route('**/api/catalogue/preview', lambda route: route.fulfill(
+            json={'partial': False, 'impacts': []}), times=1)
+        with page.expect_response(lambda r: r.url.endswith('/api/catalogue/preview')):
+            dialog.locator('.form-footer button[type=submit]').click()
+        expect(dialog.get_by_text('The date check was incomplete.', exact=False)).to_be_visible()
+        assert not creates and not h.get('admin', '/api/date-sets')['date_sets']
+        with holding(page) as held:
+            pattern = '**/api/catalogue/preview'
+            held.hold(pattern)
+            dialog.locator('.form-footer button[type=submit]').click()
+            wait_until(page, lambda: held[pattern], 'The first-save preview was never requested')
+            dialog.get_by_label('Change reason', exact=True).fill('Updated planning dates')
+            held.release(pattern)
+        expect(dialog.locator('.configuration-impact')).to_have_attribute('data-impact-state', 'idle')
+        assert not creates
+        with page.expect_response(lambda r: r.url.endswith('/api/catalogue/preview')) as checked, \
+             page.expect_request(lambda r: r.url.endswith('/api/commands') and
+                                 r.post_data_json.get('kind') == 'catalogue.create') as write:
+            dialog.locator('.form-footer button[type=submit]').click()
+        assert write.value.post_data_json['expected_fingerprint'] == checked.value.json()['source_fingerprint']
+        expect(dialog).not_to_be_visible()
+        assert len(creates) == 1
         record = next(r for r in h.get('admin', '/api/date-sets')['date_sets'] if r['name'] == 'Public holidays')
         assert [(e['name'], e['repeat'], e['first_day'], e['last_day']) for e in record['entries']] == [
             ('National Day', 'yearly_gregorian', '2026-09-23', '2026-09-23'), ('Eid al-Fitr', 'yearly_hijri', '1447-10-01', '1447-10-04')]
@@ -122,7 +177,7 @@ def test_adjust_one_year_then_undo_and_back_to_the_computed_dates(browser, live_
         dialog = page.get_by_role('dialog')
         dialog.get_by_label('First day', exact=True).fill('2026-02-23')
         dialog.get_by_label('Last day', exact=True).fill('2026-02-23')
-        reason(page, 'Announced one day later this year', 'Save adjustment')
+        reviewed_adjustment(page, 'Announced one day later this year', 'Save adjustment', record['revision'])
         expect(founding).to_contain_text('Mon 23 Feb 2026')
         expect(founding.get_by_text('Adjusted', exact=True)).to_be_visible()
         assert [o['adjusted'] for o in resolved(h, record, '2026-01-01', '2026-12-31') if o['name'] == 'Founding Day'] == [True]
@@ -165,13 +220,56 @@ def test_import_entries_and_copy_to_next_year(browser, live_server, h, tmp_path)
         page.get_by_role('menuitem', name='Import entries…').click()
         dialog = page.get_by_role('dialog')
         dialog.get_by_label('File', exact=True).set_input_files(str(csv))
-        reason(page, 'Department training calendar', 'Import')
+        with page.expect_response(lambda r: r.url.endswith('/api/catalogue/preview') and
+                                  r.request.post_data_json['kind'] == 'date_set.import') as checked, \
+             page.expect_request(lambda r: r.url.endswith('/api/commands') and
+                                 r.post_data_json.get('kind') == 'date_set.import') as write:
+            reason(page, 'Department training calendar', 'Import')
+        assert write.value.post_data_json['expected_fingerprint'] == checked.value.json()['source_fingerprint']
+        assert write.value.post_data_json['payload']['content'] == csv.read_text()
         assert [e['name'] for e in h.get('admin', '/api/date-sets')['date_sets'][0]['entries']] == ['Founding Day', 'Training day']
         expect(row).to_contain_text('Founding Day, Training day')
         row.hover()
         row.get_by_role('button', name=re.compile('^More actions')).click()
         page.get_by_role('menuitem', name='Copy to next year…').click()
-        reason(page, 'Next year’s planning', 'Copy')
+        copies = []
+        page.on('request', lambda r: copies.append(r.post_data_json) if r.url.endswith('/api/commands') and
+                r.post_data_json.get('kind') == 'date_set.copy_next_year' else None)
+        pattern = '**/api/catalogue/preview'
+        submit = dialog.get_by_role('button', name='Copy', exact=True)
+        impact = dialog.locator('.configuration-impact')
+        page.route(pattern, lambda route: route.fulfill(status=502, content_type='text/html', body='Bad Gateway'))
+        dialog.get_by_label('Reason', exact=True).fill('Next year’s planning')
+        submit.click()
+        expect(impact).to_have_attribute('data-impact-state', 'error')
+        assert not copies
+        page.unroute(pattern)
+
+        def wrong_source(route):
+            response = route_fetch(route)
+            assert response.ok
+            data = response.json()
+            data['copy_source']['revision'] += 1
+            route.fulfill(response=response, json=data)
+
+        page.route(pattern, wrong_source)
+        submit.click()
+        expect(dialog.get_by_text('The date check was incomplete.', exact=False)).to_be_visible()
+        assert not copies
+        page.unroute(pattern, wrong_source)
+        with holding(page) as held:
+            held.hold(pattern)
+            submit.click()
+            wait_until(page, lambda: held[pattern], 'The copy preview was never requested')
+            dialog.get_by_label('Reason', exact=True).fill('')
+            held.release(pattern)
+        expect(impact).to_have_attribute('data-impact-state', 'idle')
+        assert not copies and len(h.get('admin', '/api/date-sets')['date_sets']) == 1
+        with page.expect_response(lambda r: r.url.endswith('/api/catalogue/preview') and
+                                  r.request.post_data_json['kind'] == 'date_set.copy_next_year') as checked:
+            reason(page, 'Revised planning dates', 'Copy')
+        assert len(copies) == 1 and copies[0]['expected_fingerprint'] == checked.value.json()['source_fingerprint']
+        assert copies[0]['target_id'] == record['id'] and copies[0]['payload']['year'] == 2026
         copy = next(r for r in h.get('admin', '/api/date-sets')['date_sets'] if r['id'] != record['id'])
         assert copy['name'] == 'Public holidays 2027'
         assert sorted((e['repeat'], e['first_day']) for e in copy['entries']) == [('once', '2027-11-12')]  # yearly entries already recur, so only once-only dates move
@@ -257,7 +355,11 @@ def test_an_unrelated_edit_preserves_a_saved_recurrence_start_year(browser, live
         dialog = page.get_by_role('dialog')
         dialog.get_by_label('Name', exact=True).fill('Renamed deferred break')
         dialog.get_by_label('Change reason', exact=True).fill('Rename the set without changing its dates')
-        save_dialog(dialog, 'Save version')
+        with page.expect_response(lambda r: r.url.endswith('/api/catalogue/preview')) as checked, \
+             page.expect_request(lambda r: r.url.endswith('/api/commands') and
+                                 r.post_data_json.get('target_id') == record['id']) as write:
+            save_dialog(dialog, 'Save version')
+        assert write.value.post_data_json['expected_fingerprint'] == checked.value.json()['source_fingerprint']
         saved = next(r for r in h.get('admin', '/api/date-sets')['date_sets'] if r['id'] == record['id'])
         assert saved['entries'] == [original]
         assert not resolved(h, record, '2025-01-01', '2027-12-31')
@@ -689,5 +791,30 @@ def test_holidays_screens_fit_the_width(browser, live_server, h, width, theme):
         expect(page.get_by_role('dialog').locator('.ds-entry')).to_have_count(2)
         shot(page, f'date-sets-form-{width}-{theme}', full_page=False)
         assert page.evaluate('document.documentElement.scrollWidth <= innerWidth + 1')
+    finally:
+        context.close()
+
+
+def test_cancel_hijri_year_and_restore_from_saved_set(browser, live_server, h):
+    record = date_set(h)
+    context, page = sign_in(browser, live_server, 'admin')
+    try:
+        open_config(page, SECTION)
+        dates = page.get_by_role('button', name='Dates of Public holidays', exact=True)
+        dates.click()
+        panel = page.locator('.dock-panel')
+        panel.get_by_role('button', name='Cancel Eid al-Fitr 1447', exact=True).click()
+        reviewed_adjustment(page, 'No holiday this year', 'Cancel this year', record['revision'])
+        restore = panel.get_by_role('button', name='Restore Eid al-Fitr 1447 AH', exact=True)
+        expect(restore).to_be_visible()
+        expect(panel.get_by_role('button', name='Adjust Eid al-Fitr 1447', exact=True)).to_have_count(0)
+        assert [o['name'] for o in resolved(h, record, '2026-01-01', '2026-12-31')] == ['Founding Day']
+        page.reload()
+        dates.click()
+        restore.click()
+        reviewed_adjustment(page, 'Holiday reinstated', 'Use computed dates', record['revision'] + 1)
+        expect(restore).to_have_count(0)
+        expect(panel.get_by_role('button', name='Adjust Eid al-Fitr 1447', exact=True)).to_be_visible()
+        assert [o['name'] for o in resolved(h, record, '2026-01-01', '2026-12-31')] == ['Founding Day', 'Eid al-Fitr']
     finally:
         context.close()

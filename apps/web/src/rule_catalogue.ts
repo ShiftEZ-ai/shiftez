@@ -25,7 +25,7 @@ const highlightRule=plannerRulesCode.here('highlightRule');
 import {tagRef,tagLabel,membersOf} from './tags.js';
 import {type Context} from './forms.js';
 import {type RuleBenchList,rulesDatabase,ruleTreeViews} from './rules_tree.js';
-import {ruleConditionFields,safetyRule,catalogueEntryOf,setsSafety} from './form_facts.js';
+import {occurrencePeriod,occurrenceSet,ruleConditionFields,safetyRule,catalogueEntryOf,setsSafety} from './form_facts.js';
 export {setsSafety};
 import {RULE_SCOPES,departmentRules,forgetDepartmentRules,type CapturedRulesSource} from './rules_explained.js';
 import {conversions,readsSimplify} from './rule_simplify.js';
@@ -469,7 +469,7 @@ export function suggestedSettings(e:RuleCatalogueEntry,before:Settings,value:Set
   return out;
 }
 /** The fields of a workload line's counting settings that its measure and period stand for. */
-const COUNTED=['metric','window','window_days','window_alignment','window_anchor_on','prorate_partial_windows','repeat','starts_on','ends_on'],COUNT_KINDS=['block_quota','max_duties','max_hours'];
+const COUNTED=['metric','date_set_id','independent_minimum','window','window_days','window_alignment','window_anchor_on','prorate_partial_windows','repeat','starts_on','ends_on'],COUNT_KINDS=['block_quota','max_duties','max_hours'];
 /** Lines as the server takes them: the measure, period and mode it derives from a Workload line's settings go back only
  *  when changed (they then replace what those settings counted), so the stored settings stay the one representation. */
 export function wire(lines:RuleLine[],saved:RuleLine[]):RuleLine[]{
@@ -740,12 +740,16 @@ export function rulePage(ctx:Context,target:HTMLElement,data:Catalogue,e:Entry,o
   const saved=linesOf(e),draft=pageDraft(e),own=new Set([e.rule,e.proposed,...e.also_in_force||[]].map(r=>r?.id)),dateNotices=(data.rule_notices||[]).filter(n=>n.source_kind!=='fact'&&own.has(n.rule_id));
   learnRunOut(dateNotices,[e],own);
   const rows:LineRow[]=[];
-  // The draft's changes are worked out once per change (draftEdits, which changed() moves), not per number cell: every cell
-  // asked, each comparing every line (a 331-line rule took 3 s to open and 3 s per Keep change).
+  // A newly opened draft is a copy of the saved rule. Only compare lines once it has been edited,
+  // including an edit made by a still-mounted copy of the same page while this one was being built.
+  const pristineAt=drafts.get(e.id)===draft?-1:draftEdits;
   let known=-1,count=0,lineCount=draft.lines.length;
-  const changes=()=>{if(!editable)return 0;if(known!==draftEdits){count=changesIn(e,draft);known=draftEdits;}return count;};
-  // A saved line's text, once: whether a line still reads as the saved one is asked per cell.
-  const savedJSON=new Map(saved.map(l=>[l.id,JSON.stringify(l)]));
+  const changes=()=>{if(!editable||pristineAt===draftEdits)return 0;
+    if(known!==draftEdits){count=changesIn(e,draft);known=draftEdits;}return count;};
+  let savedJSON:Map<string,string>|undefined;
+  const sameLine=(l:RuleLine)=>{if(pristineAt===draftEdits)return !proposedIds.has(l.id);
+    savedJSON??=new Map(saved.map(line=>[line.id,JSON.stringify(line)]));
+    return savedJSON.get(l.id)===JSON.stringify(l);};
   o.setLeave?.(()=>{const n=changes();return n>0&&`${plural(n,'change')} not yet proposed. Propose ${n===1?'it':'them'}, or leave again (the Rules page keeps ${n===1?'it':'them'} until you discard ${n===1?'it':'them'}).`;});
   const proposeBtn=proposeButton(()=>proposeDraft());
   const blocked=!canEdit||editable?'':sending?`A change to ${e.name} is being proposed`:`${e.name} already has a change waiting for approval`;
@@ -857,7 +861,8 @@ export function rulePage(ctx:Context,target:HTMLElement,data:Catalogue,e:Entry,o
     if(blocked||refusedWhy)disabledWhy(proposeBtn,blocked||refusedWhy,openIt());else disabledWhy(proposeBtn,n?'':TERMS.nothingToPropose);
     status.textContent=[n?`${plural(n,'change')} not yet proposed`:''].filter(Boolean).join(' · ');};
   /** After any change: the draft is kept (it counts on the Rules page too), the table, the check and the panel follow. */
-  const changed=(keep=true,notifyBench=true)=>{draftEdits++;
+  // keepDraft advances draftEdits for edits. Opening a rule must not invalidate the whole catalogue.
+  const changed=(keep=true,notifyBench=true)=>{
     // The first line of a rule never in force turns it on (switch it off to keep it off); its last line removed turns
     // it back off, so an empty draft proposes nothing. The Rules list's New line opens its line here too.
     const had=lineCount>0,has=draft.lines.length>0;lineCount=draft.lines.length;
@@ -880,7 +885,7 @@ export function rulePage(ctx:Context,target:HTMLElement,data:Catalogue,e:Entry,o
     if(found?.reach&&l.id in found.reach)return found.reach[l.id];
     const checked=found&&checkedReach(found).get(l.id);
     if(checked)return checked.size;
-    const was=savedJSON.get(l.id);return was!==undefined&&was===JSON.stringify(l)?e.reach[l.id]??null:null;};
+    return sameLine(l)?e.reach[l.id]??null:null;};
   // Each line's people as a check says them, by line once per answer: the column's sort, text and cell ask per row.
   const reachedBy=new WeakMap<Check,Map<string,Set<unknown>>>();
   const checkedReach=(c:Check)=>{let by=reachedBy.get(c);if(!by){by=new Map();reachedBy.set(c,by);
@@ -990,12 +995,12 @@ export function rulePage(ctx:Context,target:HTMLElement,data:Catalogue,e:Entry,o
         list:()=>items.map(label=>el('span',{class:'rp all except','data-negated':'true'},'not '+label))}):null;
     },
     decorate:(r,node)=>{node.dataset.line=r.line.id;node.classList.toggle('is-pointed',r.line.id===pointed);
-      if(!proposedIds.has(r.line.id)&&savedJSON.get(r.line.id)!==JSON.stringify(r.line))node.classList.add('rc-changed');},
+      if(!proposedIds.has(r.line.id)&&!sameLine(r.line))node.classList.add('rc-changed');},
     panelNumber:r=>r.n+1,onOpen:(r,at)=>proposedIds.has(r.line.id)?decideProposal():panel.open(r.line.id,at),
     where:r=>!onlyAffected||issuesOf(r.line.id).length>0,
     bulk:editable?ids=>bulkActions(e,ids,draft,changed,refresh):undefined});
   const table:LinesView=o.bench?o.bench.lines({ctx,entry:e,draft,rows,day:data.day,editable,names,marks,proposed:id=>proposedIds.has(id),
-    changedLine:l=>!proposedIds.has(l.id)&&savedJSON.get(l.id)!==JSON.stringify(l),reach:reachOf,holdsAgain:holdsAgainOf,inherited:inhOf,applied:appliedOf,
+    changedLine:l=>!proposedIds.has(l.id)&&!sameLine(l),reach:reachOf,holdsAgain:holdsAgainOf,inherited:inhOf,applied:appliedOf,
     replaces:()=>found?.line_replaces??(!changes()?e.line_replaces:undefined),checked:()=>!!found||(editable&&!!o.bench&&!changes()&&e.warnings!==undefined),unsettled:()=>found||!changes()?'':checkOutcome?.status==='unavailable'?'Not checked':'Being checked',issues:issuesOf,pointed:()=>pointed,check:checkCell,
     open:id=>proposedIds.has(id)?decideProposal():panel.open(id),decide:decideProposal,openTag:o.openTag,edit:change=>{change(draft);changed();},
     add:at=>newLinePicker(ctx,e,at as HTMLButtonElement,draft,changed,id=>panel.open(id)),
@@ -1715,7 +1720,7 @@ function lineEditor(ctx:Context,e:Entry,draft:Draft,names:Namer,o:Options,s:{edi
         const split=fresh||s.relax?undefined:()=>{for(const r of read)r();const two=splitMaximum(w);if(!two)return;
           const at=draft.lines.findIndex(l=>l.id===w.id);if(at<0)return;
           draft.lines.splice(at,1,two.rest,two.own);d.close();s.changed();open(two.own.id);};
-        const counts=countFields(e,w,s.editable,read,counting,s.counting(next),split,draft.settings),countSection=counts?section('Counts',counts):null;
+        const counts=countFields(e,w,s.editable,read,counting,s.counting(next),split,draft.settings,ctx.catalogues.date_sets),countSection=counts?section('Counts',counts):null;
         mode?.input.addEventListener('change',()=>{for(const r of numberRead)r();
           if(mode.input.value==='no_duties')w.numbers={apply:{value:null,level:'mandatory'}};
           else if(mode.input.value==='count')w.numbers={};
@@ -3225,7 +3230,7 @@ export function splitMaximum(l:RuleLine):{rest:RuleLine;own:RuleLine}|null{
 }
 /** The form's own choice for a rolling period of one day. */
 const ANY_24='any_24';
-const PERIOD_DAYS=['rolling','fixed'],REPEATS=['calendar_week','calendar_month','rolling','fixed'];
+const PERIOD_DAYS=['rolling','fixed'],REPEATS=['calendar_week','calendar_month','rolling','fixed',occurrencePeriod.value];
 /** Counts: what a Workload line counts and over which period (the server's measures and periods), in the shared
  *  dropdown. Hidden while the line keeps people off duty (No duties). The counting dates are the period's own, apart
  *  from the line's Valid dates. `counting` asks the server's rule check for this line's counting-end warning
@@ -3237,7 +3242,7 @@ export type CountingEnd={counting_end:string;validity_end:string|null};
  *  was given, in the quota's own keys. shortcut: in `keep` mode an end cannot be cleared (empty keeps it); add a
  *  "No end" choice if lines need one in bulk. */
 export type CountingWindow={starts_on?:string|null;ends_on?:string|null;anchor_on?:string|null;repeat?:boolean};
-export function countFields(e:RuleCatalogueEntry,w:RuleLine,editable:boolean,read:(()=>void)[],counting?:()=>Promise<CountingEnd|null>,known?:CountingEnd|null,split?:()=>void,rule:Settings={}):HTMLElement|null{
+export function countFields(e:RuleCatalogueEntry,w:RuleLine,editable:boolean,read:(()=>void)[],counting?:()=>Promise<CountingEnd|null>,known?:CountingEnd|null,split?:()=>void,rule:Settings={},sets:Row[]=[]):HTMLElement|null{
   if(!e.measures?.length||!e.periods?.length)return null;
   // Workload v2 stores the canonical metric and counting window in
   // settings.block_quota. Flattened measure/period fields remain readable for
@@ -3248,7 +3253,7 @@ export function countFields(e:RuleCatalogueEntry,w:RuleLine,editable:boolean,rea
     // workload_fields represents rolling alignment without a day count as one whole block.
     const alignment=quota.window_alignment??'rolling';
     const kind=alignment==='rolling'&&quota.window_days==null?'block':alignment;
-    return {kind,...(quota.window_days!=null?{days:quota.window_days}:{}),...(quota.window_anchor_on?{anchor_on:quota.window_anchor_on}:{}),
+    return {kind,...(quota.date_set_id?{date_set_id:quota.date_set_id}:{}),...(quota.independent_minimum?{independent_minimum:true}:{}),...(quota.window_days!=null?{days:quota.window_days}:{}),...(quota.window_anchor_on?{anchor_on:quota.window_anchor_on}:{}),
       ...(quota.repeat!=null?{repeat:quota.repeat}:{}),...(quota.starts_on?{starts_on:quota.starts_on}:{}),...(quota.ends_on?{ends_on:quota.ends_on}:{}),
       ...(quota.prorate_partial_windows?{prorate_partial_windows:true}: {})} as WorkloadPeriod;
   };
@@ -3266,8 +3271,9 @@ export function countFields(e:RuleCatalogueEntry,w:RuleLine,editable:boolean,rea
   // "Any 24 hours" is a rolling period of one day, offered only while the line has nothing but a maximum: beside a minimum
   // or a target the same period counts from midnight to midnight.
   const alone=()=>['duties','scheduled_hours'].includes(measure.input.value)&&!['min','target','apply'].some(k=>k in (w.numbers||{}))&&!w.settings?.block_quota;
-  const period=select('Period',e.periods.flatMap(v=>v==='rolling'?[{value:ANY_24,label:'Any 24 hours'},{value:v,label:words(v)}]:[{value:v,label:words(v)}]),
+  const period=select('Period',e.periods.flatMap(v=>v===occurrencePeriod.value?[occurrencePeriod]:v==='rolling'?[{value:ANY_24,label:'Any 24 hours'},{value:v,label:words(v)}]:[{value:v,label:words(v)}]),
     was.kind==='rolling'&&was.days===1&&alone()?ANY_24:was.kind||'',true);
+  const dateSet=occurrenceSet(sets,was.date_set_id,was.independent_minimum);
   const days=field('Period days','number',was.days??'',{min:1,max:366,step:1});
   const hint=el('small',{class:'hint rc-period-hint',role:'status'}),own=button('Put the maximum on a line of its own',()=>split?.(),'',{class:'link-button'});
   const {block,anchor,repeat}=countingWindowEditor({starts_on:was.starts_on,ends_on:was.ends_on,anchor_on:was.anchor_on,repeat:was.repeat});
@@ -3301,13 +3307,14 @@ export function countFields(e:RuleCatalogueEntry,w:RuleLine,editable:boolean,rea
     const calendar=k==='day'||k==='rolling'&&quota,night=measure.input.value==='scheduled_hours'?' A night counts on both days.':'';
     hint.textContent=max&&calendar?`Midnight to midnight.${night}${k==='rolling'?' Because of the minimum or target on this line.':''}`:k===ANY_24?'A night counts whole.':'';
     hint.hidden=!hint.textContent;own.hidden=!(editable&&split&&max&&k==='rolling'&&splitMaximum({...w,measure:measure.input.value as RuleLine['measure'],period:{...w.period,kind:'rolling',days:n}}));
+    dateSet.sync(k,'min' in (w.numbers||{}));
     days.wrap.hidden=!PERIOD_DAYS.includes(k);days.input.required=!days.wrap.hidden;
     block.node.hidden=k==='day'||!k||!editable&&!was.starts_on&&!was.ends_on;  // for a reader, no dates are nothing to show
     anchor.wrap.hidden=k!=='fixed';repeat.wrap.hidden=!REPEATS.includes(k);};
-  for(const x of [period.input,measure.input,days.input])x.addEventListener('change',()=>{sync();paintWarn();});sync();
+  for(const x of [period.input,measure.input,days.input,dateSet.input,dateSet.independent.input])x.addEventListener('change',()=>{sync();paintWarn();});sync();
   // Opened unchanged: the check the page already has (the rule detail's); asked afresh only after an edit.
   if(known!==undefined)show(known);else paintWarn();
-  const grid=el('div',{class:'rc-lp-grid rc-counts'},measure.wrap,period.wrap,days.wrap,el('div',{class:'span-2'},hint,' ',own),block.node,anchor.wrap,repeat.wrap,warn);
+  const grid=el('div',{class:'rc-lp-grid rc-counts'},measure.wrap,period.wrap,dateSet.wrap,dateSet.independent.wrap,days.wrap,el('div',{class:'span-2'},hint,' ',own),block.node,anchor.wrap,repeat.wrap,warn);
   for(const x of grid.querySelectorAll<HTMLInputElement|HTMLSelectElement>('input,select'))x.disabled=!editable;
   // After the line's fields are read (its Valid dates decide the warning too).
   read.push(()=>{sync();paintWarn();if(!editable||'apply' in (w.numbers||{})||!measure.input.value||!period.input.value)return;
@@ -3316,7 +3323,8 @@ export function countFields(e:RuleCatalogueEntry,w:RuleLine,editable:boolean,rea
     // equal. A value is sent when set and allowed for the kind; an empty one only when the period had it (cleared).
     const has=(k:keyof WorkloadPeriod,on:boolean,v:unknown)=>on&&v||k in was&&(on||!v)?{[k]:v}:{};
     w.measure=measure.input.value as RuleLine['measure'];takeWeekend(w.measure);
-    w.period={kind,...has('repeat',REPEATS.includes(kind),repeat.input.checked),...(PERIOD_DAYS.includes(kind)&&n>0?{days:n}:{}),
+    w.period={kind,...has('repeat',REPEATS.includes(kind),repeat.input.checked),
+      ...dateSet.read(),...(PERIOD_DAYS.includes(kind)&&n>0?{days:n}:{}),
       ...has('anchor_on',fixed,dateValue(anchor.input)||null),
       // Part blocks are prorated by working days automatically (quotas.py); a stored legacy switch is kept as it was
       // (still read by the server) and cleared only when the period stops being fixed, which the server requires.

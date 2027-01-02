@@ -723,7 +723,7 @@ def rotation_decision_rationale(data, shifts=None, focus=None):
     from .fairness import goal_applies
     from .generation import least_used_lead_goals
     from .recurrence import assigned_overlaps
-    from .validation import policy_applies, scope_matches_throughout, session_matches, within_dates
+    from .validation import named_people, policy_applies, scope_matches_throughout, session_matches, within_dates
 
     raw_policies = data.get('policies', ())
     expanded = (active_rules(raw_policies, context=dict(data))
@@ -779,6 +779,9 @@ def rotation_decision_rationale(data, shifts=None, focus=None):
         ctx = duty_alternation_context(work, policy)
         if not ctx['units']:
             continue
+        # Ineligible people still need explanations. Only rule out people the scope can never match.
+        named = named_people(policy['definition']['scope'])
+        candidates = people_map if named is None else [pid for pid in people_map if pid in named]
         unit_kind = ctx['unit']
         lead_only = ctx['lead_only']
         seq_start = ctx['sequence_starts_on']
@@ -853,7 +856,7 @@ def rotation_decision_rationale(data, shifts=None, focus=None):
 
                     # Scoped candidates not selected on this shift
                     scoped_candidates = {
-                        pid for pid in people_map
+                        pid for pid in candidates
                         if pid not in selected_pids
                         and policy_applies(work, policy, pid, shift, start, end)
                     }

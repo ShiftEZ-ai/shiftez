@@ -31,28 +31,40 @@ SETUP = """
       locations:[{id:'l',name:'Room'}],categories:[],memberships:[],rotation_types:[],programmes:[],programme_memberships:[]}};
   const full=id=>({shift_id:id,status:'covered',required:1,places_needed:1,places_filled:1,places_open:0,scheduled:1,available_eligible:1});
   const data={workspace:{id:'w',name:'Draft',revision:2,status:'draft',starts_on:days[0],ends_on:'2026-10-07',validation:{findings:[{code:'REST_SHORT',severity:'error',message:input.old,person_id:'a',shift_id:'broke'}],
-    coverage:shifts.map(s=>full(s.id)),...(input.changed?{scope:'command_changes',stale_since:at(days[0],1),stale_shift_ids:['broke','fine']}:{})}},shifts,wishes:[],leave:[]};
+    coverage:shifts.map(s=>full(s.id)),...(input.changed?{scope:'command_changes',stale_since:at(days[0],1),stale_shift_ids:input.one_wait?['broke']:['broke','fine']}:{})}},shifts,wishes:[],leave:[]};
   if(input.never)data.workspace.validation=null;
   // One edit of a rota nobody checked: what planning.py defer_complete_check stores, with the empty fingerprint of no whole check.
   if(input.edited)data.workspace.validation={scope:'command_changes',fingerprint:'',findings:[],coverage:[],stale_since:at(days[0],1),stale_shift_ids:['broke'],counted_shift_ids:[]};
   // Two days before the draft: a publication covers the second alone, with one session.
   const drawnDays=input.around?['2026-10-03','2026-10-04',...days]:days;
   if(input.around){Object.assign(data,{context:true,published:[['2026-10-04',days[0]]]});shifts.push({...shift('issued','2026-10-04',8,'b'),context:true,...(input.around==='away'?{absence_reports:[{person_id:'b',status:'approved'}]}:{})});}
-  if(input.locked)shifts[0].locked=true;
+  if(input.locked)shifts[input.locked==='fine'?1:0].locked=true;
   if(input.closed)shifts[0].cancelled=true;
   // What the Schedule's own views draw for published paper.
   if(input.published){data.workspace.status='published';Object.assign(data,sp.publishedPaper(data,true));shifts.splice(0,shifts.length,...data.shifts);}
   if(input.absent)shifts[0].absence_reports=[{person_id:input.absent===true?'a':input.absent,status:'approved'}];
+  if(input.two_away){shifts[0].participants.push({id:'on-broke-b',person_id:'b',start:shifts[0].start,end:shifts[0].end,participation:'staff'});
+    shifts[0].absence_reports=[{person_id:'a',status:'approved'},{person_id:'b',status:'approved'}];
+    if(data.workspace.validation&&!input.keep_rule)data.workspace.validation.findings=[];
+    Object.assign(data.workspace.validation.coverage[0],{status:'gap',required:2,places_needed:2,places_filled:0,places_open:2,scheduled:2,available_eligible:0});}
   // Leave recorded after the last check: the session itself says it, no finding does.
   if(input.away){shifts[0].double_booking_conflicts=[{shift_id:'broke',person_id:'a',person_name:'Staff A Example',code:input.away==='rotation'?'EXTERNAL_ROTATION':'UNAVAILABLE',date:days[0],session_name:'Duty broke',label:'Unavailable',start:shifts[0].start,end:shifts[0].end}];if(data.workspace.validation)data.workspace.validation.findings=[];
     if(input.away==='spare')shifts[0].participants.push({id:'on-broke-c',person_id:'c',start:shifts[0].start,end:shifts[0].end,participation:'staff'});}
   // Published, read by the staff member who is away themselves: the cover they are sent still has them on it.
   if(input.mine){data.workspace.status='published';ctx.me.person_id='a';if(input.mine==='leave')shifts[0].approvedLeaveFor='a';}
-  if(input.booked){if(data.workspace.validation)data.workspace.validation.findings=[];(shifts[0].double_booking_conflicts||=[]).push({shift_id:'broke',person_id:'a',code:'TIME_OVERLAP',date:days[0],start:shifts[0].start,end:shifts[0].end,person_name:'Staff A Example',session_name:'Duty broke',other_shift_id:'else',other_session_name:'Elsewhere'});}
+  if(input.booked){if(data.workspace.validation&&!input.keep_rule)data.workspace.validation.findings=[];(shifts[0].double_booking_conflicts||=[]).push({shift_id:'broke',person_id:'a',code:'TIME_OVERLAP',date:days[0],start:shifts[0].start,end:shifts[0].end,person_name:'Staff A Example',session_name:'Duty broke',other_shift_id:'else',other_session_name:'Elsewhere'});
+    if(input.booked==='two'){shifts[0].participants.push({id:'on-broke-b',person_id:'b',start:shifts[0].start,end:shifts[0].end,participation:'staff'});
+      shifts[0].double_booking_conflicts.push({shift_id:'broke',person_id:'b',code:'TIME_OVERLAP',date:days[0],start:shifts[0].start,end:shifts[0].end,person_name:'Staff B Example',session_name:'Duty broke',other_shift_id:'else2',other_session_name:'Elsewhere 2'});}}
   // Two people fill a Month cell; what the session still lacks stands behind its "+N".
   if(input.role){shifts[0].participants.push({id:'on-broke-c',person_id:'c',start:shifts[0].start,end:shifts[0].end,participation:'staff'});data.workspace.validation.findings=[];
     Object.assign(data.workspace.validation.coverage[0],{status:'gap',required:2,places_needed:2,places_filled:2,places_open:0,scheduled:2,available_eligible:2});}
-  if(input.short){data.workspace.validation.findings=[{code:'SUPERVISION_GAP',severity:'error',message:'No supervisor',shift_id:'broke'}];Object.assign(data.workspace.validation.coverage[0],{status:'gap',places_filled:0,places_open:1});
+  if(input.role_filled){shifts[0].participants=staff.map(p=>({id:'on-broke-'+p.id,person_id:p.id,start:shifts[0].start,end:shifts[0].end,participation:'staff'}));
+    data.workspace.validation.findings=[{code:'LEAD_GAP',severity:'error',message:'No team lead',shift_id:'broke',detail:{required:1,available:0}}];
+    Object.assign(data.workspace.validation.coverage[0],{status:'gap',required:3,places_needed:3,places_filled:3,places_open:0,scheduled:3,available_eligible:3});}
+  if(input.short){const code=input.short==='skill'?'CAPABILITY_GAP':'SUPERVISION_GAP';
+    data.workspace.validation.findings=[{code,severity:'error',message:code==='CAPABILITY_GAP'?'Missing skill':'No supervisor',shift_id:'broke'}];
+    if(input.short==='supervision_plus_headcount')Object.assign(data.workspace.validation.coverage[0],{status:'gap',required:2,places_needed:2,places_filled:1,places_open:2,scheduled:1,available_eligible:1});
+    else Object.assign(data.workspace.validation.coverage[0],{status:'gap',places_filled:0,places_open:1});
     if(input.short==='and a pairing')data.workspace.validation.findings.push({code:'SUPERVISION_PAIRING',severity:'error',message:'Not together',shift_id:'broke'});
     if(input.short==='and a rule')data.workspace.validation.findings.push({code:'REST_SHORT',severity:'error',message:input.old,person_id:'a',shift_id:'broke'});}
   // The two changed sessions with cover of their own: numbers no other session here has.
@@ -67,8 +79,8 @@ SETUP = """
   const lookOf=(more)=>Object.assign(scheduleDefaults(),{bench:{on:'off'}},more);
   const other=(more,extra={})=>{const view=lookOf(more),at=host(),named=pl.displayName,dims=dimensions({catalogues:ctx.catalogues,data,times:[],zone:'UTC',name:named,test:()=>true},view);
     drawLayout(at,{ctx,data,sessions:wb.keptSessions({view,dims},shifts),only:{open:pw.weekView.onlyOpen,fix:pw.weekView.onlyIssues},days:drawnDays,today:days[0],zone:'UTC',weekStart:0,view,dims,legend:dom.legend('Key'),name:named,open(){},go(){},change(){},hooks,...extra});return at;};
-  const source={id:'w',kind:'draft',name:'Draft',status:'draft',starts_on:days[0],ends_on:'2026-10-07',checked:true},entry=(n,wait)=>({source:'w',sessions:n,errors:0,warnings:0,sessions_to_fix:0,places_needed:n,places_filled:n,places_open:0,issue:null,...(wait?{sessions_waiting:wait}:{})});
-  const year=show=>other({layout:'year',range:'year',yearShow:show},{year:{of:2026,days:{sources:[source],days:{[days[0]]:[entry(2,input.changed?2:0)],[days[1]]:[entry(1,0)]}},drafts:['w'],checks:true}});
+  const source={id:'w',kind:'draft',name:'Draft',status:'draft',starts_on:days[0],ends_on:'2026-10-07',checked:true},entry=(n,wait,fix=0)=>({source:'w',sessions:n,errors:fix,warnings:0,sessions_to_fix:fix,places_needed:n,places_filled:n,places_open:0,issue:null,...(wait?{sessions_waiting:wait}:{})});
+  const year=show=>other({layout:'year',range:'year',yearShow:show},{year:{of:2026,days:{sources:[source],days:{[days[0]]:[entry(2,input.changed?2:0,input.year_fix?1:0)],[days[1]]:[entry(1,0)]}},drafts:['w'],checks:true}});
   const grid=axes=>{const n=sg.scheduleGrid(ctx,data,shifts,days,{rows:'person',columns:'day',group:'rank',subgroup:'none',cells:'names',...axes},0,hooks);return n;};
   const view=layout=>{const at=host();const n=pt.scheduleView(ctx,at,data,{},layout,'week',0,()=>{},hooks,period);if(n)at.append(n);return at;};
   const paper=mode=>{pw.weekView.forPrint=true;try{const at=host();at.append(...[sp.renderSchedulePrint(sp.buildPrintData(ctx,data,{mode,days,weekStart:0,label:{parts:['full'],honorific:'dr'},tallies:true}))].flatMap(r=>[r.root,r.legend]));return at;}finally{pw.weekView.forPrint=false;}};
@@ -95,6 +107,8 @@ READ = """
   for(const name of input.layouts){const root=dom.el('div',{});try{root.append(DRAW[name]());}catch(e){out[name]={error:String(e.stack||e).slice(0,600)};continue;}
     const all=[...root.querySelectorAll('*')],said=[root.textContent,...all.flatMap(n=>[n.getAttribute?.('aria-label'),n.getAttribute?.('data-tip'),n.dataset?.tip])].filter(Boolean).join(' | ');
     out[name]={badges:root.querySelectorAll('.badge').map(n=>n.textContent),groups:Object.fromEntries(root.querySelectorAll('.wl-cover-group').map(n=>[n.querySelector('b').textContent,n.getAttribute('aria-expanded')])),...(input.around?{names:all.map(n=>n.getAttribute?.('aria-label')).filter(Boolean)}:{}),grey:root.querySelectorAll('.wl-ctx,.sd-ctx').length,clocks:root.querySelectorAll('.wk-pending').length,said,bars:root.querySelectorAll('.wk-bar').length,marks:root.querySelectorAll('.iss-mark').length,fine:root.querySelectorAll('.wl-okay').length,locks:root.querySelectorAll('.wl-lock,.wk-lock').length,
+      totalClocks:root.querySelectorAll('.cov-total .wk-pending,.wl-ym-head .wk-pending,.ag-head .wk-pending').length,
+      totalOk:root.querySelectorAll('.cov-total .ok,.wg-sum.ok,.wl-sum.ok').length,
       cells:root.querySelectorAll('.wl-cell').map(n=>n.getAttribute('aria-label')),heads:root.querySelectorAll('.wl-dh').map(n=>[!!n.querySelector('.wl-dh-top .wl-fix'),!!n.querySelector('.wl-dh-row .wl-fix')]),
       kept:['broke','fine','same'].filter(id=>said.includes('Duty '+id)||said.includes('Clinic '+id)||all.some(n=>(n.dataset?.session||'').split(' ').includes(id))),ok:root.querySelectorAll('.wl-yc').filter(n=>n.classList.contains('ok')).length};}
   return out;
@@ -465,15 +479,19 @@ def test_a_coverage_cell_names_every_problem_the_worst_first(client_modules):
 
 
 def test_a_locked_session_says_so_in_every_layout(client_modules):
-    """Auto-schedule keeps it as it is: the Week's padlock stands on it wherever a layout draws the session; People's
-    short codes have it in their name."""
-    layouts = ['grid', 'matrix', 'month', 'hours', 'board', 'boardStatus', 'coverage', 'people', 'peopleCodes']
+    """Auto-schedule keeps it as it is: the padlock stands on it wherever a layout draws the session (including Month as
+    marks or differences, today's Day, today's Month, today's Coverage and the day agenda); People has it in its name."""
+    layouts = ['grid', 'matrix', 'month', 'monthDiff', 'monthMarks', 'hours', 'board', 'boardStatus', 'coverage',
+               'people', 'peopleCodes', 'day', 'todayMonth', 'todayCoverage', 'agenda']
     locked, free = drawn(client_modules, layouts, locked=True), drawn(client_modules, layouts)
     for layout in layouts:
         assert 'error' not in locked[layout], locked[layout]
         assert free[layout]['locks'] == 0, layout
         assert locked[layout]['locks'] == (0 if layout.startswith('people') else 1), layout
         assert re.search(r'\block', locked[layout]['said'], re.I) and not re.search(r'\block', free[layout]['said'], re.I), layout
+    # Month as differences shows a clean locked session too, not only one that already has trouble.
+    clean = drawn(client_modules, ['monthDiff'], locked='fine')['monthDiff']
+    assert clean['locks'] == 1 and 'Locked' in clean['said'], clean
 
 
 def test_coverage_names_a_missing_supervisor_beside_the_open_place_and_its_heads_have_room(client_modules):
@@ -547,7 +565,7 @@ process.stdout.write(JSON.stringify(out),()=>process.exit(0));"""
             matches, kept, opened = states[state]
             assert matches == kept, (name, state)
             # A lock and overtime are the session's own facts: no check says them.
-            assert ({'wrong', 'fine'} <= set(kept)) == (name not in ('locked', 'overtime')), (name, state, kept)
+            assert ({'wrong', 'fine'} <= set(kept)) == (name not in ('locked', 'overtime', 'lead', 'view overtime-people', 'view overtime-grid')), (name, state, kept)
             assert 'closed' not in kept and opened, (name, state)
         assert not states['checked'][2], name
 
@@ -617,3 +635,163 @@ process.stdout.write(JSON.stringify([says({{checkRota}}),says({{}}),says({{check
     run = subprocess.run(['node', '--input-type=module', '-e', script], capture_output=True, text=True, timeout=30)
     assert run.returncode == 0, run.stderr[-2000:]
     assert json.loads(run.stdout) == [['Not checked yetCheck rota', 'Check rota'], ['Not checked yet', ''], ['Checking…', ''], ['Not checked yet', ''], 1]
+
+
+@pytest.mark.parametrize('ended', [False, True])
+def test_totals_beside_the_clock_never_claim_every_session_is_staffed(client_modules, ended):
+    """When one session on a day waits for its check and another is checked, totals show the clock and never claim every
+    session is staffed or paint the mixed total green."""
+    layouts = ['grid', 'todayMonth', 'todayCoverage', 'coverage', 'matrixCounts', 'peopleCounts', 'weekPaper', 'monthPrint']
+    got = drawn(client_modules, layouts, changed=True, one_wait=True, ended=ended)
+    word = '1 not checked' if ended else '1 being checked'
+    for name in layouts:
+        assert 'error' not in got[name], got[name]
+        assert got[name]['clocks'] > 0, (name, got[name])
+        assert '1/1 sessions staffed' not in got[name]['said'] and '1 of 1 sessions staffed' not in got[name]['said'], (name, got[name]['said'][:600])
+    # Day 1 has 1 checked + 1 waiting, so only Day 2 (all checked) gets a green bar in Week and today's Month.
+    assert got['grid']['bars'] == 1 and word in got['grid']['said'], got['grid']
+    assert got['todayMonth']['bars'] == 1 and word in got['todayMonth']['said'], got['todayMonth']
+    # Today's Coverage puts the clock on every total that includes the waiting session, without painting it green.
+    assert got['todayCoverage']['totalClocks'] >= 2, got['todayCoverage']
+    assert ('Not checked since the last change' if ended else 'Checking') in got['matrixCounts']['said'], got['matrixCounts']
+    assert word in got['peopleCounts']['said'], got['peopleCounts']
+    assert '0/0' not in got['weekPaper']['said'] and '0/0' not in got['monthPrint']['said']
+
+
+def test_a_failed_or_cancelled_check_never_shows_old_filled_totals(client_modules):
+    """A waiting session whose old check had a role gap with 3/3 places filled keeps its role gap when the new check ends
+    without an answer, and never puts the old 3/3 back into any total."""
+    layouts = ['grid', 'todayMonth', 'todayCoverage', 'coverage', 'matrix', 'matrixCounts', 'peopleCounts', 'weekPaper', 'monthPrint']
+    got = drawn(client_modules, layouts, changed=True, ended=True, role_filled=True)
+    for name in layouts:
+        assert 'error' not in got[name], got[name]
+        assert '3/3' not in got[name]['said'] and '3 of 3' not in got[name]['said'], (name, got[name]['said'][:600])
+
+
+def test_year_to_fix_knows_sessions_wait_and_when_their_check_ended(client_modules):
+    """Year's month heading and day summaries show waiting sessions beside "to fix", and say "not checked" once ended."""
+    for year_fix in (False, True):
+        checking = drawn(client_modules, ['year', 'yearFill'], changed=True, year_fix=year_fix)
+        ended = drawn(client_modules, ['year', 'yearFill'], changed=True, ended=True, year_fix=year_fix)
+        for layout in ('year', 'yearFill'):
+            assert checking[layout]['totalClocks'] == 1 and ended[layout]['totalClocks'] == 1, (layout, year_fix)
+            assert '2 being checked' in checking[layout]['said'] and 'not checked' not in checking[layout]['said'].lower(), checking[layout]['said'][:600]
+            assert '2 not checked' in ended[layout]['said'] and 'being checked' not in ended[layout]['said'].lower(), ended[layout]['said'][:600]
+            if not year_fix:
+                assert checking[layout]['ok'] == 1 and ended[layout]['ok'] == 1  # only the untouched second day is green
+    # Year's side panel and today's calendar day description also switch from "being checked" to "not checked" when ended.
+    script = f"""{PRINT_DOM}
+const sy=await import({json.dumps((client_modules / 'schedule_year.js').as_uri())}),sch=await import({json.dumps((client_modules / 'schedule.js').as_uri())}),pr=await import({json.dumps((client_modules / 'planner_logic.js').as_uri())});
+let over=false;pr.setCheckEnded(id=>id==='w'&&over);
+const src={{id:'w',kind:'draft',name:'Draft',status:'draft',starts_on:'2026-10-05',ends_on:'2026-10-07',checked:true}};
+const e={{source:'w',sessions:2,errors:0,warnings:0,sessions_to_fix:0,sessions_waiting:2,places_needed:0,places_filled:0,places_open:0,issue:null}};
+const data={{sources:[src],days:{{'2026-10-05':[e]}}}};
+const read=()=>{{const d=dom.el('div',{{}});d.append(...sy.daySummary(data,'2026-10-05',{{drafts:['w'],zone:'UTC',checks:true,open(){{}}}}));return [d.textContent,sch.describeDayEntry(e,src)];}};
+const dom=await import({json.dumps((client_modules / 'dom.js').as_uri())});
+const a=read();over=true;const b=read();process.stdout.write(JSON.stringify([a,b]),()=>process.exit(0));"""
+    run = subprocess.run(['node', '--input-type=module', '-e', script], capture_output=True, text=True, timeout=30)
+    assert run.returncode == 0, run.stderr[-2000:]
+    running, stopped = json.loads(run.stdout)
+    assert all('2 being checked' in x for x in running), running
+    assert all('2 not checked' in x for x in stopped), stopped
+
+
+def test_day_agenda_head_shows_waiting_clock(client_modules):
+    checking = drawn(client_modules, ['agenda'], changed=True)['agenda']
+    ended = drawn(client_modules, ['agenda'], changed=True, ended=True)['agenda']
+    assert checking['totalClocks'] == 1 and 'Checking: 2 sessions' in checking['said'], checking
+    assert ended['totalClocks'] == 1 and 'Not checked since the last change: 2 sessions' in ended['said'], ended
+
+
+def test_people_plus_n_says_when_a_hidden_duty_is_locked(client_modules):
+    """In both People views, "+N" on a person's day says when a duty behind it is locked."""
+    script = f"""{PRINT_DOM}
+const [dom,pl,pp,pw,sg]=await Promise.all(['dom','person_label','planner_people','planner_week','schedule_grid'].map(n=>import(`{client_modules.as_uri()}/${{n}}.js`)));
+const day='2026-10-05',at=h=>`${{day}}T${{String(h).padStart(2,'0')}}:00:00Z`;
+const person={{id:'a',revision:1,active:true,display_name:'Staff A Example',short_code:'SA',tags:[]}};
+const makeShifts=(locks)=>['d1','d2','d3'].map((id,i)=>({{id,workspace_id:'w',assignment_type_id:'t-'+id,type_snapshot:{{name:'Duty '+id,short_code:id.toUpperCase(),definition:{{}}}},
+  service_ids:['sv-'+id],location_id:'l',start:at(8+i*3),end:at(10+i*3),locked:i>=3-locks,
+  participants:[{{id:'on-'+id,person_id:'a',start:at(8+i*3),end:at(10+i*3),participation:'staff'}}]}}));
+const run=(locks)=>{{
+  const shifts=makeShifts(locks);
+  const ctx={{me:{{identity_id:'i',person_id:null,organisation:{{timezone:'UTC',week_start:0}},department:{{}}}},permits:()=>false,navigate(){{}},
+    catalogues:{{people:[person],assignment_types:shifts.map(s=>({{id:s.assignment_type_id,name:s.type_snapshot.name,short_code:s.type_snapshot.short_code,definition:{{}}}})),
+      services:shifts.map(s=>({{id:s.service_ids[0],name:'Clinic '+s.id}})),locations:[{{id:'l',name:'Room'}}],categories:[],memberships:[],rotation_types:[],programmes:[],programme_memberships:[]}}}};
+  const data={{workspace:{{id:'w',name:'Draft',revision:1,status:'draft',starts_on:day,ends_on:'2026-10-07',validation:{{findings:[],coverage:[]}}}},shifts,wishes:[],leave:[]}};
+  const hooks={{name:pl.displayName,code:p=>p?.short_code||'',details(){{}},view(){{}},menu:()=>[],refresh(){{}},selected:new Set(),editable:true,dnd:n=>n}};
+  const prevSame=pw.weekView.sameRows;pw.weekView.sameRows=true;
+  let pToday;try{{pToday=pp.peopleTimeline(ctx,data,shifts,hooks,false,[day]);}}finally{{pw.weekView.sameRows=prevSame;}}
+  const pGrid=sg.scheduleGrid(ctx,data,shifts,[day],{{rows:'person',columns:'day',group:'none',subgroup:'none',cells:'codes'}},0,hooks);
+  return [pToday.querySelector('.pg-more')?.getAttribute('aria-label')||'',pGrid.querySelector('.sg-more')?.getAttribute('aria-label')||''];
+}};
+process.stdout.write(JSON.stringify([run(0),run(1),run(2)]),()=>process.exit(0));"""
+    run = subprocess.run(['node', '--input-type=module', '-e', script], capture_output=True, text=True, timeout=30)
+    assert run.returncode == 0, run.stderr[-2000:]
+    none, one, two = json.loads(run.stdout)
+    assert all(x and 'locked' not in x for x in none), none
+    assert all('· locked' in x for x in one), one
+    assert all('· 2 locked' in x for x in two), two
+
+
+def test_fix_list_never_offers_assign_before_the_new_check_answers(client_modules):
+    """Rows from the last check never offer Assign or an inline fill box while checking, stale or stopped; a scoped
+    in-flight edit still offers Assign only on untouched sessions."""
+    script = f"""{PRINT_DOM}
+const [dom,fl,rc]=await Promise.all(['dom','fix_list','rule_check_api'].map(n=>import(`{client_modules.as_uri()}/${{n}}.js`)));
+const cause=(id,sid)=>({{id,level:'must',sentence:'Open place on '+sid,checks:1,shift_ids:[sid],person_ids:[],rule_lines:[],who:[],evidence:[],
+  action:{{kind:'assign',scope:{{shift_ids:[sid]}}}},fixes:[{{kind:'assign',scope:{{shift_id:sid}}}}]}});
+const listOf=(summary)=>({{workspace_id:'w',revision:2,fingerprint:'fp',summary:{{must:2,could:0,checking:false,checked_at:'2026-10-05T08:00:00Z',...summary}},
+  causes:[cause('c1','s1'),cause('c2','s2')]}});
+const hooks=(extra={{}})=>({{act(){{}},assign:c=>()=>{{}},fill:c=>c.id==='c1'?dom.el('div',{{class:'fix-fill-box'}},'FillBox'):null,...extra}});
+const inspect=(summary,extra={{}},grouped=false)=>{{
+  const root=dom.el('div',{{}}),list=listOf(summary);
+  if(grouped)list.causes[0].shift_ids.push('s3');
+  root.append(...fl.fixPanelNodes(list,hooks(extra)));
+  const rows=Object.fromEntries([...root.querySelectorAll('li[data-cause]')].map(li=>[li.dataset.cause,{{
+    assign:[...li.querySelectorAll('button')].some(b=>/assign/i.test(b.textContent||'')),
+    fill:!!li.querySelector('.fix-fill-box')}}]));
+  return rows;
+}};
+const pending={{checking:true,stale:true,check_status:'queued'}};
+const out={{
+  fresh:inspect({{}}),
+  checking:inspect({{checking:true,check_status:'running'}}),
+  stale:inspect({{stale:true}}),
+  stopped:inspect({{check_stop:{{lead:'Check stopped',cause:'failed'}}}}),
+  scoped:inspect({{checking:true,check_status:'running'}},{{waitingShifts:new Set(['s1'])}}),
+  afterSave:inspect(pending,{{waitingShifts:new Set(['s1'])}}),
+  grouped:inspect(pending,{{waitingShifts:new Set(['s1','s2'])}},true),
+  allWaiting:inspect(pending,{{waitingShifts:new Set(['s1','s2','s3'])}},true),
+  unknownScope:inspect(pending,{{waitingShifts:new Set()}}),
+  scopedUnstarted:inspect({{checking:true}},{{waitingShifts:new Set(['s1'])}}),
+  gateWarn:inspect({{}},{{check:{{kind:'stopped',words:'The check stopped.'}}}}),
+}};
+process.stdout.write(JSON.stringify(out),()=>process.exit(0));"""
+    run = subprocess.run(['node', '--input-type=module', '-e', script], capture_output=True, text=True, timeout=30)
+    assert run.returncode == 0, run.stderr[-2000:]
+    got = json.loads(run.stdout)
+    assert got['fresh'] == {'c1': {'assign': False, 'fill': True}, 'c2': {'assign': True, 'fill': False}}, got['fresh']
+    for state in ('checking', 'stale', 'stopped', 'scopedUnstarted', 'gateWarn', 'allWaiting', 'unknownScope'):
+        assert got[state] == {'c1': {'assign': False, 'fill': False}, 'c2': {'assign': False, 'fill': False}}, (state, got[state])
+    assert got['scoped'] == {'c1': {'assign': False, 'fill': False}, 'c2': {'assign': True, 'fill': False}}, got['scoped']
+    assert got['afterSave'] == got['scoped']
+    assert got['grouped'] == {'c1': {'assign': False, 'fill': True}, 'c2': {'assign': False, 'fill': False}}
+
+
+def test_the_list_counts_supervision_or_skill_gap_once_and_names_multiple_absences_or_clashes(client_modules):
+    """Owner review of #5030: double booking beside a missing supervisor or skill counts 1 more (not 2 more); two people
+    away or double-booked are named with their count."""
+    sup = drawn(client_modules, ['list'], booked=True, short=True)['list']['badges'][0]
+    skill = drawn(client_modules, ['list'], booked=True, short='skill')['list']['badges'][0]
+    both = drawn(client_modules, ['list'], booked=True, short='supervision_plus_headcount')['list']['badges'][0]
+    two_away = drawn(client_modules, ['list'], two_away=True)['list']['badges'][0]
+    two_away_more = drawn(client_modules, ['list'], two_away=True, keep_rule=True)['list']['badges'][0]
+    two_booked = drawn(client_modules, ['list'], booked='two')['list']['badges'][0]
+    two_booked_more = drawn(client_modules, ['list'], booked='two', keep_rule=True)['list']['badges'][0]
+    assert sup == 'Double-booked · 1 more', sup
+    assert skill == 'Double-booked · 1 more', skill
+    assert both == 'Double-booked · 2 more', both
+    assert two_away == '2 absent · needs cover', two_away
+    assert two_away_more == '2 absent · needs cover · 1 more', two_away_more
+    assert two_booked == '2 double-booked', two_booked
+    assert two_booked_more == '2 double-booked · 1 more', two_booked_more

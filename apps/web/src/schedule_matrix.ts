@@ -1,6 +1,7 @@
 /** The grid with any rows by any columns: what the Week grid (planner_week.ts: a duty's rows by days) and today's table of
  *  counts cannot draw. Its headings are the Week grid's, its people the other layouts' (schedule_people.ts). */
 import {bidi,el,formatDate,formatTime,groupToggle,LEGEND_ORDER,plural} from './dom.js';
+import {placesNumber,staffingWords} from './planner_logic.js';
 import {markToday,markWeekend,ownDutyNotice,roving,scheduleWidths} from './planner_week.js';
 import {sessionCode} from './schedule_item.js';
 import {dayHead,dayNumber,dayNumbers,factsOf,headed,lockOf,lockWords,waitOf,waitWords,weekdayName,type LayoutBoard} from './schedule_layout.js';
@@ -8,7 +9,7 @@ import {dayIssues,dressSessions,markMore,markAround} from './schedule_dress.js';
 import {carryIssues} from './issue_marker.js';
 import {sessionPeople} from './schedule_people.js';
 import {iconTile} from './wb_grid.js';
-import {wbIcon} from './wb_icons.js';
+import {wbIcon} from './icons.js';
 import {OPEN_NAMED,wbDim,type DimGroup,type Dims} from './wb_dims.js';
 import type {ScheduleView,WbDim} from './wb_view.js';
 import type {Row} from './types.js';
@@ -35,8 +36,6 @@ export function matrixLayout(host:HTMLElement,b:LayoutBoard,o:MatrixOptions):voi
     ...(c.day?dayHead(b,c.day,dayNumbers(b,inColumn(b.sessions,c))):[columnIcon(c),headed(b,c,el('strong',{class:'truncate'},bidi(c.head))),c.sub?el('span',{},bidi(c.sub)):null])),c));
   grid.append(el('div',{class:'wk-row wk-head',role:'row'},corner,...heads));
   scheduleWidths(grid,{row:corner,col:heads[0],colKey:'date'});
-  const tally=(list:readonly Row[])=>{const t=facts.tally(list);return t.need?`${t.have}/${t.need}`:String(list.length);};
-  const short=(list:readonly Row[])=>facts.tally(list).short;
 
   /** Who of a session this row and column are about: everyone, unless one of them is a person's own value. */
   const about=(s:Row,at:Scope,column:string)=>(s.participants as Row[]).filter(p=>at.every(([dim,key])=>dims.keys(dim,s,p).includes(key))&&(!byColumn||o.columnsOf(s,p).includes(column)));
@@ -63,8 +62,11 @@ export function matrixLayout(host:HTMLElement,b:LayoutBoard,o:MatrixOptions):voi
    *  place belongs to nobody yet, so only the row of nobody counts it. */
   function count(list:readonly Row[],at:Scope,c:MatrixColumn,name:string):HTMLElement{
     const personal=at.length>0||byColumn,nobody=at.some(([dim,key])=>key===''&&OPEN_NAMED.has(dim)),own=personal?list.reduce((sum,s)=>sum+about(s,at,c.key).length,0):0,open=nobody?list.reduce((sum,s)=>sum+dims.openOf(s),0):0;
-    const words=!personal?`${tally(list)} places filled`:[own||!open?plural(own,'duty','duties'):'',open?plural(open,'open place','open places'):''].filter(Boolean).join(', ');
-    return el('span',{class:'wg-sum '+((personal?open:short(list))?'short':'ok'),role:'img','aria-label':[`${name}, ${c.label}: ${words}`,waitWords(b,list)].filter(Boolean).join(', ')},personal?String(own+open):tally(list),waitOf(b,list));
+    const t=personal?null:facts.tally(list),shown=personal?String(own+open):t!.need?placesNumber(t!):t!.old?'':String(list.length);
+    const words=personal?[own||!open?plural(own,'duty','duties'):'',open?plural(open,'open place','open places'):'',waitWords(b,list)].filter(Boolean).join(', ')
+      :t!.need?staffingWords(t!,', '):[plural(list.length,'session'),waitWords(b,list)].filter(Boolean).join(', ');
+    const tone=(personal?open:t!.short)?'short':personal||(!t!.old&&t!.need)?'ok':'';
+    return el('span',{class:tone?'wg-sum '+tone:'wg-sum',role:'img','aria-label':`${name}, ${c.label}: ${words}`},shown,waitOf(b,list));
   }
   const limit=o.still?Infinity:o.limit??12;
   function cell(list:Row[],at:Scope,c:MatrixColumn,name:string):HTMLElement{

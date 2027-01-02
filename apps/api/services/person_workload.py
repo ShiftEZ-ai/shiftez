@@ -22,6 +22,7 @@ from packages.domain.conditions import (OWN_LINE, active_rules, change_points, f
 from packages.domain.fairness import local_day, offered_amounts, offered_context
 from packages.domain.overlap import overlap_dates
 from packages.domain.quotas import applicable_policies, evaluate_quotas, project_report, quota_context_bounds, quota_contribution
+from packages.domain.recurrence import overlap_lookup
 from packages.domain.reports import workload
 from packages.domain.time import (
     aware, duration_hours, local_midnight, now, overlaps, union_hours, week_start_of,
@@ -504,11 +505,14 @@ def _limit_usage(data, policy, person_id, entries, a, b):
     # person-only rank changes on the broader counting path.
     windows = workload_windows(a, b, rule, zone, week_start) | {pair for _, _, c, d in selected
                for pair in workload_windows(c, d, rule, zone, week_start) if overlaps(a, b, *pair)}
+    # counted_in filters by duty ID using the full decision context. Only overlapping rows can add hours.
+    hour_rows = overlap_lookup((row[2], row[3], row) for row in selected) if rule['kind'] == 'max_hours' else None
     for start, end in sorted(windows):
         if (not _applies_during(data, policy, person_id, start, end)
                 or not gives_number(rule, decide, start, end) and any(overlaps(start, end, c, d) for _, _, c, d in selected)):
             continue
-        counted = counted_in(rule, decide, selected, start, end)
+        candidates = [row for _, _, row in hour_rows(start, end)] if hour_rows is not None else selected
+        counted = counted_in(rule, decide, candidates, start, end)
         if rule['kind'] == 'max_hours':
             yield start, end, None, union_hours([(max(start, c), min(end, d)) for _, _, c, d in counted
                                                  if overlaps(start, end, c, d)])
@@ -850,6 +854,6 @@ def read(db, actor, person_id, on: date | None = None, workspace_id=None, *, per
                      'Rota adjustments and target overrides apply only to the rota comparison. '
                      'Limit windows count reserved duty time, and external commitments where a limit does not depend on the kind of work.',
             'rule_basis': 'captured_rota_quotas' if chosen else 'current_rules', 'unsupported_metrics': ['nights'],
-            'workspace': ({'id': workspace.id, 'name': neutral_rota_name(workspace.name), 'status': workspace.status,
+            'workspace': ({'id': workspace.id, 'name': neutral_rota_name(db, workspace), 'status': workspace.status,
                            'starts_on': workspace.starts_on.isoformat(), 'ends_on': (hi if chosen else until(rota)).isoformat()}
                           if workspace else None), 'periods': result}

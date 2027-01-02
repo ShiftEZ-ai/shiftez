@@ -14,9 +14,9 @@ import {skeleton} from './loading.js';
 import {dataTable, type Column} from './table_view.js';
 import {personLink} from './person_label.js';
 import {kindLabel} from './config_kinds.js';
-import type {AgentCallList, AgentConsentDetails, AgentConsentResult, AgentGrantList, AgentGrantRow} from './generated.js';
+import type {AgentConsentDetails, AgentConsentResult, AgentGrantList, AgentGrantRow} from './generated.js';
 import {noteAdminAgentGrants,clearAuthorizeRequest,type ConsentErrorCode,type ConsentRoute} from './agent_link.js';
-import {recentAgentCallsSection} from './agent_calls.js';
+import {recentAgentCallsSection, type ReadAgentCalls} from './agent_calls.js';
 export {noteAdminAgentGrants,knownAdminAgentGrants,parseConsentHash,CONSENT_HASH,capturePreauthFromLocation,stashAuthorizeRequest,AUTHORIZE_STORAGE_KEY,clearAuthorizeRequest,validateAuthorizeQuery,AUTHORIZE_LIMITS,AUTHORIZE_MAX_BYTES,PREAUTH_QUERY,takeAuthorizeRequest,AUTHORIZE_PATH} from './agent_link.js';
 export {probeAdminAgentGrants,recentAgentCallsSection} from './agent_calls.js';
 
@@ -198,7 +198,7 @@ export async function connectedAgentsPage(
     navigate?: (route: string) => void;
     read?: () => Promise<AgentGrantList>;
     showCalls?: boolean;
-    readCalls?: (offset: number, limit: number) => Promise<AgentCallList>;
+    readCalls?: ReadAgentCalls;
   },
 ): Promise<void> {
   const readFn = opts.read ?? (() => get<AgentGrantList>('/api/agent-grants'));

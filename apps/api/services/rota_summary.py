@@ -1,10 +1,13 @@
 """Read-only, current rota summaries and department date gaps."""
-from sqlalchemy import case, func, select, union_all
+from sqlalchemy import case, func, literal, select, union_all
 from .job_slots import CHECK_NOT_STARTED, expired_validation
 from apps.api import models as m
 from apps.api.snapshots import cheap_fingerprints, domain_snapshot, fingerprints, workspace_shifts
 from apps.api.workspace_baselines import workspace_generation_context, workspace_generation_defaults
-from packages.domain.rota_summary import cause_summary, rota_summary, rota_coverage_gaps, fix_list_context, remember_fix_list
+from packages.domain.rota_summary import (
+    NO_CHECK_JOB, cause_summary, fix_list_context, hashed_lean_fix_list as hashed_lean_fix_list,
+    lean_fix_list as lean_fix_list, remember_fix_list, rota_coverage_gaps, rota_summary,
+)
 from packages.domain.serialization import json_value
 from packages.domain.score import schedule_score, score_dependencies, settings_of, VERSION as SCORE_VERSION
 from packages.domain.validation import evaluate
@@ -21,18 +24,27 @@ def _check_status(db):
     return case((missed, 'not_started'), else_=m.Job.status)
 
 
+def _latest_validation_id(scope, latest):
+    # Keep the time comparison a filter. With bare equality SQLite can search the global
+    # status/time index for the same popular timestamp once per workspace.
+    at_latest = (m.Job.created_at == latest.c.created_at).is_(True)
+    return (select(m.Job.id).where(scope, m.Job.kind == 'validation', at_latest)
+            .order_by(m.Job.seq.desc()).limit(1).correlate(latest).scalar_subquery())
+
+
 def validation_job_stamp(db, *, department_id=None, workspace_id=None):
     """Bounded validation-only stamp; the general job stamp is job_reads.job_stamp."""
-    from sqlalchemy import literal, union_all
     scope = m.Job.department_id == department_id if department_id is not None else m.Job.workspace_id == workspace_id
+    # Expose the fixed predicate of uq_jobs_live_validation to the planner. Scope stays bound.
+    live = [literal(state, literal_execute=True) for state in ('queued', 'running')]
     in_flight_q = select(
         literal(0).label('part'), m.Job.id.label('job_id'), _check_status(db).label('status'),
-    ).where(scope, m.Job.kind == 'validation', m.Job.status.in_(('queued', 'running')))
-    newest_sub = select(
-        literal(1).label('part'), m.Job.id.label('job_id'), literal(None).label('status'),
-    ).where(scope, m.Job.kind == 'validation').order_by(
-        m.Job.created_at.desc(), m.Job.seq.desc()).limit(1).subquery()
-    combined = union_all(in_flight_q, select(newest_sub.c.part, newest_sub.c.job_id, newest_sub.c.status)).subquery()
+    ).where(scope, m.Job.kind == literal('validation', literal_execute=True), m.Job.status.in_(live))
+    latest = (select(func.max(m.Job.created_at).label('created_at'))
+              .where(scope, m.Job.kind == 'validation').subquery())
+    newest_q = (select(literal(1), _latest_validation_id(scope, latest), literal(None))
+                .select_from(latest).where(latest.c.created_at.is_not(None)))
+    combined = union_all(in_flight_q, newest_q).subquery()
     rows = db.execute(select(combined.c.part, combined.c.job_id, combined.c.status)
                       .order_by(combined.c.part, combined.c.job_id)).all()
     in_flight = tuple((job_id, status) for part, job_id, status in rows if part == 0)
@@ -40,19 +52,16 @@ def validation_job_stamp(db, *, department_id=None, workspace_id=None):
     return in_flight, newest
 
 
-NO_CHECK_JOB = dict(checking=False, check_status=None, check_queued_at=None, check_started_at=None, check_completed_at=None)
-
-
 def checking_workspaces(db, workspace_ids):
     if not workspace_ids:
         return {}
-    ranked = select(
-        m.Job.workspace_id, _check_status(db).label('status'), m.Job.created_at,
-        func.row_number().over(partition_by=m.Job.workspace_id,
-                               order_by=(m.Job.created_at.desc(), m.Job.seq.desc())).label('position'),
-        m.Job.started_at, m.Job.completed_at,
-    ).where(m.Job.workspace_id.in_(workspace_ids), m.Job.kind == 'validation').subquery()
-    rows = db.execute(select(ranked).where(ranked.c.position == 1))
+    latest = (select(m.Job.workspace_id, func.max(m.Job.created_at).label('created_at'))
+              .where(m.Job.workspace_id.in_(workspace_ids), m.Job.kind == 'validation')
+              .group_by(m.Job.workspace_id).subquery())
+    winner = _latest_validation_id(m.Job.workspace_id == latest.c.workspace_id, latest)
+    rows = db.execute(select(m.Job.workspace_id, _check_status(db).label('status'), m.Job.created_at,
+                             m.Job.started_at, m.Job.completed_at)
+                      .select_from(latest).join(m.Job, m.Job.id == winner))
     # Keep all instants on the same attempt. A refusal can have a finish without a start.
     return {row.workspace_id: dict(checking=row.status in {'queued', 'running'}, check_status=row.status,
                                    check_queued_at=json_value(row.created_at), check_started_at=json_value(row.started_at),
@@ -623,12 +632,6 @@ def workspace_worker_summary(db, workspace):
         'worker_heartbeat_max_age_seconds': worker_heartbeat_max_age_seconds(db),
         'checking': checking_workspaces(db, [workspace.id]).get(workspace.id, NO_CHECK_JOB)['checking'],
     }
-
-
-def lean_fix_list(value):
-    """Bounded reader projection over canonical Fix-list causes."""
-    from packages.domain.rota_summary import lean_fix_list as domain_lean_fix_list
-    return domain_lean_fix_list(value)
 
 
 def workspace_cause_summary(db, actor, workspace, *, group_version_id=None):

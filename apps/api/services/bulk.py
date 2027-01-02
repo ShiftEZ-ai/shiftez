@@ -417,6 +417,12 @@ def _footprint(item, value):
     return max(1, count)
 
 
+_COUNTING_ADAPTERS = {
+    key: TypeAdapter(s.BlockQuota.model_fields[key].annotation)
+    for key in s.BULK_COLLECTIONS["policy_lines"]["fields"]["counting"]["schema"]["properties"]
+}
+
+
 def _rule_items(db, actor, value, records):
     """Editing selected lines proposes one complete rule version per affected rule."""
     require(value.get("item_kind") in (None, "rule.propose"), "BULK_GOVERNED",
@@ -446,11 +452,10 @@ def _rule_items(db, actor, value, records):
                                 for key in line["numbers"]), "BULK_CHANGE_UNSUPPORTED",
                             "Counting windows belong to quota lines")
                     patch = change.get("value")
-                    properties = s.BULK_COLLECTIONS["policy_lines"]["fields"]["counting"]["schema"]["properties"]
                     require(change.get("how", "set") == "set" and isinstance(patch, dict) and patch
-                            and patch.keys() <= properties.keys(), "BULK_CHANGE_UNSUPPORTED",
+                            and patch.keys() <= _COUNTING_ADAPTERS.keys(), "BULK_CHANGE_UNSUPPORTED",
                             "Choose counting dates, repeat or the block anchor")
-                    patch = {key: json_value(TypeAdapter(s.BlockQuota.model_fields[key].annotation).validate_python(part))
+                    patch = {key: json_value(_COUNTING_ADAPTERS[key].validate_python(part))
                              for key, part in patch.items()}
                     settings = line.setdefault("settings", {})
                     settings["block_quota"] = {**settings.get("block_quota", {}), **patch}

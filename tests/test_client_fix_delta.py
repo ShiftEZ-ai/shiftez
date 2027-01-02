@@ -17,7 +17,7 @@ import subprocess
 from packages.domain.rota_summary import (
     UNASSIGNED_LEAN_ATTRIBUTION,
     fix_list_delta,
-    lean_fix_list,
+    hashed_lean_fix_list,
     lean_row_hash,
 )
 
@@ -217,11 +217,11 @@ def test_same_count_edit_beyond_first_page_matches_reload(client_modules):
     delta = fix_list_delta(before, after)
     delta["base"]["revision"] = 3
     assert delta["changed"] == ["last"]
-    result = _apply_via_node(client_modules, lean_fix_list(before), delta, {"revision": 4})
+    result = _apply_via_node(client_modules, hashed_lean_fix_list(before), delta, {"revision": 4})
     assert result["summary"]["must"] == size + 1
     assert result["causes"][size]["shift_ids"] == ["open"]
     assert [(c["id"], c["row_hash"]) for c in result["causes"]] == [
-        (c["id"], c["row_hash"]) for c in lean_fix_list(after)["causes"]
+        (c["id"], c["row_hash"]) for c in hashed_lean_fix_list(after)["causes"]
     ]
 
 
@@ -253,12 +253,12 @@ def test_existing_cause_unexpectedly_marked_new_requires_reload(client_modules):
     delta = fix_list_delta(before, after)
     delta["base"]["revision"] = before["revision"]
     assert delta["new"] == []
-    assert _apply_via_node(client_modules, lean_fix_list(before), delta, {"revision": 4}) is None
+    assert _apply_via_node(client_modules, hashed_lean_fix_list(before), delta, {"revision": 4}) is None
 
 
 def test_typescript_lean_row_hash_matches_python_exactly(client_modules):
     rows = [
-        lean_fix_list(
+        hashed_lean_fix_list(
             _full_list(
                 [
                     _full_cause(
@@ -411,7 +411,7 @@ def test_exact_delta_with_scientific_float_applies_without_reread(client_modules
     before_full = _full_list([before_cause], revision=3, fingerprint="fp-1")
     after_full = _full_list([after_cause], revision=4, fingerprint="fp-2")
 
-    held_lean = lean_fix_list(before_full)
+    held_lean = hashed_lean_fix_list(before_full)
     delta = fix_list_delta(before_full, after_full)
     delta["base"] = {**delta["base"], "revision": 3}
     delta["fingerprint"] = "fp-2"
@@ -484,8 +484,8 @@ def test_exact_delta_reconstructs_order_patches_derived_new_and_evidence_loader(
         checked_at="2026-10-04T08:01:00.654321Z",
     )
 
-    before_lean = lean_fix_list(before_full)
-    after_lean = lean_fix_list(after_full)
+    before_lean = hashed_lean_fix_list(before_full)
+    after_lean = hashed_lean_fix_list(after_full)
     delta = fix_list_delta(before_full, after_full)
     delta["base"] = {**delta["base"], "revision": 3}
     delta["fingerprint"] = "fp-2"
@@ -596,7 +596,7 @@ console.log(JSON.stringify({stayed,shifts:next.causes[0].shift_ids,latest:await 
   fresh:fresh.fingerprint,held:m.heldFixList('w1',fresh.summary,w,fresh)===fresh,
   stale:m.heldFixList('w1',next.summary,w)===null}));
 """
-    got = _node(client_modules, script, {"before": lean_fix_list(before), "after": lean_fix_list(after), "delta": delta})
+    got = _node(client_modules, script, {"before": hashed_lean_fix_list(before), "after": hashed_lean_fix_list(after), "delta": delta})
     assert got == {"stayed": True, "shifts": ["open"], "latest": True, "replay": True,
                    "fresh": "fresh", "held": True, "stale": True}
 
@@ -618,7 +618,7 @@ def test_exact_delta_fails_closed_on_every_violation(client_modules):
         fingerprint="fp-2",
         checked_at="2026-10-04T08:01:00Z",
     )
-    held_lean = lean_fix_list(before_full)
+    held_lean = hashed_lean_fix_list(before_full)
     delta = fix_list_delta(before_full, after_full)
     delta["base"] = {**delta["base"], "revision": 3}
     delta["fingerprint"] = "fp-2"

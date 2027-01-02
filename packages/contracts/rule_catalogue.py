@@ -10,7 +10,7 @@ from copy import deepcopy
 from typing import get_args, get_origin
 
 from .schemas import (ALWAYS_MANDATORY_KINDS, NEVER_OVERRIDDEN, PATTERN_WISH_KINDS, QUOTA_PRORATION_FIELDS,
-                      QUOTA_PRORATION_WRITES, WORKLOAD_COUNT_KINDS,
+                      QUOTA_PRORATION_WRITES, WORKLOAD_COUNT_KINDS, workload_relief_issue,
                       Conditions, RuleLine, RulePrimitive, WorkloadPeriod, WishKind, GenerationNotApplied)
 
 FAMILIES = (('staffing', 'Staffing on a session'), ('workload', 'Workload over time'), ('pattern', 'Work pattern'),
@@ -408,6 +408,12 @@ def exact_line_issue(entry, settings, line):
     its at-least and its at-most, and no separate target."""
     block = {**entry['default_settings'].get('block_quota', {}), **settings.get('block_quota', {}),
              **line.settings.get('block_quota', {})}
+    if block.get('relief_date_set_id') is not None:
+        minimum = line.numbers.get('min')
+        if issue := workload_relief_issue(
+                {**block, 'amount': minimum.value if minimum else None},
+                dated=any(tree and tree.fields() & {'date', 'date_set_ids'} for tree in (line.who, line.where))):
+            return issue
     if block.get('workload_mode') != 'exact':
         return None
     numbers = {key: {'value': number.value, 'level': number.level} for key, number in line.numbers.items()}
@@ -658,6 +664,7 @@ _V2_ENTRIES['workload_limit'].update(
     periods=list(get_args(WorkloadPeriod.model_fields['kind'].annotation)),
     modes=list(get_args(get_args(RuleLine.model_fields['mode'].annotation)[0])),
     setting_labels={'workload_mode': 'Workload mode', 'proration_bounds': 'Adjust bounds for partial periods',
+                    'relief_date_set_id': 'Regular workload exemption dates',
                     'rounding': 'Round a share', 'exclude_fixed_schedule': 'Exclude fixed-schedule staff',
                     'adjust_mode': 'When other duties fall in the period', 'adjust_by': 'Change the number by',
                     'adjust_when': 'Duties that change it', 'adjust_weekdays': 'Only when they start on',
@@ -665,6 +672,7 @@ _V2_ENTRIES['workload_limit'].update(
     setting_help={
         'workload_mode': 'Exact regular workload sets one mandatory amount as both at-least and at-most (regular work only, overtime excluded).',
         'proration_bounds': 'Choose which bounds scale in partial or leave-shortened periods. Empty keeps the default (minimums and targets scale up; maximums stay whole).',
+        'relief_date_set_id': 'Exact regular workload only. Exempt dates reduce both bounds and exclude work on those dates. Leave on the same dates counts once.',
         'rounding': 'How a scaled whole count is rounded once.',
         'exclude_fixed_schedule': 'Leave people with fixed recurring sessions out of this generic quota while keeping their own explicit quotas audited.',
         'adjust_mode': 'One matching duty of the person in the same counting period is enough.',
@@ -915,9 +923,10 @@ def workload_fields(rule, line):
                 'period': {'kind': 'calendar_week' if window == 'week' else window,
                            **({'days': settings.get('window_days', 7)} if window == 'rolling' else {})}}
     alignment = settings.get('window_alignment', 'rolling')
-    period = {'kind': alignment if alignment in ('calendar_week', 'calendar_month') or settings.get('window_days') else 'block',
+    period = {'kind': alignment if alignment in ('calendar_week', 'calendar_month', 'date_set_occurrence') or settings.get('window_days') else 'block',
               **({'repeat': settings.get('repeat', False)} if 'repeat' in settings or
                  not line.get('source_bindings') and (settings.get('ends_on') or line.get('ends_on')) else {}),
+              **({'date_set_id': settings['date_set_id']} if settings.get('date_set_id') else {}),
               **({'days': settings['window_days']} if settings.get('window_days') else {}),
               **({'anchor_on': settings['window_anchor_on']} if settings.get('window_anchor_on') else {}),
               **({'prorate_partial_windows': True} if settings.get('prorate_partial_windows') else {})}
@@ -953,7 +962,7 @@ def workload_settings(measure, period, settings, keys, bindings=None):
             if previous == kind or previous not in out:
                 continue
             values = out.pop(previous)
-            if set(values) & {'metric', 'window', 'window_days', 'window_alignment', 'window_anchor_on',
+            if set(values) & {'metric', 'date_set_id', 'window', 'window_days', 'window_alignment', 'window_anchor_on',
                               'prorate_partial_windows', 'starts_on', 'ends_on'}:
                 raise ValueError('Measure/period conflict with the canonical workload settings')
             chosen = out.setdefault(kind, {})
@@ -987,6 +996,8 @@ def workload_settings(measure, period, settings, keys, bindings=None):
             translated = {'metric': measure, 'window_alignment': 'rolling' if alignment in ('day', 'block') else alignment}
             if alignment == 'day' or period.get('days') is not None:
                 translated['window_days'] = 1 if alignment == 'day' else period['days']
+            if 'date_set_id' in period:
+                translated['date_set_id'] = period['date_set_id']
             if 'anchor_on' in period:
                 translated['window_anchor_on'] = period['anchor_on']
             if 'prorate_partial_windows' in period:

@@ -1,11 +1,14 @@
 """A one-sided absence must never acquire an unrelated cancellation target."""
+from copy import deepcopy
 from types import SimpleNamespace
 import uuid
 
 import pytest
 
+from apps.api import models as m
+from apps.api.auth import Actor
 from apps.api.db import transaction
-from apps.api.services.series_conflicts import cancel_actions
+from apps.api.services.series_conflicts import cancel_actions, session_actions
 from .test_alpha_calendar import programme
 from .test_series_overlap_schedule import DAY
 
@@ -78,3 +81,73 @@ def test_absence_conflict_in_a_published_change_offers_no_cancellation(h, code):
         actor = authenticate(db, h.client('coordinator').cookies['rota_session'])
         conflict = {'code': code, 'shift_id': sh['id'], 'person_id': h.seed['people'][0]}
         assert cancel_actions(db, actor, [conflict]) == [{**conflict, 'cancel_actions': []}]
+
+
+def test_saved_conflicts_read_no_templates_and_keep_each_readers_ordered_actions():
+    day = '2026-10-05'
+    first = {'code': 'TIME_OVERLAP', 'shift_id': 'a', 'series_id': 'r', 'occurrence_on': day,
+             'other_shift_id': 'b', 'availability_id': None, 'detail': {'leave': {'note': 'Synthetic note'}}}
+    absence = {**first, 'code': 'UNAVAILABLE', 'availability_id': 'away', 'other_shift_id': 'amendment'}
+    foreign = {**first, 'shift_id': 'outside', 'other_shift_id': 'locked'}
+    shifts = [{'id': 'a', 'double_booking_conflicts': [first, absence, first]}, {'id': 'plain'},
+              {'id': 'outside', 'double_booking_conflicts': [foreign]}]
+    before = deepcopy(shifts)
+    rows = {
+        m.Shift: [SimpleNamespace(id=sid, workspace_id=wid, locked=sid == 'locked', cancelled=False,
+                                  series_id='r', occurrence_on=day)
+                  for sid, wid in [('a', 'draft'), ('b', 'draft'), ('outside', 'peer'), ('locked', 'draft'),
+                                   ('amendment', 'change')]],
+        m.Workspace: [SimpleNamespace(id=wid, status='draft', department_id='other' if wid == 'peer' else 'dept',
+                                      archived_at=None, base_publication_id='published' if wid == 'change' else None)
+                      for wid in ('draft', 'peer', 'change')],
+        m.RecurringSeries: [SimpleNamespace(id='r', revision=4)],
+    }
+    reads = []
+
+    def execute(query):
+        model = query.column_descriptions[0]['entity']
+        reads.append(model)
+        return rows[model]
+
+    db = SimpleNamespace(info={}, execute=execute, get=lambda *_: SimpleNamespace(leave_reason_display='none'))
+    actions = [{'side': side, 'label': label, 'kind': 'shift.action', 'target_id': None,
+                'payload': {'workspace_id': 'draft', 'shift_ids': [sid], 'action': 'cancel',
+                            'reason': 'Resolve double-booked occurrence'}}
+               for side, label, sid in [('this', 'Cancel this occurrence', 'a'), ('other', 'Cancel the other occurrence', 'b')]]
+    for roles, allowed in [(('coordinator', 'admin'), actions), (('admin',), []), (('staff',), [])]:
+        actor = Actor('user', 'dept', 'org', 'Synthetic', frozenset(roles), None, '')
+        reads.clear()
+        result = session_actions(db, actor, shifts, disclose=False)
+        clash = {**first, 'detail': {}, 'cancel_actions': allowed}
+        away = {**absence, 'detail': {}, 'label': 'Unavailable', 'cancel_actions': []}
+        assert result == [{'id': 'a', 'double_booking_conflicts': [clash, away, clash]}, {'id': 'plain'},
+                          {'id': 'outside', 'double_booking_conflicts': [{**foreign, 'detail': {}, 'cancel_actions': []}]}]
+        assert reads == [m.Shift, m.Workspace]
+        if allowed:
+            repeated = result[0]['double_booking_conflicts']
+            repeated[0]['cancel_actions'][0]['payload']['shift_ids'].append('edited')
+            assert repeated[2] == clash
+        assert shifts == before
+
+
+def test_trial_and_stale_ids_still_resolve_saved_occurrences_before_current_template_revision():
+    day = '2026-10-05'
+    actor = Actor('user', 'dept', 'org', 'Synthetic', frozenset({'coordinator', 'admin'}), None, '')
+    template = SimpleNamespace(id='s', revision=7)
+    saved = dict(id='saved', series_id='r', workspace_id='draft', occurrence_on=day, start=day, locked=False, cancelled=False)
+    draft = SimpleNamespace(id='draft', status='draft', department_id='dept', archived_at=None, base_publication_id=None)
+    rows = {m.Shift: [SimpleNamespace(**saved)], m.Workspace: [draft], m.Publication: [], m.RecurringSeries: [template]}
+    db = SimpleNamespace(execute=lambda query: rows[query.column_descriptions[0]['entity']])
+    conflict = {'code': 'TIME_OVERLAP', 'shift_id': 'saved', 'series_id': 'r', 'occurrence_on': day,
+                'other_shift_id': 'series:s:2026-10-12', 'other_series_id': 's', 'other_occurrence_on': '2026-10-12'}
+    trial = ('draft', [{**saved, 'id': 'replacement'}])
+    for revision in (7, 8):
+        template.revision = revision
+        assert cancel_actions(db, actor, [conflict], trial=trial) == [{**conflict, 'cancel_actions': [
+            {'side': 'this', 'label': 'Cancel this occurrence', 'kind': 'shift.action', 'target_id': None,
+             'payload': {'workspace_id': 'draft', 'shift_ids': ['replacement'], 'action': 'cancel',
+                         'reason': 'Resolve double-booked occurrence'}},
+            {'side': 'other', 'label': 'Cancel the other occurrence', 'kind': 'series.occurrence.cancel',
+             'target_id': 's', 'expected_revision': revision,
+             'payload': {'occurrence_on': '2026-10-12', 'reason': 'Resolve double-booked occurrence'}},
+        ]}]

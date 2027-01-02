@@ -1,4 +1,5 @@
 from copy import deepcopy
+from itertools import pairwise
 import time
 
 import pytest
@@ -197,6 +198,102 @@ def test_micro_department(cp_sat_engine, seed, record_property):
     check_outcomes(cp_sat_engine, 'micro', record_property, seed)
 
 
+def _clocks():
+    return time.perf_counter(), time.process_time()
+
+
+def _instrument_preparation(monkeypatch, phases, clocks=_clocks):
+    """Partition each inclusive _prepare sample at bulk calls, never per duty or candidate."""
+    from packages.domain import cp_sat_quotas, cp_sat_workload
+
+    prepare = cp_sat._prepare
+    active = []
+    boundaries = []
+
+    def instrument(module, attribute, entering, leaving=None):
+        original = getattr(module, attribute)
+        boundaries.append(entering)
+        if leaving:
+            boundaries.append(leaving)
+
+        def marked(*args, **kwargs):
+            if not active:
+                return original(*args, **kwargs)
+            marks = active[-1]
+            marks.append((entering, clocks()))
+            result = original(*args, **kwargs)
+            if leaving:
+                marks.append((leaving, clocks()))
+            return result
+
+        monkeypatch.setattr(module, attribute, marked)
+
+    # Each label starts a new interval. Setup includes validation and model
+    # initialisation. Constraints start with shortage checks. The tail includes
+    # balance goals, remaining constraints, objectives and saved rota scoring.
+    instrument(cp_sat, 'PrepareCandidateEvidence', 'candidates')
+    instrument(cp_sat, 'direct_coverage_shortages', 'constraints')
+    instrument(cp_sat_workload, 'add_workload_limits', 'workload', 'day_pairing_and_runs')
+    instrument(cp_sat_quotas, 'add_quotas', 'quotas', 'tail')
+
+    def measured(*args, **kwargs):
+        marks = []
+        active.append(marks)
+        try:
+            start = clocks()
+            result = prepare(*args, **kwargs)
+            end = clocks()
+        finally:
+            active.pop()
+        total = (end[0] - start[0], end[1] - start[1])
+        phases.setdefault('prepare', []).append(total)
+        # A repair can skip shortage checks. Don't attribute a partial build
+        # to the wrong interval or silently include it in the normal samples.
+        if [name for name, _ in marks] != boundaries:
+            phases.setdefault('prepare_other', []).append(total)
+        else:
+            intervals = pairwise([('setup', start), *marks, (None, end)])
+            for (name, (wall, cpu)), (_, (next_wall, next_cpu)) in intervals:
+                phases.setdefault(f'prepare_{name}', []).append((next_wall - wall, next_cpu - cpu))
+        return result
+
+    monkeypatch.setattr(cp_sat, '_prepare', measured)
+
+
+def test_preparation_intervals_account_for_full_and_partial_builds(monkeypatch):
+    from packages.domain import cp_sat_quotas, cp_sat_workload
+
+    def build(value, *, repair):
+        evidence = cp_sat.PrepareCandidateEvidence(value)
+        if not repair:
+            cp_sat.direct_coverage_shortages(evidence)
+        cp_sat_workload.add_workload_limits(evidence)
+        return cp_sat_quotas.add_quotas(evidence)
+
+    def identity(value):
+        return value
+
+    monkeypatch.setattr(cp_sat, '_prepare', build)
+    monkeypatch.setattr(cp_sat, 'PrepareCandidateEvidence', identity)
+    monkeypatch.setattr(cp_sat, 'direct_coverage_shortages', identity)
+    monkeypatch.setattr(cp_sat_workload, 'add_workload_limits', identity)
+    monkeypatch.setattr(cp_sat_quotas, 'add_quotas', identity)
+    phases = {}
+    ticks = iter((i ** 2, i) for i in range(15))
+    _instrument_preparation(monkeypatch, phases, ticks.__next__)
+    value = object()
+    assert cp_sat._prepare(value, repair=False) is value
+    assert cp_sat_quotas.add_quotas(value) is value  # Outside _prepare, no sample.
+    assert cp_sat._prepare(value, repair=True) is value
+    assert phases == {
+        'prepare': [(49, 7), (132, 6)],
+        'prepare_setup': [(1, 1)], 'prepare_candidates': [(3, 1)],
+        'prepare_constraints': [(5, 1)], 'prepare_workload': [(7, 1)],
+        'prepare_day_pairing_and_runs': [(9, 1)], 'prepare_quotas': [(11, 1)],
+        'prepare_tail': [(13, 1)], 'prepare_other': [(132, 6)],
+    }
+
+
 @pytest.mark.cpu_budget
 @pytest.mark.parametrize('size', ['micro', 'medium', 'department', 'stress'])
 def test_scale_department(pg, size, record_property, monkeypatch):
@@ -208,9 +305,10 @@ def test_scale_department(pg, size, record_property, monkeypatch):
     phases = {}
 
     def timed(name, operation, *args, **kwargs):
-        wall, cpu = time.perf_counter(), time.process_time()
+        wall, cpu = _clocks()
         result = operation(*args, **kwargs)
-        phases.setdefault(name, []).append((time.perf_counter() - wall, time.process_time() - cpu))
+        end_wall, end_cpu = _clocks()
+        phases.setdefault(name, []).append((end_wall - wall, end_cpu - cpu))
         return result
 
     def check(data, *args, **kwargs):
@@ -230,12 +328,13 @@ def test_scale_department(pg, size, record_property, monkeypatch):
         monkeypatch.setattr(module, attribute, lambda *a, **kw: timed(phase, original, *a, **kw))
 
     instrument(cp_sat, 'generate', 'generate')
-    instrument(cp_sat, '_prepare', 'prepare')
+    _instrument_preparation(monkeypatch, phases)
     instrument(solver_summary, 'summarise', 'summary')
     monkeypatch.setattr(cp_sat, 'evaluate', check)
     monkeypatch.setattr(cp_sat, '_run_receipt', capture_receipt)
     result, effective_rules = check_outcomes(pg, size, record_property)
     assert {'generate', 'prepare', 'post_solve'} <= phases.keys()
+    assert 'prepare_candidates' in phases
     record_property('effective_rules', effective_rules)
     record_property('search_budget_seconds', result['time_limit_seconds'])
     record_property('search_seconds', result['phase_timings']['search_seconds'])

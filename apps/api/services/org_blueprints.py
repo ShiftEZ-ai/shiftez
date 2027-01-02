@@ -5,7 +5,7 @@ import hashlib
 import json
 from types import SimpleNamespace
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 
 from apps.api import models as m
 from apps.api.auth import require_catalogue_read, require_role
@@ -84,13 +84,29 @@ def compute_blueprint_drift(policy_row: dict, blueprint_row) -> dict | None:
     }
 
 
-def _load(db, actor, blueprint_id: str) -> m.OrganisationPolicyBlueprint:
-    row = db.scalar(select(m.OrganisationPolicyBlueprint).where(
+def _load(db, actor, blueprint_id: str, *, preview=False) -> m.OrganisationPolicyBlueprint:
+    query = select(m.OrganisationPolicyBlueprint).where(
         m.OrganisationPolicyBlueprint.id == blueprint_id,
         m.OrganisationPolicyBlueprint.organisation_id == actor.organisation_id,
-    ))
+    )
+    # Serialize adoption with changes so the adopter cannot commit between selecting
+    # the departments to invalidate and committing the new blueprint state.
+    row = db.scalar(query if preview else query.with_for_update())
     require(row is not None, 'NOT_FOUND', 'Policy blueprint not found', 404)
     return row
+
+
+def _refresh_adopters(db, blueprint):
+    # The shared catalogue revision also participates in saved rota checks. Only the
+    # policy list's drift metadata changes here, never the adopted scheduling rules.
+    adoption = m.PolicyBlueprintAdoption
+    adopters = select(adoption.department_id).join(
+        m.Policy, (m.Policy.id == adoption.policy_id) & (m.Policy.department_id == adoption.department_id),
+    ).where(adoption.organisation_id == blueprint.organisation_id, adoption.blueprint_id == blueprint.id,
+            m.Policy.status != 'retired')
+    db.execute(update(m.Department).where(
+        m.Department.organisation_id == blueprint.organisation_id, m.Department.id.in_(adopters),
+    ).values(blueprint_drift_revision=m.Department.blueprint_drift_revision + 1))
 
 
 def _policy_with_provenance(policy: m.Policy, adoption: m.PolicyBlueprintAdoption) -> dict:
@@ -202,6 +218,7 @@ def update_blueprint(db, actor, blueprint_id: str, value) -> dict:
     require(row.status != 'archived', 'WORKFLOW_STATE', 'Archived policy blueprints cannot be revised', 409)
     digest = content_hash(value.rule_kind, value.definition_json)
     prev_status, prev_rev, prev_hash = row.status, row.revision, row.content_hash
+    name_changed = row.name != value.name
     row.name = value.name
     row.description = value.description
     row.rule_kind = value.rule_kind
@@ -211,6 +228,8 @@ def update_blueprint(db, actor, blueprint_id: str, value) -> dict:
     row.status = 'draft'
     row.updated_by = actor.identity_id
     row.updated_at = m.now()
+    if row.published_revision is not None and (prev_status != row.status or name_changed):
+        _refresh_adopters(db, row)
     record_event(
         db, actor, 'organisation.policy_blueprint.update',
         reason=value.reason or 'Policy blueprint revised',
@@ -234,6 +253,8 @@ def publish_blueprint(db, actor, blueprint_id: str, reason: str = 'Policy bluepr
     row.published_at = now
     row.updated_by = actor.identity_id
     row.updated_at = now
+    if prev_pub_rev is not None:
+        _refresh_adopters(db, row)
     record_event(
         db, actor, 'organisation.policy_blueprint.publish',
         reason=reason,
@@ -255,6 +276,8 @@ def archive_blueprint(db, actor, blueprint_id: str, reason: str = 'Policy bluepr
     row.archived_at = now
     row.updated_by = actor.identity_id
     row.updated_at = now
+    if row.published_revision is not None:
+        _refresh_adopters(db, row)
     record_event(
         db, actor, 'organisation.policy_blueprint.archive',
         reason=reason,
@@ -297,7 +320,7 @@ def preview_adopt(db, actor, blueprint_id: str, value=None) -> dict:
     from .policies import check_policy
     require_role(actor, 'coordinator', 'admin')
     value = s.OrganisationPolicyBlueprintAdoptInput.model_validate(value or {})
-    blueprint = _load(db, actor, blueprint_id)
+    blueprint = _load(db, actor, blueprint_id, preview=True)
     require(blueprint.status == 'published', 'WORKFLOW_STATE', 'Only a published policy blueprint can be adopted', 409)
     existing = _department_policies_for(db, actor.department_id, (blueprint.id,)).get(blueprint.id, [])
     primary_pair = next(((p, a) for p, a in existing if p.status == 'active'), existing[0] if existing else None)

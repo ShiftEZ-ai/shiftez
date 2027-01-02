@@ -1070,6 +1070,14 @@ def _stamp_snapshot_dml(execution, spec, affected, updated):
                 if result.rowcount:
                     updated[key] = values.keys()
                 return result
+        # An excluded-only bulk update (e.g. blueprint drift) has no inputs to stamp. If the
+        # attributes are unloaded there is no ORM state to expire either. Savepoints still
+        # need the target identities in case a later load observes a rolled-back value.
+        if not session.in_nested_transaction() and not session.dirty and all(
+            values.keys() <= inspect(row).unloaded
+            for row in session.identity_map.values() if isinstance(row, Department)
+        ):
+            return execution.invoke_statement()
     if execution.is_insert:
         rows = parameters or []
         if isinstance(rows, dict):

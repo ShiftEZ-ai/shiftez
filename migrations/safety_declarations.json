@@ -917,6 +917,11 @@
     "review": "Adds a display-only period list with an empty default for existing memberships and older writers. Previous readers ignore the new column.",
     "sha256": "0d1f25133b5d1b4620b7c9c667415a11a76063ef5d3ec6a2a3afd3a29dce3965"
   },
+  "0201_blueprint_drift_revision": {
+    "class": "additive",
+    "review": "Adds one cache revision to departments. The zero default covers existing rows and older writers. Scheduling inputs and adopted policies are unchanged.",
+    "sha256": "600a7a76ab251cd31008ec93f572dd7341ab302ecb4a143095fcd0ed0b1f12d4"
+  },
   "0228_series_selection": {
     "class": "additive",
     "sha256": "e08ac4492d9ed6c49b537096ba0c76ae85691f59c69b7e4833bc2dd5447fb17b",

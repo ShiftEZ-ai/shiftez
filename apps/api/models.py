@@ -388,6 +388,7 @@ class Department(Record, Base):
     organisation_id: Mapped[str] = mapped_column(ForeignKey("organisations.id"), index=True)
     name: Mapped[str] = mapped_column(String(160))
     catalogue_revision: Mapped[int] = mapped_column(Integer, default=1, server_default="1")
+    blueprint_drift_revision: Mapped[int] = mapped_column(Integer, server_default="0", deferred=True)
     generation_defaults: Mapped[dict] = mapped_column(JSON, default=dict)
     wish_settings: Mapped[dict] = mapped_column(JSON, default=dict, server_default="{}")
     display_settings: Mapped[dict] = mapped_column(JSON, default=dict, server_default="{}")

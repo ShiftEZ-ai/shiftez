@@ -701,6 +701,28 @@ def test_rota_writing_workspace_requests_use_counted_path():
         assert not rota_writes(text), source
 
 
+def test_leave_preview_is_a_read_even_when_the_connection_drops(client_modules):
+    got = run_api(client_modules, r'''
+const id='A/B', input={person_ids:['p1'],kind:'recorded_leave',leave_type_id:'annual',
+  start:'2026-10-04T00:00:00Z',end:'2026-10-05T00:00:00Z'};
+const holds=()=>[api.ownSavingNow(),api.stepSaveBlock(id),api.ownUnconfirmedNow(id)];
+let drop;
+const sent=[];
+globalThis.fetch=(path,options)=>new Promise((resolve,reject)=>{
+  sent.push([path,options.method,JSON.parse(options.body)]);
+  drop=()=>reject(new TypeError('offline'));
+});
+const pending=api.previewLeave(id,input).catch(e=>e.code);
+const during=holds();
+drop();
+const outcome=await pending;
+console.log(JSON.stringify({sent,during,outcome,after:holds(),input}));
+''')
+    assert got['sent'] == [['/api/workspaces/A%2FB/leave-preview', 'POST', got['input']]]
+    assert got['during'] == got['after'] == [False, None, False]
+    assert got['outcome'] == 'READ_UNAVAILABLE'
+
+
 def test_reconcile_closures_direct_request_is_a_save_hold(client_modules):
     got = run_api(client_modules, r'''
 const J=o=>new Response(JSON.stringify(o),{headers:{'Content-Type':'application/json','X-Session-Id':'s1'}});

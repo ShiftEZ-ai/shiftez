@@ -641,7 +641,9 @@ and a desktop window narrowed below it gets the same rule at once.
   yet").
 - Duty types show the reason when a staffing change is waiting for approval. The fields show the current version.
   Rules › Duty staffing approvals shows the current and proposed values. A different authorised person can approve
-  and activate the complete version with a reason.
+  and activate the complete version with a reason. For mandatory compensation, the duty type editor and approval
+  comparison show the total rate in basis points and as a percentage of ordinary pay including base pay. Only an
+  administrator can set or explicitly clear it. The editor never suggests a rate.
 - Short codes (Places & services): a service or location may carry an optional short code by the duty type's rule (A–Z
   and 0–9, up to 6; `ShortCode` in the contracts), set in its form or in place on one row or many, with Undo; a grid
   chip says the code while its tip and accessible name keep the name, a schedule image copies the drawn grid, and a

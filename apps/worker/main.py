@@ -415,19 +415,43 @@ def duty_text(duty, zone):
 def earlier_duties(changes, zone):
     """For each duty that is `added`, the `removed` one that is the same: same words (duty_text) and place, whatever the role,
     overtime or clinics are now. None is taken twice: of several, the one that changed least goes first."""
+    from operator import itemgetter
     from apps.api.services.published_changes import DUTY_ROLES
+
+    labels = {}
+
     def words(row):
-        return duty_text(row, zone), row.get('location_id')
+        ident = id(row)
+        if ident not in labels:
+            labels[ident] = duty_text(row, zone), row.get('location_id')
+        return labels[ident]
+
     def people(row):
-        return words(row), [row.get(key) for key in DUTY_ROLES]
+        return [row.get(key) for key in DUTY_ROLES]
+
     def rest(row):
         return {key: value for key, value in row.items() if key not in (*DUTY_ROLES, 'role_on_duty')}
-    left, found = list(changes['removed']), [None] * len(changes['added'])
-    for same in (rest, people, words):
-        for at, duty in enumerate(changes['added']):
-            if found[at] is None:
-                found[at] = next((row for row in left if same(row) == same(duty)), None)
-                left = [row for row in left if row is not found[at]]
+
+    # Repeated references are one duty, distinct equal rows are separate duties. Keep their original order.
+    left = {id(row): row for row in changes['removed']}
+    added = changes['added']
+    found = [None] * len(added)
+    # Only the first pass requires equal starts. Different instants can read the same in local time.
+    for key, same in ((itemgetter('start'), rest), (words, people), (words, None)):
+        if not left or None not in found:
+            break
+        groups = {}
+        for row in left.values():
+            groups.setdefault(key(row), []).append(row)
+        for at, duty in enumerate(added):
+            if found[at] is not None or not (candidates := groups.get(key(duty))):
+                continue
+            wanted = same(duty) if same else None
+            for i, row in enumerate(candidates):
+                if same is None or same(row) == wanted:
+                    found[at] = candidates.pop(i)
+                    del left[id(row)]
+                    break
     return found
 
 

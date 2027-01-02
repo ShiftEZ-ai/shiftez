@@ -328,6 +328,63 @@ def test_a_duty_before_is_compared_with_one_duty_only():
     assert now([{**led, "location_id": "other"}], [led]) == "duty · you lead this duty"
 
 
+def test_equal_duties_cancel_one_occurrence_in_place_even_when_the_label_changed():
+    from apps.api.services.published_changes import only_changed
+    duty = dict(start="2026-10-05T08:00Z", role_on_duty="staff", segments=[{"start": "08:00"}])
+    first = {**duty, "role_on_duty": "supervisor"}
+    other = {**duty, "start": "2026-10-06T08:00Z"}
+    changed = {**duty, "segments": [{"start": "09:00"}]}
+    extra = {**other, "overtime": True}
+    change = {"removed": [changed, duty, duty, other, other], "added": [first, other, duty, extra, duty]}
+    result = only_changed(change)
+    assert result == {"removed": [changed, other], "added": [extra, duty]}
+    assert result["added"][1] is duty
+    assert result["removed"][1] is other
+
+
+def test_earlier_duties_reserve_closer_matches_first_and_consume_by_identity():
+    from apps.worker.main import earlier_duties
+    duty = dict(start="2026-10-25T00:30Z", end="2026-10-26T07:30Z", type="Night", location_id="a")
+    led = {**duty, "team_lead": True}
+    twin = led.copy()
+    taught = {**duty, "trainee_person_ids": ["t"], "segments": [{"start": duty["start"]}]}
+    # The two instants both read 01:30 when the clocks go back. Only the first pass requires equal starts.
+    later = {**duty, "start": "2026-10-25T01:30Z", "overtime": True}
+    change = {"removed": [taught, led, led, twin], "added": [
+        later, {**later, "trainee_person_ids": ["t"]}, {**duty, "role_on_duty": "staff"}, later,
+    ]}
+    first, second, third, last = earlier_duties(change, "Europe/London")
+    assert first is twin and second is taught and third is led and last is None
+
+
+def test_moved_duties_skip_unrelated_starts_and_render_each_side_once_per_stage(monkeypatch):
+    from apps.api.services.published_changes import only_changed
+    from apps.worker import main
+    scans = renders = 0
+    render = main.duty_text
+
+    class Duty(dict):
+        def items(self):
+            nonlocal scans
+            scans += 1
+            return super().items()
+
+    def counted(row, zone):
+        nonlocal renders
+        renders += 1
+        return render(row, zone)
+
+    monkeypatch.setattr(main, "duty_text", counted)
+    change = {side: [Duty(type="Clinic", start=f"2026-10-{day:02}T{hour}:00Z", end=f"2026-10-{day:02}T12:00Z")
+                     for day in range(1, 21)] for side, hour in (("removed", "08"), ("added", "09"))}
+    assert only_changed(change) == change
+    api_scans = scans
+    was, now = main.duty_changes_text(change, "UTC")
+    assert was.count("08:00–12:00") == now.count("09:00–12:00") == 20
+    assert (api_scans, scans - api_scans) == (0, 0)
+    assert renders <= 80
+
+
 def beside_a_trainee(h):
     """The staff member is a trainee on 5 October, with two who may supervise them and a colleague. Returns the published rota,
     who the two are and what gives the people of the duty with one of the two as the supervisor."""

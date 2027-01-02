@@ -5,7 +5,7 @@ import logging
 import re
 import time
 from copy import deepcopy
-from sqlalchemy import event, inspect, select, text
+from sqlalchemy import event, func, inspect, select, text
 from types import SimpleNamespace
 from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import Session as DatabaseSession
@@ -208,12 +208,27 @@ def require_workspace_command(db, actor, command):
         if 'change_list_workspaces' not in bulk:
             bulk['change_list_workspaces'] = set(db.scalars(select(m.PublicationChangeList.workspace_id).where(
                 m.PublicationChangeList.department_id == actor.department_id)))
-        hidden = set(targets) & bulk['change_list_workspaces'] or None
+        hidden = not bulk['change_list_workspaces'].isdisjoint(targets)
     else:
-        hidden = db.scalar(select(m.PublicationChangeList.id).where(
-            m.PublicationChangeList.department_id == actor.department_id,
-            m.PublicationChangeList.workspace_id.in_(targets)))
-    require(hidden is None, 'PUBLICATION_CHANGE_LIST', 'Edit published duties through their change list', 409)
+        scope = (m.PublicationChangeList.department_id == actor.department_id,
+                 m.PublicationChangeList.workspace_id.in_(targets))
+        parents = db.info.get('_request_parents')
+        workspace_id = command.payload.get('workspace_id')
+        if (command.kind in {'shift.create', 'shift.update'} and isinstance(workspace_id, str)
+                and db.info.get('workspace_actor') is actor
+                and parents is not None and (m.Workspace, workspace_id) not in parents):
+            # Each trial and the writer check both targets afresh. Start from the guard so its
+            # one row survives even when the payload workspace is invisible or missing.
+            guard = select((func.count(m.PublicationChangeList.id) > 0).label('hidden')).where(*scope).subquery()
+            hidden, workspace = db.execute(select(guard.c.hidden, m.Workspace).select_from(guard).outerjoin(
+                m.Workspace, ~guard.c.hidden & (m.Workspace.id == workspace_id)
+                & (m.Workspace.department_id == actor.department_id))).one()
+            if workspace is not None:
+                # Keep the identity map entry alive for draft()'s scoped read and edit/revision checks.
+                parents[m.Workspace, workspace.id] = workspace
+        else:
+            hidden = db.scalar(select(m.PublicationChangeList.id).where(*scope)) is not None
+    require(not hidden, 'PUBLICATION_CHANGE_LIST', 'Edit published duties through their change list', 409)
 
 
 def dispatch(db, actor, command, settings, *, github_check=None, github_export=None):

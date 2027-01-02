@@ -197,7 +197,8 @@ def test_dyn(x): pass
 """
     dynamic_est = estimate_unrecorded(dynamic_source, 44.0, 5.5)
     assert dynamic_est["cases"] == {"test_dyn": 1}
-    assert dynamic_est["seconds"] >= max(44.0 * 2.0, 20 * 5.5)
+    assert dynamic_est["seconds"] == dynamic_est["items"]["test_dyn"]
+    assert dynamic_est["items"]["test_dyn"] >= max(44.0 * 2.0, 20 * 5.5)
 
     loop_source = "def test_big():\n    for i in range(500):\n        assert i >= 0\n"
     assert estimate_unrecorded(loop_source, 44.0, 5.5)["seconds"] == pytest.approx(44.0)
@@ -251,8 +252,8 @@ def test_dyn_stacked(x, y): pass
         "test_dyn_mul": 1,
         "test_dyn_stacked": 1,
     }
-    for name, seconds in dyn_est["items"].items():
-        assert seconds >= max(44.0 * 2.0, 20 * 5.5), name
+    for name, cost in dyn_est["items"].items():
+        assert cost >= max(44.0 * 2.0, 20 * 5.5), name
     # Planning must never create bogus @1/2 slices for dynamic expressions.
     dyn_plan = plan(
         {"tests/test_dyn_composites.py": "full"},
@@ -316,7 +317,8 @@ def test_new_huge_unrecorded_test_is_not_packed_onto_full_shard():
     assert len(dyn_shards) == 1
     # Dynamic parametrize is never squeezed onto an already-full 95s shard as a ~6s file.
     assert dyn_shards[0]["full"] == [dyn_path]
-    assert dyn_shards[0]["full_seconds"] >= 190.0
+    assert dyn_shards[0]["unit_seconds"] == 0
+    assert loads(dyn_shards)[0] >= 190.0
     # Static list(range(50)) splits cleanly across shards using its proven 50 cases.
     range_args = [arg for shard in shards for arg in shard["full"] if arg.startswith(range_path)]
     assert len(range_args) > 1 and all("@" in arg for arg in range_args)

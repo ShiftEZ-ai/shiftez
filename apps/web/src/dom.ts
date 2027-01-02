@@ -230,32 +230,39 @@ function codeWords(displayName: string): {given: string[]; last: string; fam: st
   const last = w.pop()||'';
   return {given: w, last, fam: codeRules.ignoreAl ? familyStem(last) : last};
 }
+// Letters of any script (an Arabic-only name gets Arabic initials); a saved code is still A–Z and 0–9.
+const codeCharacters = (word: string) => word.toUpperCase().replace(/[^\p{L}\p{N}]/gu,'');
+function codeFromWords({given,last,fam}: ReturnType<typeof codeWords>): string {
+  if (!fam) return '';
+  return codeCharacters(given.length>=2 ? given[0][0]+given[1][0]+fam[0] : (given[0]||last)[0]+(fam[0]||'')+(fam[1]||''));
+}
 /** Automatic 3-letter person code: first + middle + family initial, or first + two family letters; no title or particle. */
 export function autoCode(displayName: string): string {
-  const {given,last,fam} = codeWords(displayName);
-  if (!fam) return '';
-  // Letters of any script (an Arabic-only name gets Arabic initials); a saved code is still A–Z and 0–9.
-  return (given.length>=2 ? given[0][0]+given[1][0]+fam[0] : (given[0]||last)[0]+(fam[0]||'')+(fam[1]||'')).toUpperCase().replace(/[^\p{L}\p{N}]/gu,'');
+  return codeFromWords(codeWords(displayName));
 }
-/** The saved-code contract's length, so an automatic code is one a person could also save. */
 /** Clash candidates in order: the base, a later family letter, a digit, then the first letter and a number as long as
  *  the contract allows (about 100,000 per initial). Lazy: a crowd of look-alike names costs only what it uses. */
-function* codeCandidates(base: string, fam: string) {
+function* codeCandidates(base: string, fam: string, nextSuffix: Map<string,number>) {
+  yield base;
   const two = base.slice(0,2);
-  yield base; for (const c of fam.slice(2)) yield two+c; for (const d of '23456789') yield two+d;
-  for (let n = 10; 1+String(n).length <= PERSON_CODE_MAX; n++) yield base[0]+n;
+  for (const c of codeCharacters(fam).slice(2)) yield two+c;
+  for (const d of '23456789') yield two+d;
+  // Each number tried is already taken or assigned now, and codes stay taken for this list.
+  const initial = base[0];
+  for (let n = nextSuffix.get(initial) ?? 10; 1+String(n).length <= PERSON_CODE_MAX; n++) {
+    nextSuffix.set(initial, n+1);
+    yield initial+n;
+  }
 }
 /** Codes for a whole department: saved codes win, then automatic codes, with clashes resolved by using a later
  * family letter (Pavel Cooper RAL, Clara Lewis RAS) and, failing that, a number. */
 export function uniqueCodes(people: {id: string; display_name?: string; short_code?: string}[]): Map<string,string> {
-  const out = new Map<string,string>(), taken = new Set<string>();
+  const out = new Map<string,string>(), taken = new Set<string>(), nextSuffix = new Map<string,number>();
   for (const p of people) if (p.short_code) { out.set(p.id, p.short_code); taken.add(p.short_code); }
   for (const p of [...people].filter(p=>!p.short_code).sort((a,b)=>String(a.display_name).localeCompare(String(b.display_name)))) {
-    const base = autoCode(p.display_name||''); if (!base) continue;
-    // The same family word autoCode used, so a clash tries every later letter of it.
-    const fam = codeWords(p.display_name||'').fam.toUpperCase().replace(/[^\p{L}\p{N}]/gu,'');
+    const words = codeWords(p.display_name||''), base = codeFromWords(words); if (!base) continue;
     let code = base;
-    if (codeRules.unique) for (const c of codeCandidates(base, fam)) if (!taken.has(c)) { code = c; break; }
+    if (codeRules.unique) for (const c of codeCandidates(base, words.fam, nextSuffix)) if (!taken.has(c)) { code = c; break; }
     out.set(p.id, code); taken.add(code);
   }
   return out;

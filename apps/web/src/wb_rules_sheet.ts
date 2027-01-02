@@ -2,7 +2,7 @@
  *  from what most clinics have that day stands out. */
 import {el,WEEKDAYS,weekOrder,typeColour,type Child} from './dom.js';
 import {countsWhole,lineFacts,validText,valuesOf,treeText,effectiveOf,type RuleLines} from './rule_catalogue.js';
-import {wbIcon} from './wb_icons.js';
+import {wbIcon} from './icons.js';
 import {cellOf,daysOf,wholeDay,bigNumber,lineState,whenShort} from './wb_rules_model.js';
 import type {RuleLine} from './generated.js';
 

@@ -9,24 +9,43 @@ import {parseTable,splitValues} from './table_text.js';
 import {bulkSettings} from './bulk.js';
 /** How names are compared when matching: case, accents, a leading # and repeated spaces do not count. */
 export const fold=(s:string)=>s.normalize('NFD').replace(/[̀-ͯ]/g,'').trim().toLowerCase().replace(/^#/,'').replace(/\s+/g,' ');
-// Tiers: an exact label, across every choice (a tag's label #name is unique even when another tag is named "#name");
-// an exact value; then a folded match (case, accents, #) (Cafe vs Café). Each tier counts only when it names ONE record:
-// two clinics called "Clinic" (or two mentors of one name) are 'ambiguous', never the first of them.
 type Chosen=Choice|'ambiguous'|undefined;
-function choose(choices:Choice[],s:string):Chosen{
-  const k=fold(s),tiers:((c:Choice)=>boolean)[]=[c=>c.label===s,c=>c.value===s,c=>c.value===s.replace(/^#/,''),c=>fold(c.label)===k||fold(c.value)===k];
-  for(const fits of tiers){const hits=choices.filter(fits);if(!hits.length)continue;return new Set(hits.map(c=>c.value)).size===1?hits[0]:'ambiguous';}
-  return undefined;
+type Tier='label'|'value'|'folded';
+type ChoiceIndexes=Map<Choice[],Partial<Record<Tier,Map<string,Chosen>>>>;
+// Each synchronous pass owns its indexes. Build only the tiers reached, and for a single cell keep only its matches.
+function choose(choices:Choice[],s:string,indexes?:ChoiceIndexes):Chosen{
+  if(!choices.length)return undefined;
+  let index=indexes?.get(choices);
+  if(indexes&&!index){index={};indexes.set(choices,index);}
+  function lookup(tier:Tier,key:string):Chosen{
+    const ready=index?.[tier];
+    if(ready)return ready.get(key);
+    const hits=new Map<string,Chosen>();
+    function add(k:string,c:Choice){
+      if(!index&&k!==key)return;
+      const first=hits.get(k);
+      if(!first)hits.set(k,c);
+      else if(first!=='ambiguous'&&first.value!==c.value)hits.set(k,'ambiguous');
+    }
+    for(const c of choices){
+      if(tier==='folded'){add(fold(c.label),c);add(fold(c.value),c);}
+      else add(c[tier],c);
+    }
+    if(index)index[tier]=hits;
+    return hits.get(key);
+  }
+  // An ambiguous tier stops the search too. A literal #name wins over the value name.
+  return lookup('label',s)??lookup('value',s)??(s.startsWith('#')?lookup('value',s.slice(1)):undefined)??lookup('folded',fold(s));
 }
 const dayWithTime=(raw:string)=>{const m=/^(.+?)[T ]\d{1,2}:\d{2}(?::\d{2}(?:\.\d+)?)?$/.exec(raw.trim());return !!m&&!!parseDay(m[1]);};
 const found=(c:Chosen):c is Choice=>!!c&&c!=='ambiguous';
 /** Why a pasted value is not read (the dialog's line note): it names several records, or none; a day with a time. */
-export const unreadWhy=(f:SheetField,raw:string)=>f.kind==='date'&&dayWithTime(raw)?'has a time: enter only the day':(f.kind==='select'?[raw.trim()]:f.kind==='multi'?splitValues(raw):[]).some(p=>choose(f.choices||[],p)==='ambiguous')
+export const unreadWhy=(f:SheetField,raw:string,indexes?:ChoiceIndexes)=>f.kind==='date'&&dayWithTime(raw)?'has a time: enter only the day':(f.kind==='select'?[raw.trim()]:f.kind==='multi'?splitValues(raw):[]).some(p=>choose(f.choices||[],p,indexes)==='ambiguous')
   ?'names more than one record (choose it in the cell)':'not recognised';
 
 /** A typed or pasted text as the field's value (null: not recognised). Dates are read day first (31/12/2026), as
  *  the shared date field reads them; choices by their name or code. */
-export function readValue(f:SheetField,raw:string):{value:unknown}|null{
+export function readValue(f:SheetField,raw:string,indexes?:ChoiceIndexes):{value:unknown}|null{
   const s=raw.trim();
   if(f.kind==='number'&&raw!==''){
     // Accept decimal numbers with optional thousands groups. Never coerce stray commas, spaces or JS literals.
@@ -38,10 +57,10 @@ export function readValue(f:SheetField,raw:string):{value:unknown}|null{
   // A last day included is stored as the day after (ends_on), as the shared date field's lastDayIncluded does.
   if(f.kind==='date'){const d=parseDay(s);if(!d)return null;if(!f.lastDay)return {value:d};const x=new Date(d+'T12:00:00Z');x.setUTCDate(x.getUTCDate()+1);return {value:x.toISOString().slice(0,10)};}
   if(f.kind==='toggle'){const yes=/^(yes|y|true|1|on)$/i.test(s);return yes||/^(no|n|false|0|off)$/i.test(s)?{value:yes}:null;}
-  if(f.kind==='select'){const c=choose(f.choices||[],s);return found(c)?{value:c.value}:null;}
+  if(f.kind==='select'){const c=choose(f.choices||[],s,indexes);return found(c)?{value:c.value}:null;}
   // Each value as the Sheet copies it (table_text joinValues): a known one by its exact name first ("#student" is the tag
   // student, kept), a new one (tags) by its own name without the "#".
-  if(f.kind==='multi'){const parts=splitValues(s),hits=parts.map(p=>choose(f.choices||[],p));
+  if(f.kind==='multi'){const parts=splitValues(s),hits=parts.map(p=>choose(f.choices||[],p,indexes));
     if(hits.includes('ambiguous'))return null;
     return hits.every(found)?{value:hits.map(c=>(c as Choice).value)}:f.creatable?{value:parts.map((p,i)=>found(hits[i])?(hits[i] as Choice).value:p.replace(/^#/,''))}:null;}
   return f.maxLength&&s.length>f.maxLength?null:{value:s};
@@ -55,8 +74,9 @@ export function lineEdits(lines:{cells:string[];row?:SheetRow}[],columns:{field:
   differs:(row:SheetRow,key:string,value:unknown)=>boolean){
   const cells=new Map<string,{row:SheetRow;f:SheetField;value:unknown;raw:string;blank:boolean}>(),clashes=new Map<number,string>(),
     said=new Map<string,Set<string>>(),named=new Map<string,number[]>();let blanks=0;
+  const indexes:ChoiceIndexes=new Map();
   lines.forEach(({cells:line,row},i)=>{if(!row)return;named.set(row.id,[...(named.get(row.id)||[]),i]);
-    for(const {field:f,cell} of columns){const raw=(line[cell]||'').trim(),blank=!raw,v=readValue(f,raw);if(!v)continue;
+    for(const {field:f,cell} of columns){const raw=(line[cell]||'').trim(),blank=!raw,v=readValue(f,raw,indexes);if(!v)continue;
       if(blank&&!clear){if(differs(row,f.key,v.value))blanks++;continue;}
       const at=JSON.stringify([row.id,f.key]),had=cells.get(at);
       if(!had)cells.set(at,{row,f,value:v.value,raw,blank});
@@ -256,7 +276,8 @@ export function pasteDialog(o:{noun:[string,string];fields:SheetField[];candidat
       reading=false;
       const keyOf=(cols:number[],cell:(c:number)=>string)=>cols.map(c=>fold(cell(c))).join('\u0001');
       if(rows&&other.length&&!matchCols.length)for(const r of rows){const k=keyOf(other,c=>o.text(r,goes[c]));index.set(k,[...(index.get(k)||[]),r]);}
-      lines=data.map(cells=>{const bad=goes.flatMap((key,c)=>uses[c]==='value'&&cells[c]?.trim()&&!readValue(by.get(key)!,cells[c])?[`${by.get(key)!.label}: “${cells[c]||''}” ${unreadWhy(by.get(key)!,cells[c]||'')}`]:[]);
+      const indexes:ChoiceIndexes=new Map();
+      lines=data.map(cells=>{const bad=goes.flatMap((key,c)=>uses[c]==='value'&&cells[c]?.trim()&&!readValue(by.get(key)!,cells[c],indexes)?[`${by.get(key)!.label}: “${cells[c]||''}” ${unreadWhy(by.get(key)!,cells[c]||'',indexes)}`]:[]);
         let found:SheetRow[]=[];
         if(matchCols.length){const sets=matchCols.map((c,n)=>new Set(said[n]?.get((cells[c]||'').trim())||[]));
           found=[...sets[0]].filter(id=>sets.every(x=>x.has(id))).map(id=>byId.get(id)).filter((r):r is SheetRow=>!!r)
@@ -278,6 +299,7 @@ export function pasteDialog(o:{noun:[string,string];fields:SheetField[];candidat
       if(!reads.current(mine))return;
       reading=false;
       const labels=new Map(by.get(n||'')?.choices?.map(x=>[x.value,x.label]));
+      const indexes:ChoiceIndexes=new Map();
       lines=data.map((cells,i)=>{const values:Record<string,unknown>=source?{kind:'recorded_leave'}:{},bad:string[]=[];
         const fileRow=(grid?gridTable:table)?.rows[i];
         const code=grid?(cells[1]||''):'';
@@ -287,9 +309,9 @@ export function pasteDialog(o:{noun:[string,string];fields:SheetField[];candidat
         for(const f of fieldsNow()){if(f.key===n)continue;const col=goes.indexOf(f.key),raw=grid&&f.key==='leave_type_id'?(mappedCodes.get(code)||''):
           col>=0?cells[col]||'':every.get(f.key)||'';
           if(col>=0&&fileRow?.problems[col]){bad.push(`${f.label}: ${fileRow.problems[col]}`);continue;}
-          const v=readValue(f,raw);
+          const v=readValue(f,raw,indexes);
           if(!v)bad.push(grid&&f.key==='leave_type_id'?'Code not matched.':source&&f.key==='leave_type_id'&&raw.trim()?
-            'No leave type named like this.':`${f.label}: ${raw.trim()?`“${raw}” ${unreadWhy(f,raw)}`:'required'}`);
+            'No leave type named like this.':`${f.label}: ${raw.trim()?`“${raw}” ${unreadWhy(f,raw,indexes)}`:'required'}`);
           // A blank optional value is left to the record's own default.
           else if(v.value!==null)values[f.key]=v.value;}
         if(source&&values.start&&values.end&&String(values.start)>=String(values.end))bad.push('Until must be on or after From.');

@@ -9,6 +9,7 @@ from dataclasses import replace
 from types import SimpleNamespace
 
 from sqlalchemy import func, or_, select
+from sqlalchemy.orm import defer
 
 from apps.api import live
 from apps.api import models as m
@@ -18,7 +19,7 @@ from apps.api.errors import require
 from apps.api.schema import require_current_schema
 from apps.api.serialization import json_value
 from packages.contracts import schemas as s
-from packages.domain.time import aware
+from packages.domain.time import aware, zone_info
 
 from . import billing, invoices
 from .audit_log import command_event
@@ -30,6 +31,7 @@ PERMISSION = 'platform.organisations'
 CREATED, PAUSED, REACTIVATED = 'organisation.create', 'organisation.pause', 'organisation.reactivate'
 PAYMENT = 'organisation.payment.record'
 EVENTS = (CREATED, PAUSED, REACTIVATED, 'account.resend')
+WITHOUT_PAUSE_REASON = defer(m.Organisation.paused_reason, raiseload=True)
 
 
 def _first_admins(db, organisation_ids):
@@ -47,20 +49,70 @@ def _first_admins(db, organisation_ids):
             for organisation, ident in invited.items() if ident in accounts}
 
 
+def _sign_ins(db, organisations):
+    """Count current people and find the last sign-in by an eligible identity in each organisation."""
+    from scripts.system_command import MAINTENANCE_ISSUER
+    from .access import SWAP_AUTOMATION_ISSUER
+
+    moment = m.now()
+    by_day = {}
+    for row in organisations:
+        if row.paused_at is None:
+            day = moment.astimezone(zone_info(row.timezone)).date()
+            by_day.setdefault(day, []).append(row.id)
+    if not by_day:
+        return {}
+
+    # The same live holders as access.live_role_holder, batched by local date for this page.
+    D, B = m.Department, m.RoleBinding
+    current = or_(*(
+        D.organisation_id.in_(ids) & (B.starts_on <= day) & or_(B.ends_on.is_(None), B.ends_on > day)
+        for day, ids in by_day.items()))
+    eligible = (select(D.organisation_id, B.identity_id, m.Identity.person_id)
+                .join(B, B.department_id == D.id).join(m.Identity, m.Identity.id == B.identity_id)
+                .outerjoin(m.Account, m.Account.identity_id == B.identity_id)
+                .where(current, B.revoked.is_(False), m.Identity.disabled.is_(False),
+                       m.Identity.issuer.not_in([SWAP_AUTOMATION_ISSUER, MAINTENANCE_ISSUER]),
+                       or_(m.Account.id.is_(None), m.Account.accepted_at.is_not(None))).distinct().cte())
+    # One row per identity above. Collapse aliases, keeping each unlinked identity separate.
+    people = func.count(eligible.c.person_id.distinct()) + func.count().filter(eligible.c.person_id.is_(None))
+    counts = select(eligible.c.organisation_id, people.label('people')).group_by(eligible.c.organisation_id).subquery()
+
+    query = (select(D.organisation_id, counts.c.people, func.max(_latest_sign_in(eligible)).label('last'))
+             .join(counts, counts.c.organisation_id == D.organisation_id)
+             .group_by(D.organisation_id, counts.c.people))
+    return {row.organisation_id: row for row in db.execute(query)}
+
+
+def _latest_sign_in(eligible):
+    """Use the department/action/time index newest first. Session pruning leaves this evidence intact."""
+    D, E = m.Department, m.AuditEvent
+    identity = E.detail['identity_id'].as_string()
+    held = select(eligible.c.identity_id).where(
+        eligible.c.organisation_id == D.organisation_id, eligible.c.identity_id == E.actor_id).correlate(D, E)
+    # Legacy session events predate the audit envelope. A context switch is not a fresh authentication.
+    return (select(E.created_at).where(
+        E.department_id == D.id, E.action == 'auth.sign_in', held.exists(),
+        E.support_grant_id.is_(None), E.impersonator_id.is_(None),
+        or_(E.organisation_id.is_(None), E.organisation_id == D.organisation_id),
+        or_(E.outcome.is_(None), E.outcome == 'success'),
+        or_(E.target_type.is_(None), E.target_type == 'session'),
+        or_(identity.is_(None), identity == E.actor_id),
+        E.detail['context_switch'].as_boolean().is_not(True))
+        .order_by(E.created_at.desc()).limit(1).correlate(D).scalar_subquery())
+
+
 def _rows(db, actor, organisations):
     ids = [row.id for row in organisations]
-    D, B, today = m.Department, m.RoleBinding, m.now().date()
+    D = m.Department
     departments = dict(db.execute(select(D.organisation_id, func.count()).where(D.organisation_id.in_(ids))
                                   .group_by(D.organisation_id)).all())
-    sign_ins = {row.organisation_id: row for row in db.execute(select(
-        D.organisation_id, func.count(m.Identity.id.distinct()).label('people'),
-        func.max(m.Identity.last_sign_in_at).label('last'))
-        .join(B, B.department_id == D.id).join(m.Identity, m.Identity.id == B.identity_id).where(
-            D.organisation_id.in_(ids), B.revoked.is_(False), m.Identity.disabled.is_(False),
-            or_(B.ends_on.is_(None), B.ends_on > today)).group_by(D.organisation_id))}
+    sign_ins = _sign_ins(db, organisations)
     admins = _first_admins(db, ids)
     return [s.PlatformOrganisation.model_validate(json_value({
-        **{key: getattr(row, key) for key in ('id', 'name', 'timezone', 'week_start', 'paused_reason')},
+        **{key: getattr(row, key) for key in ('id', 'name', 'timezone', 'week_start')},
+        # A pause receipt can still have the raw reason in memory. Only the organisation's audit shows it.
+        'paused_reason': None,
         **{key: aware(value) if (value := getattr(row, key)) else None for key in ('created_at', 'paused_at')},
         'departments': departments.get(row.id, 0),
         'sign_ins': sign_ins[row.id].people if row.id in sign_ins else 0,
@@ -79,7 +131,7 @@ def listing(db, actor, settings=None, *, search=None, cursor=None, limit=None):
     limit = limit or s.PLATFORM_ORGANISATION_LIMITS['page']
     require(1 <= limit <= s.PLATFORM_ORGANISATION_LIMITS['page'], 'INVALID_LIMIT', 'Page size is out of range', 422)
     page, next_cursor = name_page(db, m.Organisation, kind='organisations', search=search, cursor=cursor,
-                                  limit=limit, settings=settings, full_rows=True)
+                                  limit=limit, settings=settings, row_loader=WITHOUT_PAUSE_REASON)
     count_query = select(func.count()).select_from(m.Organisation)
     if search:
         count_query = count_query.where(name_matches(m.Organisation.name, search))
@@ -87,7 +139,7 @@ def listing(db, actor, settings=None, *, search=None, cursor=None, limit=None):
 
 
 def _found(db, organisation_id, *, lock=False):
-    query = select(m.Organisation).where(m.Organisation.id == organisation_id)
+    query = select(m.Organisation).options(WITHOUT_PAUSE_REASON).where(m.Organisation.id == organisation_id)
     row = db.scalar(query.with_for_update() if lock else query)
     require(row is not None, 'NOT_FOUND', 'Organisation not found', 404)
     return row
@@ -98,7 +150,7 @@ def detail(db, actor, organisation_id, settings):
     organisation = _found(db, organisation_id)
     E = m.AuditEvent
     first = _first_admins(db, [organisation.id]).get(organisation.id, {}).get('identity_id')
-    events = db.execute(select(E.id, E.action, E.reason, E.created_at)
+    events = db.execute(select(E.id, E.action, E.created_at)
         .join(m.Department, m.Department.id == E.department_id)
         # Only what happened here: an administrator's own resend to a colleague is not the platform's to read.
         .where(m.Department.organisation_id == organisation.id, E.action.in_(EVENTS),
@@ -133,7 +185,8 @@ def _write(engine, authorise, organisation_id, operation, correlation_id):
         require_current_schema(db)
         actor = authorise(db)
         require_permission(actor, PERMISSION)
-        bind_organisation(db, organisation_id)
+        if organisation_id is not None:
+            bind_organisation(db, organisation_id)
         return operation(db, actor)
     return retry_write(engine, run, context={'correlation_id': correlation_id})
 
@@ -147,9 +200,10 @@ def create(engine, authorise, value, settings, correlation_id):
     def operation(db, actor):
         from .accounts import invite
         db.info.pop('one_time_link', None)  # a retried attempt starts without the last one's link
-        made = db.get(m.Organisation, value.id)
+        made = db.get(m.Organisation, value.id, options=[WITHOUT_PAUSE_REASON])
         if made is not None:
             # The same request again: say what it made, and change nothing.
+            bind_organisation(db, made.id)
             maker = db.scalar(select(m.AuditEvent.actor_id).join(
                 m.Department, m.Department.id == m.AuditEvent.department_id).where(
                 m.Department.organisation_id == made.id, m.AuditEvent.action == CREATED))
@@ -171,7 +225,8 @@ def create(engine, authorise, value, settings, correlation_id):
         _audit(db, actor.identity_id, department, CREATED, value.reason, correlation_id, target_label=organisation.name,
                first_admin_identity_id=result['record']['id'])
         return _changed(db, actor, organisation)
-    return _write(engine, authorise, value.id, operation, correlation_id)
+    # Provisioning resolves installation defaults before binding. Replays bind only to the prior result.
+    return _write(engine, authorise, None, operation, correlation_id)
 
 
 def change_state(db, actor_id, organisation_id, paused, reason, correlation_id, *, billed=None, **detail):
@@ -208,6 +263,19 @@ def set_paused(engine, authorise, organisation_id, paused, reason, settings, cor
                     'Give an administrator of another organisation a password account first, then pause it', 409)
         return _changed(db, actor, organisation)
     return _write(engine, authorise, organisation_id, operation, correlation_id)
+
+
+def entitlements(engine, authorise, organisation_id):
+    """Authenticate in the operator's own organisation before opening the target's read snapshot."""
+    from .organisation_usage import entitlement_snapshot
+    with transaction(engine) as db:
+        actor = authorise(db)
+        require_permission(actor, PERMISSION)
+        require(actor.support_grant_id is None and actor.agent_grant_id is None,
+                'FORBIDDEN', 'An operator session is required', 403)
+        _found(db, organisation_id)
+    with transaction(organisation_engine(engine, organisation_id), snapshot=True) as db:
+        return entitlement_snapshot(db, _found(db, organisation_id))
 
 
 def billing_account(engine, authorise, organisation_id):

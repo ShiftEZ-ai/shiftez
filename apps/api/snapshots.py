@@ -562,27 +562,29 @@ def day_shift_records(db, query):
 
     rows = db.execute(query.with_only_columns(
         S.id, S.workspace_id, instant(S.start), instant(S.end), S.cancelled, S.assignment_type_id,
-        cast(S.type_snapshot, Text), cast(S.series_snapshot, Text))).all()
+        cast(S.type_snapshot, Text), cast(S.series_snapshot, Text),
+        select(C.id).where(active_closure_links(C.shift_id == S.id)).exists())).all()
     if not rows:
         return []
     workspaces = {row[1] for row in rows}
     options = {'shift_workspace_id': next(iter(workspaces))} if len(workspaces) == 1 else {}
     people = defaultdict(list)
-    linked = query.order_by(None).execution_options(**options)
-    for ident, shift_id, person_id, start, end, segments, reason in db.execute(linked.join(A, A.shift_id == S.id).with_only_columns(
-            A.id, A.shift_id, A.person_id, instant(A.start), instant(A.end), cast(A.segments, Text), A.override_reason)):
+    for ident, shift_id, person_id, start, end, segments, reason in db.execute(
+            query.order_by(None).join(A, A.shift_id == S.id).with_only_columns(
+                A.id, A.shift_id, A.person_id, instant(A.start), instant(A.end), cast(A.segments, Text), A.override_reason)
+            .execution_options(**options)):
         people[shift_id].append({'id': ident, 'person_id': person_id, 'start': parsed(start), 'end': parsed(end),
                                  'segments': [] if segments == '[]' else document(segments), 'override_reason': reason})
     by_person = itemgetter('person_id')
     for assigned in people.values():
         assigned.sort(key=by_person)
-    closing = set(db.scalars(linked.join(C, active_closure_links(C.shift_id == S.id)).with_only_columns(S.id)))
-    closed = capacity_slot_closures(db, closing) if closing else {}
+    with_closures = [row[0] for row in rows if row[-1]]  # A rota without any costs no other statement.
+    closed = capacity_slot_closures(db, with_closures) if with_closures else {}
     return [{'id': ident, 'workspace_id': workspace_id, 'start': parsed(start), 'end': parsed(end), 'cancelled': cancelled,
              'assignment_type_id': type_id, 'type_snapshot': shown_type(typ),
              'series_snapshot': None if series is None else document(series), 'participants': people[ident],
              **({'capacity_slot_closures': closed[ident]} if ident in closed else {})}
-            for ident, workspace_id, start, end, cancelled, type_id, typ, series in rows]
+            for ident, workspace_id, start, end, cancelled, type_id, typ, series, _ in rows]
 
 
 # Beside the sessions of an edit's stored pre-state, for Undo only: {closure id: its written reason}.

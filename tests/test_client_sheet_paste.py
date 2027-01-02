@@ -57,6 +57,29 @@ def test_a_required_value_is_never_cleared(client_modules):
     assert paste(client_modules, [("a", [""])], ["name"], clear=True)["edits"] == []
 
 
+def test_choice_tiers_and_ambiguity_are_local_to_each_list_and_pass(client_modules):
+    run(client_modules, r"""
+const {lineEdits}=await mod('sheet_paste.js');
+const choices=[['Label','a'],['Other','Label'],['Hash','#id'],['Plain','id'],['Exact','code'],
+  ['Café','x'],['Cafe','y'],['Two','1'],['Two','2'],['Two','Two'],['North  Bay','n'],['North Bay','n'],
+  ['Same','same'],['Same','same'],['Folded','z'],['Alias','folded']].map(([label,value])=>({label,value}));
+const select={key:'mentor',kind:'select',choices},multi={key:'tags',kind:'multi',creatable:true,choices};
+const other={key:'other',kind:'select',choices:[{label:'Label',value:'different'}]};
+const read=(fields,cells)=>lineEdits(cells.map((line,i)=>({row:{id:String(i)},cells:line})),
+  fields.map((field,cell)=>({field,cell})),false,()=>true).edits.map(e=>[e.row.id,e.key,e.value]);
+assert.deepEqual(read([select,multi,other],[
+  ['Label','Label; #new; Label','Label'],['#id','##id; #code'],['Cafe','CAFE'],['CAFE','Two'],
+  ['Two','FoLDeD'],['north bay','Same; SAME'],['unknown','Café; Cafe'],['ID','unknown']
+]),[
+  ['0','mentor','a'],['0','tags',['a','new','a']],['0','other','different'],
+  ['1','mentor','#id'],['1','tags',['#id','code']],['2','mentor','y'],
+  ['5','mentor','n'],['5','tags',['same','same']],['6','tags',['x','y']],['7','tags',['unknown']]
+]);
+choices[0].value='changed';
+assert.deepEqual(read([select],[['Label']]),[['0','mentor','changed']]);
+""")
+
+
 def test_a_sheet_with_blanks_changes_only_the_filled_cells(client_modules):
     lines = [(f"r{n}", [str(200 + n) if n < 25 else ""]) for n in range(40)]
     kept = paste(client_modules, lines, ["pager"])
@@ -138,6 +161,34 @@ const bar=grid=>grid.querySelector('.stage-bar');
 """
 
 
+def test_grid_paste_reads_choices_once_per_tier_and_refreshes_them_for_the_next_paste(client_modules):
+    run(client_modules, SHEET + r"""
+// Count visits to an unused choice so redisplaying the staged labels does not affect the count.
+let reads=0;
+const mentors=[{label:'Café',value:'first'},{label:'Other',value:'code'},{label:'Same',value:'a'},
+  {label:'Same',value:'b'},{get label(){reads++;return 'Unused';},value:'unused'}];
+const clinics=[{label:'North',value:'n'},{label:'Café',value:'south'}];
+bulk.setBulkContext({...bulk.bulkContext(),choices:(_,key)=>key==='mentor_id'?mentors:key==='service_ids'?clinics:undefined});
+const rows=people(6).reverse();rows[0].mentor_id='a';
+const grid=sheetGrid({collection:'mentorships',table:'mentorships',rows,columns:['mentor_id','service_ids'],refresh(){}});
+main.append(grid);
+const changes=()=>stagedItems('mentorships').items.map(i=>[i.target_id,...i.changes.map(c=>c.value)]);
+pasteAt(grid,0,1,'Café\tnorth; Café\nCafé\n#first\nSame\ncafe\n#b');
+assert.deepEqual(changes(),[['p5','first',['n','south']],['p4','first'],['p3','first'],['p1','first'],['p0','b']]);
+assert.ok(reads<=2,String(reads)); // exact labels and folded names
+mentors[0]={label:'Café',value:'updated'};
+fire(cellOf(grid,0,1),'keydown',{key:'ArrowDown',ctrlKey:true,shiftKey:true});
+reads=0;
+pasteAt(grid,5,1,'cafe');
+assert.equal(changes().length,6);
+assert.ok(changes().every(([,mentor])=>mentor==='updated'));
+assert.ok(reads<=2,String(reads));
+// Returning one cell to its saved value removes only that staged edit.
+pasteAt(grid,0,1,'a');
+assert.deepEqual(changes()[0],['p5',['n','south']]);
+}""")
+
+
 def test_a_paste_fills_the_rows_that_are_not_drawn_and_preview_shows_them_all(client_modules):
     """A list in an order of its own (filtered, sorted): the values follow that order, past the drawn hundred."""
     run(client_modules, SHEET + r"""
@@ -192,19 +243,66 @@ assert.deepEqual(copy(),rows.slice(0,2).map(r=>r.display_name));assert.match(doc
 }""")
 
 
-WINDOW = FORM + r"""{
+PASTE_FORM = FORM + r"""{
 // The fake page reads button[type=submit] as any button.
 const plain=N.prototype.matches;N.prototype.matches=function(s){return s==='button[type=submit]'?this.tagName==='BUTTON'&&this.getAttribute('type')==='submit':plain.call(this,s);};
 const {pasteDialog}=await mod('sheet_paste.js');
-let staged=[];
-const rows=['1','2','3'].map(n=>({id:'p'+n,revision:1,staff_number:n,pager:'10'+n}));
-pasteDialog({noun:['person','people'],title:r=>'Person '+r.staff_number,candidates:async()=>rows,text:(r,k)=>String(r[k]??''),
-  fields:[{key:'staff_number',label:'Staff number',kind:'text',editable:false},{key:'pager',label:'Pager',kind:'text',editable:true}],
-  differs:(r,k,v)=>(r[k]??null)!==(v??null),stage:list=>{staged=list.map(e=>[e.row.id,e.value]);}});
+"""
+PASTE_ACTIONS = r"""
 await settle();const dialog=document.querySelector('form'),stage=()=>dialog.querySelector('button[type=submit]');
 const fill=async text=>{const box=dialog.querySelector('textarea');box.value=text;box.dispatchEvent(new Event('input',{bubbles:true}));await tick(150);await settle();};
 const send=async()=>{dialog.dispatchEvent(new Event('submit',{bubbles:true,cancelable:true}));await settle();};
 """
+WINDOW = PASTE_FORM + r"""
+let staged=[];
+const rows=['1','2','3'].map(n=>({id:'p'+n,revision:1,staff_number:n,pager:'10'+n}));
+const pager={key:'pager',label:'Pager',kind:'text',editable:true};
+pasteDialog({noun:['person','people'],title:r=>'Person '+r.staff_number,candidates:async()=>rows,text:(r,k)=>String(r[k]??''),
+  fields:[{key:'staff_number',label:'Staff number',kind:'text',editable:false},pager],
+  differs:(r,k,v)=>(r[k]??null)!==(v??null),stage:list=>{staged=list.map(e=>[e.row.id,e.value]);}});
+""" + PASTE_ACTIONS
+
+
+def test_added_rows_use_current_choices_after_failed_and_interrupted_matches(client_modules):
+    run(client_modules, PASTE_FORM + r"""
+const mentors=[{label:'Team A',value:'original'}],pending=hold();
+let created;
+pasteDialog({noun:['record','records'],fields:[],candidates:async()=>[],add:{
+  fields:[{key:'person',label:'Person',kind:'select'},{key:'mentor',label:'Mentor',kind:'select',choices:mentors}],
+  named:'person',resolve:async ([line])=>{
+    if(line==='slow')return pending.promise;
+    if(line==='error')throw new Error('Cannot match');
+    return [{line,ids:[line]}];
+  },create:async records=>{created=records;}}});
+""" + PASTE_ACTIONS + r"""
+const read=name=>fill('Person\tMentor\n'+name+'\tteam a');
+await read('first');assert.equal(stage().textContent,'Review 1 new row');
+await read('error');assert.ok(stage().disabled);assert.match(dialog.textContent,/Cannot match/);
+await read('slow');assert.ok(stage().disabled);
+mentors[0]={label:'Team A',value:'current'};
+await read('last');assert.equal(stage().textContent,'Review 1 new row');
+pending.send([{line:'slow',ids:['obsolete']}]);await settle();
+await send();assert.deepEqual(created,[{person:'last',mentor:'current'}]);
+}""")
+
+
+def test_choice_reads_scale_with_the_list_even_for_unread_pasted_lines(client_modules):
+    run(client_modules, WINDOW + r"""
+let reads=0;
+const options=Array.from({length:100},(_,i)=>({get label(){reads++;return 'Team '+i;},value:'t'+i}));
+Object.assign(pager,{kind:'multi',choices:options});
+const header='Staff number\tPager\n';
+await fill(header+Array.from({length:100},(_,i)=>'1\tmissing '+i).join('\n')+'\n2\tteam 3\n3\tTeam 4');
+assert.equal(stage().textContent,'Stage 2 changes');
+assert.match(dialog.textContent,/not recognised/);
+// Count catalogue visits instead of timing the machine. Validation and preview each read labels and folded names.
+assert.ok(reads<=4*options.length,String(reads));
+options[3]={label:'Team 3',value:'updated'};
+await fill(header+'2\tteam 3\n3\tTeam 4');
+assert.equal(stage().textContent,'Stage 2 changes');
+options[4]={label:'Team 4',value:'latest'};
+await send();assert.deepEqual(staged,[['p2',['updated']],['p3',['latest']]]);
+}""")
 
 
 def test_the_paste_window_leaves_a_saved_value_under_a_blank_cell(client_modules):

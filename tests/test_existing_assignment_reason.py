@@ -35,6 +35,79 @@ def test_an_untargeted_reason_on_an_unchanged_session_is_never_lost(h):
     assert changes(h, w) == before and h.detail(w)['shifts'] == shifts
 
 
+def test_a_note_on_an_unchanged_session_without_a_conflict_says_that_nobody_got_an_exception(h):
+    w, shift, value = assigned(h)
+    command = {'kind': 'shift.update', 'expected_revision': w['revision'], 'payload': value}
+    trial = h.client('coordinator').post('/api/planner/preview', json=command)
+    assert trial.status_code == 200, trial.text
+    saved = h.command('coordinator', 'shift.update', value, revision=w['revision'])
+    for reply in (trial.json(), saved):
+        assert reply['override_applied'] is False and 'No person' in reply['override_notice']
+    assert trial.json()['impact']['changes'] == [] and REASON not in trial.text
+    assert changes(h, w)[-1][1] == REASON
+    assert all(p['override_reason'] is None for p in h.detail(w)['shifts'][0]['participants'])
+    history = h.get('coordinator', f"/api/workspaces/{w['id']}/shifts/{shift['id']}/history")
+    assert not any('Reason for' in text for entry in history['entries'] for text in entry['changes'])
+
+
+@pytest.mark.parametrize('worker', [False, True])
+def test_a_preview_refuses_an_untargeted_reason_while_somebody_has_a_conflict(h, worker):
+    from apps.worker.main import process_one
+    from tests.test_planner_preview_async import enqueue
+    w, _, value = assigned(h)
+    availability(h, h.seed['people'][0], 'approved_leave')
+    command = {'kind': 'shift.update', 'expected_revision': w['revision'], 'payload': value}
+    if worker:
+        queued, _ = enqueue(h, w, command=command)
+        assert process_one(h.app.state.engine)
+        job = h.get('coordinator', '/api/jobs/' + queued['job']['id'])['job']
+        assert (job['status'], job['error_code']) == ('failed', 'EDIT_INVALID')
+    else:
+        refused = h.client('coordinator').post('/api/planner/preview', json=command)
+        assert refused.status_code == 422 and 'one person' in refused.json()['error']['message']
+
+
+def test_a_worker_preview_admits_the_reasoned_replacement_that_the_save_admits(h):
+    """The preview enforces its check after the trial ended; it must still know whom the reason was given for."""
+    from apps.worker.main import process_one
+    from tests.test_planner_preview_async import enqueue
+    from tests.test_replace_person_admission import (FRIDAY, MONDAY, THURSDAY, TUESDAY, WEDNESDAY, WEEKLY, replacing, rota,
+                                                     save, session)
+    old, new = h.seed['people'][:2]
+    w, (first, *_) = rota(h, (MONDAY, [old]), (TUESDAY, [old]), (WEDNESDAY, [old]), (THURSDAY, [new]), (FRIDAY, [new]))
+    h.policy(WEEKLY, exception=True)
+    w = h.refresh_draft_baseline(w)
+    command = replacing(w, session(h, w, first), old, new, REASON)
+    queued, _ = enqueue(h, w, command=command)
+    assert process_one(h.app.state.engine)
+    job = h.get('coordinator', '/api/jobs/' + queued['job']['id'])['job']
+    assert job['status'] == 'succeeded' and job['result']['override_applied'] is True
+    assert REASON not in json.dumps(job['result'])
+    saved = save(h, command)
+    assert saved['override_applied'] is True and 'override_notice' not in saved
+
+
+def test_a_reason_for_a_new_person_never_admits_a_new_conflict_of_a_colleague(h):
+    from tests.test_replace_person_admission import MONDAY, TUESDAY, WEEKLY, rota, session
+    new, colleague = h.seed['people'][:2]
+    w, (target_id, _) = rota(h, (MONDAY, [colleague]), (TUESDAY, [colleague], 1))
+    # Moving the Monday session to the second place gives the colleague a second duty there.
+    h.policy(WEEKLY, {'person_id': colleague, 'location_id': h.seed['locations'][1]}, exception=True)
+    availability(h, new, 'approved_leave', '2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00')
+    shift = session(h, w, target_id)
+    before = changes(h, w)
+    value = payload(h, w, shift, start=shift['start'], end=shift['end'], people=[new, colleague], override_reason=REASON)
+    refused = h.command('coordinator', 'shift.update', dict(value, location_id=h.seed['locations'][1]),
+                        revision=w['revision'], status=422)['error']
+    assert refused['code'] == 'PERSON_UNAVAILABLE'
+    assert {(f['code'], f['person_id']) for f in refused['details']['findings']} == {('MAX_DUTIES', colleague)}
+    assert changes(h, w) == before and session(h, w, target_id) == shift
+    # The same reason admits the new person where the colleague gets no new conflict.
+    h.command('coordinator', 'shift.update', value, revision=w['revision'])
+    assert {p['person_id']: p['override_reason'] for p in session(h, w, target_id)['participants']} == {
+        new: REASON, colleague: None}
+
+
 def test_edit_note_does_not_silently_excuse_anyone_or_hide_the_result(h):
     w, shift, value = assigned(h)
     value['participants'][0]['team_lead'] = True

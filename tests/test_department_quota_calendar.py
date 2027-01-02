@@ -224,6 +224,7 @@ def test_migration_preserves_existing_departments_without_choosing_a_calendar(tm
                                     {'id': seed['department_id']}).mappings().one())
             assert after.pop('operating_calendar_id') is None
             assert after.pop('catalogue_revision') == 1
+            assert after.pop('blueprint_drift_revision') == 0
             assert after.pop('policy_retire_approvals_required') == 1
             assert after.pop('ai_enabled') == 0
             assert after.pop('score_check_enabled') == 0

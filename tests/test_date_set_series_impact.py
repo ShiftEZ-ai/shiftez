@@ -469,9 +469,103 @@ def test_past_ancestor_baseline_change_invalidates_third_week_review(h):
     late = linked(h, middle)
     result = preview(h, cmd)
     impact, = result['impacts']
-    assert impact['workspace_id'] == late['id'] and 'date_effect_counts' in impact
+    assert impact['workspace_id'] == late['id'] and impact['date_effects'] == []
     with transaction(h.app.state.engine, write=True) as db:
         workspace = db.get(m.Workspace, early['id'])
         capture_draft_baseline(db, workspace, h.seed['identities']['coordinator'])
         assert workspace.revision == early['revision']
     assert apply(h, cmd, result['source_fingerprint'], 409)['error']['code'] == 'STALE_PREVIEW'
+
+
+@pytest.mark.parametrize('past', [False, True])
+def test_untouched_or_past_predecessor_keeps_details_for_its_editor(h, editor, past):
+    from .unit_seed import fast_shift, fast_workspace
+
+    dates = date_set(h, '2026-10-30', '2026-10-30')
+    early = (fast_shift(h, fast_workspace(h, 'Past period', '2026-09-20', '2026-09-27'),
+                        '2026-09-21T08:00:00+02:00', '2026-09-21T12:00:00+02:00')['workspace'] if past else h.workspace())
+    late = materialise(h, pattern(h, usual_assignees_fixed=False, suspend_default_date_set_ids=[dates['id']]),
+                       linked(h, early))
+    with read_only_preview(h):
+        impact, = preview(h, move(dates, '2026-10-14'), editor)['impacts']
+    assert impact['workspace_id'] == late['id'] and 'date_effect_counts' not in impact
+    effect, = impact['date_effects']
+    assert (effect['occurrence_on'], effect['action']) == ('2026-10-14', 'suspend')
+    assert 'proposed_validation' in impact and h.seed['people'][0] in impact['date_people']
+
+
+@pytest.mark.parametrize('limit', ['sandbox', 'person'])
+def test_predecessor_outside_the_editors_reach_still_hides_details(h, editor, limit, monkeypatch):
+    from apps.api import baseline_manifest
+    from .test_planning_groups_drafts import private
+    from .unit_seed import fast_shift, fast_workspace
+
+    dates = date_set(h, '2026-10-30', '2026-10-30')
+    if limit == 'sandbox':
+        draft = private(h, starts_on='2026-09-20', ends_on='2026-09-27')
+        early = h.command('coordinator', 'workspace.share', {'reason': 'Share'}, draft['id'], draft['revision'])['workspace']
+    else:
+        hidden, people = h.seed['people'][1], baseline_manifest._visible_people
+        early = fast_shift(h, fast_workspace(h, 'Past period', '2026-09-20', '2026-09-27'),
+                           '2026-09-21T08:00:00+02:00', '2026-09-21T12:00:00+02:00', people=[hidden])['workspace']
+        monkeypatch.setattr(baseline_manifest, '_visible_people', lambda db, actor: people(db, actor) - {hidden})
+    materialise(h, pattern(h, usual_assignees_fixed=False, suspend_default_date_set_ids=[dates['id']]), linked(h, early))
+    with read_only_preview(h):
+        impact, = preview(h, move(dates, '2026-10-14'), editor)['impacts']
+    assert impact['date_effect_counts'] == {'suspend': 1}
+    assert not impact.keys() & {'date_effects', 'date_people', 'proposed_validation'}
+
+
+def test_restored_predecessor_duty_shows_a_rolling_breach_in_the_later_draft(h, editor):
+    from .unit_seed import fast_shift
+
+    dates = date_set(h, '2026-10-05', '2026-10-05')
+    h.policy({'kind': 'max_duties', 'maximum': 1, 'window': 'rolling', 'window_days': 7})
+    early = materialise(h, template(h, definition={'timezone': 'Etc/GMT-2', 'anchor': '2026-10-04',
+        'days': [{'weekday': 0, 'start_time': '08:00', 'end_time': '12:00'}], 'service_ids': [h.seed['services'][0]],
+        'default_person_ids': [h.seed['people'][0]], 'usual_assignees_fixed': False,
+        'excluded_date_set_ids': [dates['id']]}))
+    late = fast_shift(h, linked(h, early), '2026-10-11T08:00:00+02:00', '2026-10-11T12:00:00+02:00')['workspace']
+    with read_only_preview(h):
+        result = preview(h, move(dates, entries=[]), editor)
+    impacts = {i['workspace_id']: i for i in result['impacts']}
+    effect, = impacts[early['id']]['date_effects']
+    assert (effect['action'], effect['occurrence_on']) == ('restore', '2026-10-05')
+    later = impacts[late['id']]
+    assert later['date_effects'] == [] and later['before_error_count'] < later['after_error_count']
+    assert 'error' in {f['severity'] for f in later['introduced']}
+
+
+@pytest.mark.parametrize('source', ['series', 'opening'])
+def test_omitted_series_moved_to_an_uncaptured_duty_type_asks_for_a_refresh(h, editor, source):
+    from .test_absence_closure_automation import _zero_min_type
+    from .test_resources_calendars import update
+
+    dates = date_set(h)
+    if source == 'opening':
+        opening(h, dates)
+    series = pattern(h, usual_assignees_fixed=False,
+                     **({'excluded_date_set_ids': [dates['id']]} if source == 'series' else {}))
+    w = h.command('coordinator', 'workspace.create', {'name': 'Fully omitted', 'starts_on': '2026-10-04',
+        'ends_on': '2026-10-05', 'series_ids': [series['id']]})['workspace']
+    assert not h.detail(w)['shifts']
+    update(h, 'recurring_series', series, assignment_type_id=_zero_min_type(h))
+    cmd = move(dates, entries=[])
+    with read_only_preview(h):
+        failure = preview(h, cmd, editor, 409)
+    assert failure['error']['code'] == 'STALE_PREVIEW' and 'duty types' in failure['error']['message']
+    h.refresh_draft_baseline(w)
+    with read_only_preview(h):
+        impact, = preview(h, cmd, editor)['impacts']
+    held, = impact['date_effects']
+    assert (held['action'], held['reasons']) == ('review', ['SERIES_LINEAGE_UNKNOWN'])
+
+
+@pytest.mark.parametrize('sid', ['session', None])
+def test_every_review_reason_for_one_session_is_kept(sid):
+    from apps.api.services.date_set_projection import _effects
+
+    item = {'shift_id': sid, 'series_id': 'series', 'occurrence_on': '2026-10-04', 'action': 'review'}
+    row, = _effects([], {}, {}, {}, [], [{**item, 'reasons': ['OTHER_CLOSURE']},
+                                         {**item, 'reasons': ['REOPEN_UNSAFE'], 'skipped': ['UNAVAILABLE']}], False)
+    assert row['reasons'] == ['OTHER_CLOSURE', 'REOPEN_UNSAFE'] and row['skipped'] == ['UNAVAILABLE']

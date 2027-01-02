@@ -1,6 +1,9 @@
 """Project draft-local effects once, then carry only changed duties into linked checks."""
 from collections import Counter
 
+from sqlalchemy import select
+
+from apps.api import models as m
 from apps.api.auth import can_read_catalogue
 from apps.api.errors import Problem, require
 from apps.api.snapshots import DomainSnapshot
@@ -94,7 +97,9 @@ def _effects(series, before, after, delta, conflicts, openings, protected):
             continue
         day = item['series_id'], item['occurrence_on']
         sid = item['shift_id'] or additions.get(day)
-        effects[sid or day] = {**item, 'shift_id': sid}
+        key = sid or day
+        reasons = effects.get(key, {}).get('reasons', [])
+        effects[key] = {**item, 'shift_id': sid, 'reasons': sorted({*reasons, *item['reasons']})}
     for sid, row in delta.items():
         if sid not in effects:
             source = row or before[sid]
@@ -123,14 +128,41 @@ def _effects(series, before, after, delta, conflicts, openings, protected):
     return rows
 
 
-def visible_effects(db, actor, workspace, rows, visible_people, data, visible_context):
-    allowed = visible_context and actor.permits(*PERMISSIONS['planning.draft']) and can_read_catalogue(actor, 'people')
+def _may_review(db, actor, workspace):
+    if not (actor.permits(*PERMISSIONS['planning.draft']) and can_read_catalogue(actor, 'people')):
+        return False
     try:
-        allowed = allowed and unrestricted(db, actor, require_edit(db, actor, workspace))
+        return unrestricted(db, actor, require_edit(db, actor, workspace))
     except Problem as error:
         if error.code != 'DRAFT_OWNER_ONLY':
             raise
-        allowed = False
+        return False
+
+
+def visible_sources(db, actor, source_ids, visible_people, changes, checked):
+    """Whether this person may review every linked draft, including past drafts and those this edit leaves alone.
+
+    `checked` keeps each draft's answer for the whole preview. Drafts come in date order, so a source's projected
+    `changes` are final before a later draft asks about it.
+    """
+    missing = source_ids - checked.keys()
+    if missing:
+        # A select, unlike an identity-map read, always passes the shared-draft filter.
+        workspaces = db.scalars(select(m.Workspace).where(
+            m.Workspace.id.in_(missing), m.Workspace.department_id == actor.department_id)).all()
+        people = {w.id: {p['person_id'] for row in changes.get(w.id, {}).values() if row for p in row['participants']}
+                  for w in workspaces if _may_review(db, actor, w)}
+        if people:
+            for workspace_id, person_id in db.execute(select(m.Shift.workspace_id, m.Assignment.person_id)
+                    .join(m.Assignment, m.Assignment.shift_id == m.Shift.id)
+                    .where(m.Shift.workspace_id.in_(people)).distinct()):
+                people[workspace_id].add(person_id)
+        checked.update({sid: sid in people and people[sid] <= visible_people() for sid in missing})
+    return all(checked[sid] for sid in source_ids)
+
+
+def visible_effects(db, actor, workspace, rows, visible_people, data, context_visible):
+    allowed = _may_review(db, actor, workspace) and context_visible()
     people = {p['person_id'] for r in rows for key in ('before_participants', 'after_participants') for p in r[key]}
     visible = visible_people() if allowed else set()
     if allowed and people <= visible and all(

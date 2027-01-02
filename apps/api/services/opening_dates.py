@@ -29,6 +29,13 @@ def is_opening(command):
     return command.kind == 'series.reconcile' and 'calendar_id' in command.payload
 
 
+def captured_type(data, series):
+    """An amended series can name a duty type this draft's baseline has never seen."""
+    typ = data['types'].get(series['assignment_type_id'])
+    require(typ is not None, 'STALE_PREVIEW', 'Refresh the draft duty types before restoring these sessions.', 409)
+    return typ
+
+
 def impact_participants(row):
     return [{'person_id': p['person_id'], 'source': p.get('source'),
              'fixed': bool(p.get('fixed') or usual_assignee_fixed(row, p['person_id']))}
@@ -269,8 +276,7 @@ def _previously_omitted(data, set_id, previous, can_restore, groups, series, *,
         saved, conflicts = saved_dates(pattern, groups[ident])
         definition = stored_series_definition(pattern['definition'])
         owners = opening_calendar_ids(data, pattern['location_id'], definition.service_ids)
-        typ = data['types'].get(pattern['assignment_type_id'])
-        require(typ is not None, 'STALE_PREVIEW', 'Refresh the draft duty types before restoring these sessions.', 409)
+        typ = captured_type(data, pattern)
         owners.update(data['resource_pools'].get(r['resource_pool_id'], {}).get('calendar_id')
                       for r in typ['definition'].get('resources', []))
         if not owners.intersection(candidates):

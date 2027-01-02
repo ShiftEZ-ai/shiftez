@@ -326,7 +326,7 @@ def _date_workspaces(db, actor, rows, before, proposed, captured_at):
     if not rows:
         return
     from apps.api.baseline_manifest import _visible_people
-    from .date_set_projection import project_dates, visible_effects
+    from .date_set_projection import project_dates, visible_effects, visible_sources
 
     @cache
     def people():
@@ -343,14 +343,17 @@ def _date_workspaces(db, actor, rows, before, proposed, captured_at):
         m.Approval.content_revision == m.Workspace.content_revision))) if before else set()
     calendar_id = current['departments'][actor.department_id]['operating_calendar_id']
     live_series = [s for s in current['recurring_series'] if s['department_id'] == actor.department_id]
-    changes, visible = {}, set()
+    changes, checked = {}, {}
     # A valid link always points to an earlier, non-overlapping period.
     for w in sorted(rows, key=lambda w: (w.starts_on, w.id)):
         previous = domain_snapshot(db, w, shared_inputs=current, preview_date_set_id=ident if before else None, **options)
         after = domain_snapshot(db, w, shared_inputs=changed, preview_date_set_id=ident,
                                 preview_changes=changes, **options)
         was_in_scope = before is not None and _date_window(previous, before)
-        if not _date_window(after, proposed) and not was_in_scope:
+        # Rolling rules read linked duties from well before this period. A projected one can break them
+        # even when the set has no dates of its own here.
+        if (not _date_window(after, proposed) and not was_in_scope
+                and not any(draft.get('proposed') for draft in context_drafts(after))):
             continue
         effects = []
         if before is not None:
@@ -362,9 +365,8 @@ def _date_workspaces(db, actor, rows, before, proposed, captured_at):
         # recheck separately from the targeted refresh above.
         saved = domain_snapshot(db, w, shared_inputs=changed, include_manifest=False, _event_now=captured_at)
         sources = {draft['id'] for data in (previous, after, saved) for draft in context_drafts(data)}
-        date_impact = visible_effects(db, actor, w, effects, people, after, sources <= visible)
-        if 'date_effects' in date_impact:
-            visible.add(w.id)
+        date_impact = visible_effects(db, actor, w, effects, people, after,
+                                      lambda ids=sources: visible_sources(db, actor, ids, people, changes, checked))
         yield {'workspace_id': w.id, 'name': names[w.id], 'status': w.status,
                'before': previous, 'after': after, 'saved': saved,
                'date_impact': date_impact}

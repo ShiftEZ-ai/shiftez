@@ -406,6 +406,7 @@ CACHES = {
     "api/oidc:_JWKS_CACHE": platform("Sign-in verification keys"),
     "api/main:list_cache": scoped("departments"),
     "api/main:list_building": scoped("departments"),
+    "api/main:app.state.agent_clients": platform("Deployment-registered agent client metadata"),
     "api/services/imports:_IMPORT_MAPPING": platform("Deployment import mapping"),
     **_names("api/live", "_events _waiters _versions _changes _evicted _organisations", scoped("departments")),
     "api/live:_held": scoped("organisations"),

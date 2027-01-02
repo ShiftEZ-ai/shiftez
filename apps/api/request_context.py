@@ -23,6 +23,14 @@ class RequestContext:
 
 
 _current: ContextVar[RequestContext | None] = ContextVar("rota_request_context", default=None)
+AGENT_GRANT_CONTEXT = "rota.agent_read"
+# The kinds the calling tab can project safely, from NOTICE_KINDS_HEADER (set per request by the API middleware).
+# Outside a request (the worker) it is empty: the predecessor view.
+NOTICE_KINDS: ContextVar[frozenset] = ContextVar("notice_kinds", default=frozenset())
+
+
+def notice_kinds(header: str | None) -> frozenset[str]:
+    return frozenset(part.strip() for part in (header or "").split(",") if part.strip())
 
 
 def get_request_context() -> RequestContext | None:

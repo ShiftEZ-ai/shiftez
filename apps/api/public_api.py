@@ -17,11 +17,22 @@ from fastapi.responses import JSONResponse, Response
 from packages.contracts import schemas as s
 
 from .auth import authenticate
-from .commands import execute
 from .db import transaction
 from .errors import Problem, require
 from .rate_limit import enforce_with_metadata
 from .version import __version__
+
+
+def __getattr__(name: str):
+    if name == "execute":
+        from .commands import execute
+        return execute
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def _execute():
+    value = globals().get("execute")
+    return value if value is not None else __getattr__("execute")
 
 PREFIX = "/api/v1"
 PUBLIC_COMMAND_KINDS = frozenset({
@@ -233,7 +244,7 @@ def register(app) -> None:
         # not hold the authentication read transaction while taking the counter
         # upsert lock on SQLite or PostgreSQL.
         admit(request, organisation_id=actor.organisation_id, actor=actor)
-        result = execute(engine, settings, token, csrf, public_key, command, request.state.correlation_id)
+        result = _execute()(engine, settings, token, csrf, public_key, command, request.state.correlation_id)
         response = JSONResponse(result)
         response.headers["Idempotency-Replayed"] = "true" if request.state.database.idempotency_replayed else "false"
         return response

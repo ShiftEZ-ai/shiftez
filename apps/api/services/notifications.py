@@ -1,11 +1,11 @@
 """Opening inbox items and explicitly acknowledging required messages are separate commands."""
 from collections import defaultdict
-from contextvars import ContextVar
 from datetime import datetime
 
 from sqlalchemy import and_, case, func, or_, select, update
 from apps.api import models as m
 from apps.api.errors import require
+from apps.api.request_context import NOTICE_KINDS, notice_kinds
 from apps.api.serialization import json_value, record
 from packages.contracts import schemas as s
 from . import audiences, duty_reminders, event_delivery, former_staff, published_cover_alerts
@@ -39,11 +39,6 @@ def _scope(db, actor):
         *coordinator_only)
 
 
-# The kinds the calling tab can project safely, from NOTICE_KINDS_HEADER (set per request by the API middleware).
-# Outside a request (the worker) it is empty: the predecessor view.
-NOTICE_KINDS: ContextVar[frozenset] = ContextVar('notice_kinds', default=frozenset())
-
-
 def asks_answer(payload, identity_id):
     """Whether this notice is the one that asks this sign-in to confirm the answer to its open swap offer."""
     return payload.get("answer_identity_id") is not None and payload["answer_identity_id"] == identity_id
@@ -69,10 +64,6 @@ def shown(db, actor, notice_kinds=None):
     due = or_(asked.is_(None), asked != m.Notification.identity_id,
               swap.in_(open_answers(db, actor.department_id, actor.identity_id)))
     return (due, *(() if duty_reminders.KIND in kinds else (m.Outbox.kind != duty_reminders.KIND,)))
-
-
-def notice_kinds(header):
-    return frozenset(part.strip() for part in (header or '').split(',') if part.strip())
 
 
 def _kind():

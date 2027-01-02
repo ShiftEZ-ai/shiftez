@@ -10,6 +10,7 @@ from zipfile import ZIP_DEFLATED, ZipFile
 from zoneinfo import ZoneInfo
 
 from packages.contracts.schemas import ABSENT_WORD, SESSION_STATE_LABELS, ScheduleExportGrouping
+from .media_types import CSV_MEDIA, HTML_MEDIA, XLSX_MEDIA
 from .participation import ABSENT_MARK, absent_people, double_booked_people, presence_intervals
 from .recurrence import active_absence_closure_policies, counts_in_workload_targets, inactive
 from .reports import clean_unit_number, csv_text
@@ -22,9 +23,6 @@ from .validation import finding_observations
 from .capacity_absence import projection_for_shift
 
 
-CSV_MEDIA = "text/csv"
-XLSX_MEDIA = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-HTML_MEDIA = "text/html"
 SHEET = "Schedule"
 # What the List says beside a session changed since the last check (planner_logic.ts checkWords).
 CHECKING, NOT_CHECKED_SINCE = "Checking", "Not checked since the last change"

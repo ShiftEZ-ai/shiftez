@@ -14,7 +14,7 @@ from starlette.middleware.exceptions import ExceptionMiddleware
 from starlette.responses import JSONResponse, Response
 from starlette.routing import Match
 
-from packages.contracts.agent_access import AGENT_PATH, EMPLOYEE_READ
+from packages.contracts.agent_access import AGENT_PATH, EMPLOYEE_READ, OAUTH_RESOURCE_METADATA_PATH as RESOURCE_METADATA
 from packages.contracts.agent_tools import INSTRUCTIONS, LEGACY_PROTOCOL_VERSION, PROTOCOL_VERSION, PROTOCOL_VERSIONS, TOOLS
 from packages.contracts.schemas import BRANDING_DEFAULTS, DATABASE_WRITER_BUSY
 from . import models as m
@@ -22,13 +22,12 @@ from .agent_tools import ToolRoute, tool_routes
 from .db import bind_organisation, transaction
 from .errors import Problem, problem_payload, require
 from .rate_limit import enforce
-from .services.agent_oauth import RESOURCE_METADATA
+from .request_context import AGENT_GRANT_CONTEXT as GRANT_CONTEXT
 from .services.agent_tokens import AgentGrant, authenticate_request
 from .version import __version__
 
 
 META = "io.modelcontextprotocol/"
-GRANT_CONTEXT = "rota.agent_read"
 READ_PATHS = frozenset(tool.path for tool in TOOLS)
 ACCEPTED = {"application/json", "text/event-stream"}
 SERVER_INFO = {"name": BRANDING_DEFAULTS["app_name"], "version": __version__}
@@ -224,7 +223,7 @@ async def _call(request, dispatcher, tools, backend, grant, request_id, params, 
         await run_in_threadpool(backend.audit_call, grant, tool.spec.name, outcome, request.state.correlation_id)
 
 
-def register(app):
+def make_endpoint(app):
     # FastAPI requires a separate dependency exit stack for each dispatched request.
     dispatcher = ExceptionMiddleware(AsyncExitStackMiddleware(app.router), handlers=app.exception_handlers)
 
@@ -234,7 +233,8 @@ def register(app):
             db.add(m.AgentCall(organisation_id=grant.actor.organisation_id, grant_id=grant.id,
                               client_id=grant.client_id, tool=tool, outcome=outcome, correlation_id=correlation_id))
 
-    app.state.agent_backend = AgentBackend(authenticate_request, audit_call)
+    if getattr(app.state, "agent_backend", None) is None:
+        app.state.agent_backend = AgentBackend(authenticate_request, audit_call)
 
     @cache
     def tools():
@@ -301,4 +301,8 @@ def register(app):
             result.update(cacheScope="private", ttlMs=0)
         return _reply(request_id, result, modern=modern)
 
-    app.add_api_route(AGENT_PATH, endpoint, methods=["POST", "GET", "DELETE"], include_in_schema=False)
+    return endpoint
+
+
+def register(app):
+    app.add_api_route(AGENT_PATH, make_endpoint(app), methods=["POST", "GET", "DELETE"], include_in_schema=False)

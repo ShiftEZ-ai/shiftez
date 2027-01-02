@@ -5138,8 +5138,8 @@ label.sd-layer:hover{background:var(--accent-soft);outline:2px solid var(--accen
 @media(max-width:720px){
   .page-planner .sd-cal.is-year>.side-panel{position:static;z-index:auto;max-height:none;border-width:1px;border-radius:var(--r-lg);box-shadow:none}
   /* Yield the gutters for seven targets plus a pixel each for fractional edges. */
-  .page.page-planner:has(.sd-year){--year-day:calc(var(--target) + var(--space-px));--year-half:calc(3.5*var(--year-day) + var(--space-px));padding-inline:clamp(0%,50vw - var(--year-half) - var(--space-px),var(--space-4))}
-  .page-planner:has(.sd-year) :is(.planner-toolbar,.sd-ym-head){padding-inline:max(0%,var(--year-half) + var(--space-4) - 50vw)}
+  .page.page-planner:has(.sd-year){--year-day:calc(var(--target) + var(--space-px));--year-half:calc(3.5*var(--year-day) + var(--space-px));--year-inset:max(0%,var(--year-half) + var(--space-4) - 50vw);padding-inline:clamp(0%,50vw - var(--year-half) - var(--space-px),var(--space-4))}
+  .page-planner :is(.planner-toolbar,.sd-ym-head){padding-inline:var(--year-inset,0)}
   .sd-year{grid-template-columns:minmax(0,1fr)}
   .sd-yd{column-gap:0}
   .sd-ym{padding-inline:clamp(var(--space-px),50% - var(--year-half),var(--space-3))}

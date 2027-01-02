@@ -33,12 +33,21 @@ def _period(organisation, subscription, starts: date | None, ends: date | None, 
     else:
         starts = starts or today.replace(day=1)
         if ends is None:
+            if starts.year == date.max.year and starts.month == 12:
+                raise ValueError('The next month is outside the date range. Specify an end date or start earlier.')
             ends = date(starts.year + (starts.month == 12), 1 if starts.month == 12 else starts.month + 1, 1)
     if starts >= ends:
         raise ValueError('Usage period must end after it starts')
     if (ends - starts).days > 366:
         raise ValueError('Usage period is limited to 366 days')
     return starts, ends
+
+
+def _usage_midnight(day: date, zone: str) -> datetime:
+    try:
+        return local_midnight(day, zone)
+    except OverflowError:
+        raise ValueError('Local midnight falls outside the UTC date range. Choose a later usage start date.') from None
 
 
 def _queue_seconds(row) -> float | None:
@@ -59,8 +68,8 @@ def _queue_seconds(row) -> float | None:
 def _receipts(model, organisation, starts, ends, *columns):
     return select(*columns).select_from(model).join(m.Department, m.Department.id == model.department_id).where(
         m.Department.organisation_id == organisation.id,
-        model.created_at >= local_midnight(starts, organisation.timezone),
-        model.created_at < local_midnight(ends, organisation.timezone),
+        model.created_at >= _usage_midnight(starts, organisation.timezone),
+        model.created_at < _usage_midnight(ends, organisation.timezone),
         model.error_code.is_(None) | ~model.error_code.startswith('ENTITLEMENT_', autoescape=True))
 
 

@@ -10,6 +10,7 @@ export type Session = {
   capabilities: Capability[]
   billingOnly?: boolean
   supportMode?: boolean
+  supportScope?: { organisation?: string; department?: string; timeZone?: string; expiresAt?: string }
   displayName?: string
   email?: string
   phone?: boolean
@@ -23,7 +24,7 @@ type SessionContextValue = {
 
 const SessionContext = createContext<SessionContextValue>({ status: 'unauthenticated' })
 const stringValue = (value: unknown) => typeof value === 'string' ? value : undefined
-const nestedId = (value: unknown) => value && typeof value === 'object' ? stringValue((value as Record<string, unknown>).id) : undefined
+const nestedString = (value: unknown, field: string) => value && typeof value === 'object' ? stringValue((value as SessionPayload)[field]) : undefined
 
 export function normalizeSession(payload: unknown): Session {
   const value = payload && typeof payload === 'object' ? payload as SessionPayload : {}
@@ -32,8 +33,10 @@ export function normalizeSession(payload: unknown): Session {
   const capabilities = value.permissions ?? value.capabilities
   const support = value.support
   const id = stringValue(value.user_id) ?? stringValue(value.userId) ?? stringValue(value.identity_id) ?? stringValue(value.id) ?? ''
-  const orgId = stringValue(value.org_id) ?? stringValue(value.orgId) ?? nestedId(organisation) ?? ''
-  const deptId = stringValue(value.dept_id) ?? stringValue(value.deptId) ?? nestedId(department)
+  const orgId = stringValue(value.org_id) ?? stringValue(value.orgId) ?? nestedString(organisation, 'id') ?? ''
+  const deptId = stringValue(value.dept_id) ?? stringValue(value.deptId) ?? nestedString(department, 'id')
+  const expiresAt = nestedString(support, 'expires_at')
+  const supportMode = Boolean(expiresAt || (value.support_mode ?? value.supportMode ?? (support && typeof support === 'object' && (support as SessionPayload).active)))
   return {
     id,
     personId: stringValue(value.person_id) ?? stringValue(value.personId),
@@ -41,7 +44,13 @@ export function normalizeSession(payload: unknown): Session {
     deptId,
     capabilities: Array.isArray(capabilities) ? capabilities.filter((item): item is string => typeof item === 'string') : [],
     billingOnly: Boolean(value.billing_only ?? value.billingOnly),
-    supportMode: Boolean(value.support_mode ?? value.supportMode ?? (support && typeof support === 'object' && (support as SessionPayload).active)),
+    supportMode,
+    supportScope: supportMode ? {
+      organisation: nestedString(organisation, 'name'),
+      department: nestedString(department, 'name'),
+      timeZone: nestedString(organisation, 'timezone'),
+      expiresAt,
+    } : undefined,
     displayName: stringValue(value.display_name) ?? stringValue(value.displayName),
     email: stringValue(value.email) ?? stringValue(value.account && typeof value.account === 'object' ? (value.account as SessionPayload).email : undefined),
     phone: Boolean(value.phone),

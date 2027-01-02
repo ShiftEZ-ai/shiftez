@@ -5,6 +5,7 @@ import { can, signOut, switchUiPreference, type Session } from '../core/auth/ses
 import type { Capability } from '../contracts/types'
 import { navigate } from '../routes/RouterProvider'
 import { pushToast } from '../core/ui/toast'
+import { SupportSession } from './SupportSession'
 
 type NavItem = { label: string; path: string; capability?: Capability; phone?: boolean }
 const navigation: readonly NavItem[] = [
@@ -23,11 +24,12 @@ const navigation: readonly NavItem[] = [
   { label: 'Plan & billing', path: '/configuration/billing', capability: 'billing.manage', phone: true },
 ]
 
-export function SupportBar({ session }: { session?: { supportMode?: boolean } }) {
-  return session?.supportMode ? <div className="border-b border-line bg-subtle px-4 py-1 text-xs text-muted">Support mode is read-only</div> : null
+export function AppShell({ children, session }: { children?: ReactNode; session?: Session } = {}) {
+  const workspace = <Workspace session={session}>{children}</Workspace>
+  return session?.supportMode ? <SupportSession scope={session.supportScope}>{workspace}</SupportSession> : workspace
 }
 
-export function AppShell({ children, session }: { children?: ReactNode; session?: Session } = {}) {
+function Workspace({ children, session }: { children?: ReactNode; session?: Session }) {
   const [collapsed, setCollapsed] = useState(false)
   const [palette, setPalette] = useState(false)
   const [phoneNav, setPhoneNav] = useState(false)
@@ -87,7 +89,6 @@ export function AppShell({ children, session }: { children?: ReactNode; session?
   ))
 
   return <div className="min-h-screen bg-bg text-ink">
-    <SupportBar session={session} />
     <div className="flex">
       <aside className={`${collapsed ? 'w-16' : 'v2-rail-wide'} hidden v2-shell-rail shrink-0 border-r border-line bg-surface transition-all md:block`}>
         <div className="flex h-14 items-center justify-between border-b border-line px-3">

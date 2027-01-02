@@ -6,7 +6,7 @@ export class ApiError extends Error { constructor(public status: number, public 
 export class UnconfirmedSave extends ApiError {
   constructor(public readonly key: string, public readonly checkReceipt: () => Promise<unknown | null | undefined>) { super(0, { code: 'SAVE_UNCONFIRMED', message: 'Couldn’t confirm whether it saved. Check before trying again.' }); this.name = 'UnconfirmedSave' }
 }
-export type ApiClientOptions = { baseUrl?: string; sessionId?: string; orgId?: string; onScopeReset?: () => void }
+export type ApiClientOptions = { baseUrl?: string; sessionId?: string; orgId?: string; onScopeReset?: () => void; onSessionExpired?: () => void }
 let activeController = new AbortController()
 let sessionGeneration = 0
 let options: ApiClientOptions = {}
@@ -29,6 +29,7 @@ function csrf() { return typeof document === 'undefined' ? '' : document.cookie.
 function refusal(status: number, body: unknown): Refusal { const b = body && typeof body === 'object' ? body as Record<string, unknown> : {}; const nested = b.error && typeof b.error === 'object' ? b.error as Record<string, unknown> : b; return { code: typeof nested.code === 'string' ? nested.code : status === 409 ? 'STALE_REVISION' : 'HTTP_ERROR', message: typeof nested.message === 'string' ? nested.message : 'Request refused', fields: typeof nested.fields === 'object' && nested.fields ? nested.fields as Record<string, string> : undefined } }
 async function decode(response: Response) { const text = await response.text(); try { return text ? JSON.parse(text) : undefined } catch { return text } }
 export async function request<T>(path: string, init: RequestInit = {}) {
+  const generation = sessionGeneration
   const headers = new Headers(init.headers)
   headers.set('Accept', 'application/json'); headers.set('X-Rota-Client', 'web-v2'); headers.set('X-Rota-Notice-Kinds', 'duty_reminder')
   if (options.sessionId) headers.set('X-Session-Id', options.sessionId)
@@ -37,6 +38,7 @@ export async function request<T>(path: string, init: RequestInit = {}) {
   const responseSessionId = response.headers.get('X-Session-Id')
   if (responseSessionId) latestSessionId = responseSessionId
   const body = await decode(response)
+  if (response.status === 401 && generation === sessionGeneration) options.onSessionExpired?.()
   if (!response.ok) throw new ApiError(response.status, refusal(response.status, body), response)
   return body as T
 }

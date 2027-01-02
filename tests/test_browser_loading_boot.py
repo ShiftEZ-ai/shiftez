@@ -25,6 +25,15 @@ GEOMETRY = """() => {const r=n=>n.getBoundingClientRect(),main=document.querySel
 NAME_TOP = "() => document.querySelector('#main.boot h1').getBoundingClientRect().top"
 
 
+def open_start_up_screen(page, origin):
+    """The start-up screen as a person first sees it. The browser paints nothing before the style sheet is there, but the
+    page can already be read, without any of its styles: wait for one of them."""
+    page.goto(origin, wait_until='commit')
+    boot = page.locator('#main.boot')
+    expect(boot).to_have_css('display', 'flex')
+    return boot
+
+
 @pytest.mark.parametrize('width,height,scheme', [(1440, 900, 'light'), (1440, 900, 'dark'), (390, 844, 'light'), (390, 844, 'dark')])
 def test_start_up_screen_is_centred_and_recovers_a_module_that_never_answers(browser, live_server, width, height, scheme):
     context = browser.new_context(viewport={'width': width, 'height': height}, color_scheme=scheme)
@@ -35,8 +44,7 @@ def test_start_up_screen_is_centred_and_recovers_a_module_that_never_answers(bro
     page.route(bundle_file('start.js'), lambda route: held.append(route) if hold[0] else route.continue_())
     try:
         page.clock.install()
-        page.goto(live_server, wait_until='commit')
-        boot = page.locator('#main.boot')
+        boot = open_start_up_screen(page, live_server)
         expect(boot.get_by_role('heading', level=1)).to_have_text(BRANDING_DEFAULTS['app_name'])  # the configured name, before the app runs
         # The words follow the logo after 300 ms (real time): wait for them, then measure.
         page.wait_for_function("() => getComputedStyle(document.querySelector('#main.boot h1')).opacity === '1'")
@@ -124,9 +132,7 @@ def test_reduced_motion_keeps_the_start_up_screen_still(browser, live_server):
     page = context.new_page()
     page.route(bundle_file('start.js'), lambda route: None)  # never answers
     try:
-        page.goto(live_server, wait_until='commit')
-        emblem = page.locator('#main.boot .brand-logo')
-        expect(emblem).to_be_visible()
+        expect(open_start_up_screen(page, live_server).locator('.brand-logo')).to_be_visible()
         assert page.evaluate("getComputedStyle(document.querySelector('.brand-logo')).animationName") == 'none'
         # The line stands still as a full accent bar: the wait is still shown, without movement.
         bar = page.evaluate("(() => {const s=getComputedStyle(document.querySelector('.sk-boot .sk'),'::after');"

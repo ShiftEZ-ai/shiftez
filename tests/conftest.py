@@ -740,10 +740,12 @@ def hold_collections():
 
 
 @pytest.hookimpl(wrapper=True, tryfirst=True)
-def pytest_runtest_protocol():
+def pytest_runtest_protocol(item, nextitem):
     """After a browser test, collect on this thread, which is Playwright's own, and only now: until here pytest holds the
-    test's fixtures, and a collection would walk its whole app to free nothing of it. What is left is meant to stay, such as
-    loaded modules and shared caches, so later collections need not walk it either. No phase of any test is timed here."""
+    test's fixtures, and a collection would walk its whole app to free nothing of it. Once the module's fixtures have ended
+    too, what is left is meant to stay, such as loaded modules and shared caches, and later collections need not walk it
+    either. Set aside earlier, a module's own server would never be freed. tryfirst: outside every other plugin, so that no
+    time limit of a test counts the collection."""
     import gc
     global _held_collections
     try:
@@ -751,13 +753,17 @@ def pytest_runtest_protocol():
     finally:
         if _held_collections is not None:
             was_enabled, _held_collections = _held_collections, None
-            gc.collect()
-            # A failed test's app is still held, by the exception pytest leaves in `sys` until the next test's call. Set
-            # aside now, it would never be freed: the collection after the next browser test frees it.
-            if getattr(sys, 'last_value', None) is None:
-                gc.freeze()
-            if was_enabled:
-                gc.enable()
+            try:
+                gc.collect()
+                module_ended = nextitem is None or nextitem.getparent(pytest.Module) is not item.getparent(pytest.Module)
+                # A failed test's app is still held, by the exception pytest leaves in `sys` until the next test's call.
+                # Set aside now, it would never be freed: a later collection frees it.
+                failed = any(getattr(sys, name, None) is not None for name in ('last_exc', 'last_value'))
+                if module_ended and not failed:
+                    gc.freeze()
+            finally:
+                if was_enabled:
+                    gc.enable()
 
 
 @pytest.hookimpl(wrapper=True)

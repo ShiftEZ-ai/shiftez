@@ -7,6 +7,17 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 REPORTS = '''
+import pytest
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_protocol(item):
+    """As pytest-timeout: the time limit of a test ends here. This plugin loads later, so it would be the outer one."""
+    result = yield
+    print("\\nLIMIT OVER", item.name, flush=True)
+    return result
+
+
 def pytest_runtest_logreport(report):
     print("\\nREPORT", report.nodeid.split("::")[1], report.when, flush=True)
 '''
@@ -58,7 +69,6 @@ def test_all_are_gone_and_what_is_held_is_not():
 
 
 def test_a_leak_after_earlier_collections_is_still_found():
-    assert gc.get_freeze_count() > 0
     before = {id(o) for o in gc.get_objects() if type(o) is Snapshot}
     cyclic()
     assert len([o for o in gc.get_objects() if type(o) is Snapshot and id(o) not in before]) == 1
@@ -87,6 +97,7 @@ def test_a_real_run_frees_each_test_and_keeps_its_result_and_its_time(tmp_path):
     out = done.stdout + done.stderr
     assert '1 failed, 5 passed' in out, out[-3000:]
     assert 'AssertionError: the error of the test itself' in out and 'INTERNALERROR' not in out
-    # A phase is reported once its time has been taken, so no phase of any test holds the collection.
-    assert re.findall(r'^(?:REPORT test_the_collection_comes_last .*|COLLECTED)$', out, re.M) == [
-        *(f'REPORT test_the_collection_comes_last {phase}' for phase in ('setup', 'call', 'teardown')), 'COLLECTED'], out[-3000:]
+    # A phase is reported once its time has been taken: no phase of a test, nor its time limit, holds the collection.
+    assert re.findall(r'^(?:REPORT test_the_collection_comes_last .*|LIMIT OVER test_the_collection_comes_last|COLLECTED)$', out, re.M) == [
+        *(f'REPORT test_the_collection_comes_last {phase}' for phase in ('setup', 'call', 'teardown')),
+        'LIMIT OVER test_the_collection_comes_last', 'COLLECTED'], out[-3000:]

@@ -463,7 +463,7 @@ def test_applied_overtime_pair_replaces_stale_saved_credit(cp_sat_engine, monkey
     [place] = fresh['trainee_places']
     assert fresh['valid'] and place['filled'] == 1 and credits(source) == (1, 1)
     saved = score.schedule_score(source, fresh, defaults)
-    assert saved['version'] == score.VERSION == 'score-v16'
+    assert saved['version'] == score.VERSION == 'score-v17'
     assert all(saved[key] > 0 for key in ('score', 'raw', 'uncapped_score'))
 
     evaluate_complete = Mock(wraps=planning.evaluate_complete)
@@ -483,7 +483,7 @@ def test_applied_overtime_pair_replaces_stale_saved_credit(cp_sat_engine, monkey
         stale['score'].update(score=0.0, raw=0.0, uncapped_score=0.0)
         stale['trainee_places'][0]['filled'] = 0
         assert planning.complete_check(stale, source, defaults)
-        stale['score']['version'] = 'score-v15'
+        stale['score']['version'] = 'score-v16'
         assert not planning.complete_check(stale, source, defaults)
         row.validation = stale
 

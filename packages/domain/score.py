@@ -26,7 +26,8 @@ from .staffing_combinations import CODE as STAFFING_COMBINATION_TARGET
 # v10: bind weighted score parity, Fair share adjustments and scoped preference changes.
 # v15: weight overtime shares by locally observable, eligible offer hours that a live offer still holds (v14 is retired).
 # v16: count trainee places using the booked modes of both participants (#6254).
-VERSION = 'score-v16'
+# v17: prorate fair-share expectations over the days each person is eligible (#4821).
+VERSION = 'score-v17'
 CAP = 59
 COMPONENTS = ('coverage', 'rules', 'fairness', 'preferences', 'stability')
 SESSION_KINDS = {'minimum_cover', 'maximum_participants', 'staffing_combinations'}

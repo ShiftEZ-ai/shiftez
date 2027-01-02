@@ -32,7 +32,8 @@ from packages.contracts.schemas import RANKED_TURNS
 # v9: bind Fair share adjustments, scoped targets and offered-overtime distributions.
 # v15: date shared and service-free duties separately for each day of an offer, and count a captured
 #      draft offer only while its live approved version still allows the duty (v13 and v14 are retired).
-VERSION = 'fairness-v15'
+# v16: prorate fair-share expectations over the days each person is eligible (#4821).
+VERSION = 'fairness-v16'
 # Stored with new publications; absent on issued evidence means the pre-D53 interpretation.
 SEMANTICS = 2
 # Ledger metric keys; a key may carry one filter: 'duties|type:<id>', 'duties|service:<id>' or 'duties|location:<id>'
@@ -1003,6 +1004,46 @@ def _eligibility_intervals(data, policy, pid, first, last, *, shifts=None):
     return result
 
 
+def _eligible_span_days(data, policy, pid, start, end):
+    """Total eligible calendar days for `pid` in [start, end), combining recorded history with this rota."""
+    if end <= start:
+        return 0
+    first, _ = rota_dates(data)
+    goal_history = (data.get('fairness_history') or {}).get(goal_identity(policy)) or {}
+    recorded_eligible = (goal_history.get('eligible_days') or {}).get(pid)
+    if recorded_eligible is None:
+        recorded_eligible = (goal_history.get('people') or {}).get(pid, {}).get('eligible_days')
+    if start < first and recorded_eligible is not None:
+        prior_days = int(round(float(recorded_eligible)))
+        rota_lo = max(start, first)
+        rota_days = (sum((hi - lo).days for lo, hi in eligibility_intervals(data, policy, pid, rota_lo, end))
+                     if rota_lo < end else 0)
+        return prior_days + rota_days
+    return sum((hi - lo).days for lo, hi in eligibility_intervals(data, policy, pid, start, end))
+
+
+def equal_share_weight(data, policy, pid):
+    """Eligibility-prorated share weight for `share_by == 'equal'` (ignores leave; prorates mid-period eligibility)."""
+    _, last = rota_dates(data)
+    start, end = goal_period(data, policy, pid)
+    elapsed_end = min(last, end)
+    if elapsed_end <= start:
+        return Fraction(0)
+    return Fraction(_eligible_span_days(data, policy, pid, start, elapsed_end))
+
+
+def target_proration_ratio(data, policy, pid, last=None):
+    """Fraction of the goal period during which `pid` is eligible up to `last`."""
+    if last is None:
+        _, last = rota_dates(data)
+    start, end = goal_period(data, policy, pid)
+    elapsed_end = min(last, end)
+    if elapsed_end <= start:
+        return Fraction(0)
+    period_days = max(1, (end - start).days)
+    return Fraction(_eligible_span_days(data, policy, pid, start, elapsed_end), period_days)
+
+
 def goal_intervals(data, policy, pid, first, last):
     """The configured period's matching person intervals inside [first, last), in local dates."""
     cache = data.get('_person_dates_cache')
@@ -1109,6 +1150,8 @@ def lead_eligible(data, type_ids, people):
         if not left:
             break
         if shift['id'] not in considered or not counts_in_workload_targets(data, shift, policies=closure_policies) or type_ids and shift['assignment_type_id'] not in type_ids:
+            continue
+        if 'definition' not in (shift.get('type_snapshot') or {}):
             continue
         lead = leadership.summary(data, shift)
         if not lead:
@@ -1388,7 +1431,8 @@ def eligible_people(data, policy, people):
         shifts = [(shift, context) for shift, context in shifts if shift.get('_date_projection') or any(
             counts(rule, shift) and (univ or session_matches(measured(shift, context), scope, shift))
             for rule, scope, univ in rules)]
-    participants = {id(shift): {p.get('person_id') for p in shift['participants']} for shift in historical}
+    historical_participants = {id(shift): {p.get('person_id') for p in shift['participants']} for shift in historical}
+    focused_participants = {id(shift): {p.get('person_id') for p in shift.get('participants') or ()} for shift in focused}
     found = []
     spans, service_scopes, eligibility_contexts = {}, {}, {}
     for pid in people:
@@ -1399,7 +1443,7 @@ def eligible_people(data, policy, people):
         for shift, context in shifts:
             sid = id(shift)
             key = (pid, sid)
-            took_part = pid in participants.get(sid, ())
+            took_part = pid in historical_participants.get(sid, ())
             if not took_part:
                 if sid not in service_scopes:
                     service_scopes[sid] = set(shift['service_ids'])
@@ -1433,6 +1477,13 @@ def eligible_people(data, policy, people):
                         eligibility_contexts[context_key] = {**context, 'policies': elig_policies}
                 cache[key] = candidate_eligible(eligibility_contexts[context_key], pid, shift)
             if cache[key]:
+                if pid not in focused_participants.get(sid, ()):
+                    from .validation import capabilities_for
+                    req_caps, any_caps = _duty_required_capabilities(_shift_type_definition(context, shift))
+                    if req_caps or any_caps:
+                        caps = capabilities_for(context, pid, shift, a, b)
+                        if not (req_caps <= caps and all(group & caps for group in any_caps)):
+                            continue
                 found.append(pid)
                 break
     return found
@@ -1449,7 +1500,7 @@ def goal_dials(data, policy, pid):
         if source['definition'].get('strength') == 'off' and source['definition'].get('severity', 'advisory') != 'mandatory':
             continue
         start, _ = goal_period(data, source, pid)
-        intervals = goal_intervals(data, source, pid, start, last)
+        intervals = eligibility_intervals(data, source, pid, start, last)
         if not intervals:
             continue
         current = sum(len(member_days(data, pid, max(first, lo), hi)) for lo, hi in intervals if hi > first)
@@ -1577,9 +1628,10 @@ def workload_parameters(data, policy):
     dials = {pid: goal_dials(data, policy, pid) for pid in who}
     first, last = rota_dates(data)
     avail = ({pid: sum(len(member_days(data, pid, lo, hi))
-                       for lo, hi in goal_intervals(data, policy, pid, first, last)) for pid in who}
+                       for lo, hi in eligibility_intervals(data, policy, pid, first, last, shifts=shifts)) for pid in who}
              if policy['definition']['rule'].get('share_by', 'available_days') == 'available_days'
-             else dict.fromkeys(who, 1))
+             else {pid: sum((hi - lo).days for lo, hi in eligibility_intervals(data, policy, pid, first, last, shifts=shifts))
+                   for pid in who})
     expected = expected_shares(Fraction(demand, unit), avail,
                                {pid: dial.get('share_adjustment') for pid, dial in dials.items()}) if who else {}
     limits = {}
@@ -1837,7 +1889,8 @@ def _report_context(data, policy):
     windows, avail, offered = {}, {}, {}
     if rule['metric'] != 'pair_exposure':
         for pid in people['who']:
-            rota_days = sum(len(member_days(data, pid, start, end)) for start, end in goal_intervals(data, policy, pid, first, last))
+            elig = eligibility_intervals(data, policy, pid, first, last)
+            rota_days = sum(len(member_days(data, pid, start, end)) for start, end in elig)
             avail[pid] = rota_days + float(history.get('people', {}).get(pid, {}).get('available', 0))
             windows[pid] = rota_days
         offered = dict.fromkeys(people['who'], 0.0)
@@ -1845,14 +1898,15 @@ def _report_context(data, policy):
             intervals = defaultdict(list)
             for pid in people['who']:
                 offered[pid] = float(history.get('people', {}).get(pid, {}).get('offered', 0))
-                for interval in goal_intervals(data, policy, pid, first, last):
+                for interval in eligibility_intervals(data, policy, pid, first, last):
                     intervals[interval].append(pid)
             for (start, end), ids in intervals.items():
                 for pid, amount in offered_amounts(data, start, end, ids).items():
                     offered[pid] += amount
     dials = {pid: goal_dials(data, policy, pid) for pid in people['who']} if rule['metric'] != 'pair_exposure' else {}
     offered_share = rule.get('share_by') == 'offered' and rule['aim'] != 'target'
-    basis = offered if offered_share else avail if rule.get('share_by', 'available_days') == 'available_days' else dict.fromkeys(avail, 1)
+    basis = (offered if offered_share else avail if rule.get('share_by', 'available_days') == 'available_days'
+             else {pid: equal_share_weight(data, policy, pid) for pid in avail})
     adjustments = {pid: dial.get('share_adjustment') if not offered_share or offered[pid] else None
                    for pid, dial in dials.items()}
     share_terms = expected_share_terms(basis, adjustments) if basis and rule['aim'] != 'target' else None
@@ -1916,8 +1970,7 @@ def goal_report(data, policy, planned_values=None, *, _cost_only=False):
     values, pairs = planned_values if planned_values is not None else planned(data, policy, people['who'], people['partners'])
 
     def prorated(pid):
-        start, end = goal_period(data, policy, pid)
-        return max(0.0, (min(last, end) - start).days) / max(1, (end - start).days)
+        return float(target_proration_ratio(data, policy, pid, last))
 
     if rule['metric'] == 'pair_exposure':
         rows = []
@@ -2308,7 +2361,10 @@ def goal_sources(policy, pid):
 
 def goal_reports(data, groups=None, planned_values=None):
     """The validator, score, solver and dashboard compare the same across-line audiences and amounts."""
-    private = {'_fair_share_eligibility': data.get('_fair_share_eligibility', {}), '_eligibility_rule_cache': {}}
+    dates = data.get('_person_dates_cache')
+    private = {'_fair_share_eligibility': data.get('_fair_share_eligibility', {}), '_eligibility_rule_cache': {},
+               # Duty profiles are the same for everyone, so one call prepares them once.
+               '_person_dates_cache': {} if dates is None else dates}
     data = data.view(**private) if hasattr(data, 'view') else {**data, **private}
     return [goal_report(data, comparison_goal(policies), planned_values=planned_values)
             for policies in (goal_groups(data) if groups is None else groups)]

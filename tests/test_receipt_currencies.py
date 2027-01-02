@@ -101,7 +101,7 @@ def test_current_receipt_proves_currency_without_a_rebuild(currencies, kind):
 
 @pytest.mark.parametrize('kind', ['feasibility', 'generation'])
 @pytest.mark.parametrize('component,version', [('score', 'score-v13'), ('score', 'score-v14'), ('score', 'score-v15'),
-    ('fairness', 'fairness-v12'), ('fairness', 'fairness-v13'), ('fairness', 'fairness-v14'),
+    ('score', 'score-v16'), ('fairness', 'fairness-v12'), ('fairness', 'fairness-v13'), ('fairness', 'fairness-v14'), ('fairness', 'fairness-v15'),
     ('validator', 'manual-core-72'), ('validator', 'manual-core-73'), ('validator', 'manual-core-74'),
     ('validator', 'manual-core-150'), ('validator', 'manual-core-153'),
     ('compiler', 'cp-sat-62'), ('compiler', 'cp-sat-69'), ('compiler', 'cp-sat-154')])

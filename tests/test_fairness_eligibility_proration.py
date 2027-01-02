@@ -4,9 +4,40 @@ from datetime import date
 from uuid import UUID
 
 import pytest
+from sqlalchemy import delete, select
 
+from apps.api import models as m
+from apps.api.db import transaction
+from apps.api.services import fairness as fairness_svc
+from ortools.sat.python import cp_model
 from packages.contracts.schemas import PolicyDefinition
 from packages.domain import fairness as f
+from packages.domain.cp_sat import generate as cp_generate
+from packages.domain.cp_sat_goals import add_score_goals
+from packages.domain.cp_sat_score import SCORE_SCALE
+from packages.domain.generation import generate as greedy_generate
+from tests.test_weighted_goals import STRENGTHS, assert_losses, report_losses
+
+
+def _solver_losses_for_people(data):
+    model, choices, participants, presence = cp_model.CpModel(), {}, {}, []
+    for shift in data['shifts']:
+        for pid in sorted(data['people']):
+            participant = next((p for p in shift['participants'] if p['person_id'] == pid),
+                               {'person_id': pid, 'start': shift['start'], 'end': shift['end']})
+            key = shift['id'], pid
+            choices[key] = model.new_constant(int(participant in shift['participants']))
+            participants[key] = participant
+    terms = add_score_goals(model, data, choices, participants, {}, {}, set(data['focus_ids']),
+                            STRENGTHS, presence=presence)
+    model.minimize(sum(loss for _, loss in terms))
+    assert model.validate() == ''
+    solver = cp_model.CpSolver()
+    solver.parameters.num_workers = 1
+    solver.parameters.max_time_in_seconds = 5
+    assert solver.solve(model) == cp_model.OPTIMAL
+    return [(weight, solver.value(loss) / SCORE_SCALE) for (weight, loss), present in zip(terms, presence, strict=True)
+            if solver.value(present)]
 
 
 def _uid(n):
@@ -214,6 +245,266 @@ def _world(
     }
 
 
+@pytest.mark.parametrize('mode', ['clinic', 'rank', 'skill', 'programme', 'restriction'])
+def test_mid_period_eligibility_start_prorates_report_and_prevents_autoschedule_overload(mode):
+    data = _world(mode=mode, b_start='2026-10-15')
+    before = deepcopy(data)
+
+    # Report prorates B to 14/42 = 2.0 and A to 28/42 = 4.0 (not 3.0 / 3.0 catch-up).
+    report = f.goal_report(data, data['policies'][0], planned_values=({A: 4, B: 2}, {}))
+    rows = {r['person_id']: r for r in report['people']}
+    assert (rows[A]['available_days'], rows[A]['expected']) == (28.0, 4.0)
+    assert (rows[B]['available_days'], rows[B]['expected']) == (14.0, 2.0)
+    assert report['score'] == 100.0
+
+    # CP-SAT assigns A=4, B=2 (does NOT overload B with all 3 second-half duties).
+    cp = cp_generate(data, 15, deterministic=True)
+    assert cp['status'] == 'candidate_feasible'
+    cp_counts = {p: sum(a['participant']['person_id'] == p for a in cp['additions']) for p in (A, B)}
+    assert cp_counts == {A: 4, B: 2}
+    cp_goal = next(g for g in cp['validation']['goals'] if g['policy_id'] == POL)
+    assert cp_goal['score'] == 100.0
+
+    # Bounded-greedy also assigns A=4, B=2.
+    gr = greedy_generate(data)
+    assert gr['status'] == 'candidate_feasible'
+    gr_counts = {p: sum(a['participant']['person_id'] == p for a in gr['additions']) for p in (A, B)}
+    assert gr_counts == {A: 4, B: 2}
+
+    # Caller snapshot is never mutated.
+    assert data == before
+
+
+@pytest.mark.parametrize('mode', ['clinic', 'rank', 'skill', 'programme'])
+def test_mid_period_eligibility_end_and_disjoint_subspans_prorate_accurately(mode):
+    # Departing mid-period (eligible Oct 1..15 only): 14 days vs 28 days.
+    departing = _world(mode=mode, b_start='2020-01-01', b_end='2026-10-15')
+    report = f.goal_report(departing, departing['policies'][0], planned_values=({A: 4, B: 2}, {}))
+    rows = {r['person_id']: r for r in report['people']}
+    assert (rows[A]['available_days'], rows[A]['expected']) == (28.0, 4.0)
+    assert (rows[B]['available_days'], rows[B]['expected']) == (14.0, 2.0)
+
+    # Disjoint eligible sub-spans (Oct 1..8 and Oct 22..29 = 14 days total).
+    gapped = _world(mode=mode, b_extra_spans=[('2026-10-01', '2026-10-08'), ('2026-10-22', '2026-10-29')])
+    report_gap = f.goal_report(gapped, gapped['policies'][0], planned_values=({A: 4, B: 2}, {}))
+    rows_gap = {r['person_id']: r for r in report_gap['people']}
+    assert (rows_gap[A]['available_days'], rows_gap[A]['expected']) == (28.0, 4.0)
+    assert (rows_gap[B]['available_days'], rows_gap[B]['expected']) == (14.0, 2.0)
+
+
+def test_mid_period_person_deactivation_prorates_from_inactive_from():
+    data = _world(mode='clinic', b_start='2020-01-01', b_inactive_from='2026-10-15')
+    report = f.goal_report(data, data['policies'][0], planned_values=({A: 4, B: 2}, {}))
+    rows = {r['person_id']: r for r in report['people']}
+    assert (rows[A]['available_days'], rows[A]['expected']) == (28.0, 4.0)
+    assert (rows[B]['available_days'], rows[B]['expected']) == (14.0, 2.0)
+
+
+def test_full_period_eligible_colleagues_preserve_exact_parity():
+    data = _world(
+        mode='clinic', b_start='2020-01-01', include_c_full=True,
+        leave_rows=[{'person_id': A, 'kind': 'approved_leave',
+                     'start': '2026-10-05T00:00:00+00:00', 'end': '2026-10-09T00:00:00+00:00'}],
+    )
+    # available_days: A=24, B=28, C=28 (total 80); total duties=8 -> A=2.4, B=2.8, C=2.8.
+    report = f.goal_report(data, data['policies'][0], planned_values=({A: 2, B: 3, C: 3}, {}))
+    rows = {r['person_id']: (r['available_days'], r['expected']) for r in report['people']}
+    assert rows == {A: (24.0, 2.4), B: (28.0, 2.8), C: (28.0, 2.8)}
+
+    # share_by='equal': leave does not reduce full-period eligible A; all 3 expect 2.0 of 6.
+    eq = _world(
+        mode='clinic', b_start='2020-01-01', include_c_full=True,
+        rule_overrides={'share_by': 'equal'},
+        leave_rows=[{'person_id': A, 'kind': 'approved_leave',
+                     'start': '2026-10-05T00:00:00+00:00', 'end': '2026-10-09T00:00:00+00:00'}],
+    )
+    eq_report = f.goal_report(eq, eq['policies'][0], planned_values=({A: 2, B: 2, C: 2}, {}))
+    assert {r['person_id']: r['expected'] for r in eq_report['people']} == {A: 2.0, B: 2.0, C: 2.0}
+
+
+def test_leave_and_fte_adjustment_compose_with_eligibility_proration():
+    # B eligible Oct 15..29 (14d), leave Oct 3..8 (ineligible - ignored) + leave Oct 18..20 (2d -> 12 avail days).
+    # A eligible Oct 1..29 (28d), leave Oct 2..6 (4d -> 24 avail days).
+    # Ratio: A=24, B=12 -> 2/3 and 1/3 -> of 6 duties, A=4.0, B=2.0.
+    leave_rows = [
+        {'person_id': A, 'kind': 'approved_leave', 'start': '2026-10-02T00:00:00+00:00', 'end': '2026-10-06T00:00:00+00:00'},
+        {'person_id': B, 'kind': 'approved_leave', 'start': '2026-10-03T00:00:00+00:00', 'end': '2026-10-08T00:00:00+00:00'},
+        {'person_id': B, 'kind': 'approved_leave', 'start': '2026-10-18T00:00:00+00:00', 'end': '2026-10-20T00:00:00+00:00'},
+    ]
+    data = _world(mode='clinic', b_start='2026-10-15', leave_rows=leave_rows)
+    report = f.goal_report(data, data['policies'][0], planned_values=({A: 4, B: 2}, {}))
+    rows = {r['person_id']: (r['available_days'], r['expected']) for r in report['people']}
+    assert rows == {A: (24.0, 4.0), B: (12.0, 2.0)}
+
+    # Part-time 0.5 FTE (share_adjustment=50%) on B eligible 14d vs full-time A eligible 28d -> 28 vs 7 (80% vs 20%).
+    fte = _world(mode='clinic', b_start='2026-10-15', share_adjustment={'mode': 'percent', 'value': 50})
+    [fte_report] = f.goal_reports(fte, planned_values=({A: 4, B: 1}, {}))
+    fte_rows = {r['person_id']: (r['available_days'], r['expected']) for r in fte_report['people']}
+    assert fte_rows == {A: (28.0, 4.0), B: (14.0, 1.0)}
+
+
+@pytest.mark.parametrize('rule_overrides,expected_a,expected_b', [
+    ({'share_by': 'equal'}, 4.0, 2.0),
+    ({'aim': 'target', 'amount': 4}, 4.0, 2.0),
+])
+def test_equal_share_and_target_prorate_and_match_cp_sat_score_compiler(rule_overrides, expected_a, expected_b):
+    # A has 4 days leave (ignored by equal & target); B becomes eligible Oct 15 (14 of 28 days).
+    leave_rows = [{'person_id': A, 'kind': 'approved_leave',
+                   'start': '2026-10-02T00:00:00+00:00', 'end': '2026-10-06T00:00:00+00:00'}]
+    data = _world(mode='clinic', b_start='2026-10-15', rule_overrides=rule_overrides, leave_rows=leave_rows)
+    # Exact hit (A=4, B=2): zero loss in both report and CP-SAT score compiler.
+    for idx, shift in enumerate(data['shifts']):
+        pid = A if idx < 4 else B
+        shift['participants'] = [{'person_id': pid, 'start': shift['start'], 'end': shift['end'],
+                                  'participation': 'staff', 'overtime': False, 'team_lead': False}]
+    [report] = f.goal_reports(data)
+    rows = {r['person_id']: r['expected'] for r in report['people']}
+    assert rows == {A: expected_a, B: expected_b}
+    assert report['score'] == 100.0
+    assert_losses(_solver_losses_for_people(data), report_losses(data))
+
+    # Overloaded B (A=3, B=3): non-zero loss matches identically between report and CP-SAT score compiler.
+    for idx, shift in enumerate(data['shifts']):
+        pid = A if idx < 3 else B
+        shift['participants'] = [{'person_id': pid, 'start': shift['start'], 'end': shift['end'],
+                                  'participation': 'staff', 'overtime': False, 'team_lead': False}]
+    overloaded_losses = report_losses(data)
+    assert overloaded_losses[0][1] > 0
+    assert_losses(_solver_losses_for_people(data), overloaded_losses)
+
+
+def test_workload_spread_and_lead_and_supervision_prorate_from_eligibility_start():
+    # Built-in workload_spread (share_by='equal'): B eligible 14d vs A 28d -> expected 4 vs 2 duties.
+    wl = _world(mode='clinic', b_start='2026-10-15',
+                rule_overrides={'metric': 'workload', 'aim': 'workload_spread', 'share_by': 'equal'})
+    wl['generation_options'] = {'balance_measure': 'duties'}
+    wl_report = f.goal_report(wl, wl['policies'][0])
+    wl_rows = {r['person_id']: round(r['expected'], 2) for r in wl_report['people']}
+    assert wl_rows == {A: 4.0, B: 2.0}
+
+    # lead_turns: B promoted to Senior lead rank on Oct 15.
+    lead = _world(mode='lead', b_start='2026-10-15', rule_overrides={'metric': 'lead_turns'})
+    lead_report = f.goal_report(lead, lead['policies'][0], planned_values=({A: 4, B: 2}, {}))
+    lead_rows = {r['person_id']: (r['available_days'], r['expected']) for r in lead_report['people']}
+    assert lead_rows == {A: (28.0, 4.0), B: (14.0, 2.0)}
+
+    # supervision (share_by='available_days'): B receives supervisor capability on Oct 15.
+    sup = _world(mode='supervision', b_start='2026-10-15',
+                 rule_overrides={'metric': 'supervision', 'share_by': 'available_days'})
+    sup_report = f.goal_report(sup, sup['policies'][0], planned_values=({A: 4, B: 2}, {}))
+    sup_rows = {r['person_id']: (r['available_days'], r['expected']) for r in sup_report['people']}
+    assert sup_rows == {A: (28.0, 4.0), B: (14.0, 2.0)}
+
+
+@pytest.mark.parametrize('first,last,b_start,days,expected_a_days,expected_b_days', [
+    # Europe/London spring-forward on 2026-03-29 (23h day): 14d period, B starts on DST day (7d).
+    ('2026-03-22', '2026-04-05', '2026-03-29',
+     ('2026-03-23', '2026-03-25', '2026-03-27', '2026-03-30', '2026-04-01', '2026-04-03'), 14.0, 7.0),
+    # Europe/London fall-back on 2026-10-25 (25h day): 14d period, B starts on DST day (7d).
+    ('2026-10-18', '2026-11-01', '2026-10-25',
+     ('2026-10-19', '2026-10-21', '2026-10-23', '2026-10-26', '2026-10-28', '2026-10-30'), 14.0, 7.0),
+])
+def test_dst_boundary_eligibility_start_keeps_exact_local_day_counts(
+    first, last, b_start, days, expected_a_days, expected_b_days,
+):
+    data = _world(mode='clinic', b_start=b_start, first=first, last=last, days=days, tz='Europe/London')
+    report = f.goal_report(data, data['policies'][0], planned_values=({A: 4, B: 2}, {}))
+    rows = {r['person_id']: (r['available_days'], r['expected']) for r in report['people']}
+    assert rows == {A: (expected_a_days, 4.0), B: (expected_b_days, 2.0)}
+
+
+def test_fairness_api_goals_and_distribution_match_domain_proration_across_rotas(h):
+    """End-to-end multi-rota test: B becomes eligible for clinic S in Rota 2; both Goals & Distribution APIs prorate."""
+    a, b, c = h.seed['people']
+    svc = h.seed['services'][0]
+
+    # Put c on leave all month so the audience is cleanly {a, b}, and start b's clinic S eligibility on Oct 15.
+    h.command('coordinator', 'availability.record', {
+        'person_id': c, 'kind': 'recorded_leave', 'private_reason': 'Away',
+        'start': '2026-10-01T00:00:00+02:00', 'end': '2026-11-01T00:00:00+02:00',
+    })
+    with transaction(h.app.state.engine, write=True) as db:
+        for row in db.scalars(select(m.Eligibility).where(m.Eligibility.person_id == b, m.Eligibility.service_id == svc)):
+            row.starts_on = date(2026, 10, 15)
+        db.get(m.Organisation, h.seed['organisation_id']).input_revision += 1
+
+    saved = h.policy({
+        'kind': 'balance_goal', 'metric': 'duties', 'period': 'month', 'service_ids': [svc],
+        'aim': 'equal_share', 'share_by': 'available_days', 'tolerance_percent': 0, 'tolerance_units': 0,
+    }, {}, severity='advisory')
+
+    # Rota 1 (Oct 1..15): only a is eligible for svc; a works 3 duties.
+    w1 = h.workspace('Rota 1', '2026-10-01', '2026-10-15')
+    for day in (2, 5, 9):
+        s, e = f'2026-10-{day:02d}T08:00:00+02:00', f'2026-10-{day:02d}T12:00:00+02:00'
+        w1 = h.shift(w1, start=s, end=e, people=[a], service=0)['workspace']
+    h.publish(w1)
+
+    # Rota 2 (Oct 15..29): b is now eligible for svc; 3 open duties.
+    w2 = h.workspace('Rota 2', '2026-10-15', '2026-10-29')
+    for day in (16, 19, 23):
+        s, e = f'2026-10-{day:02d}T08:00:00+02:00', f'2026-10-{day:02d}T12:00:00+02:00'
+        w2 = h.shift(w2, start=s, end=e, people=[], service=0)['workspace']
+
+    snap2 = h.snapshot(w2)
+    hist_people = snap2['fairness_history'][saved['id']]['people']
+    assert hist_people[a]['available'] == 14.0
+    assert hist_people.get(b, {}).get('available', 0.0) == 0.0
+
+    # Auto-schedule on Rota 2 assigns a=1 (total 4) and b=2 (total 2), NOT b=3 catch-up overload.
+    snap2['generation_options'] = {'shortlist_width': 0}
+    cp = cp_generate(snap2, 15, deterministic=True)
+    assert cp['status'] == 'candidate_feasible'
+    cp_counts = {p: sum(add['participant']['person_id'] == p for add in cp['additions']) for p in (a, b)}
+    assert cp_counts == {a: 1, b: 2}
+
+    # Apply those assignments to Rota 2 (a=1, b=2) and check Goals API + published Distribution API.
+    w2_filled = h.workspace('Rota 2 filled', '2026-10-15', '2026-10-29')
+    for day, pid in ((16, a), (19, b), (23, b)):
+        s, e = f'2026-10-{day:02d}T08:00:00+02:00', f'2026-10-{day:02d}T12:00:00+02:00'
+        w2_filled = h.shift(w2_filled, start=s, end=e, people=[pid], service=0)['workspace']
+
+    goals_resp = h.get('coordinator', '/api/fairness/goals?workspace_id=' + w2_filled['id'])
+    goal_card = next(g for g in goals_resp['goals'] if g['policy_id'] == saved['id'])
+    goal_rows = {r['person_id']: r for r in goal_card['people']}
+    assert (goal_rows[a]['available_days'], goal_rows[a]['expected']) == (28.0, 4.0)
+    assert (goal_rows[b]['available_days'], goal_rows[b]['expected']) == (14.0, 2.0)
+    assert goal_card['score'] == 100.0
+
+    # Publish Rota 2 and verify Reference Distribution API agrees with domain proration.
+    h.publish(w2_filled)
+    dist_url = f'/api/fairness/distribution?metric=duties&service_ids={svc}&starts_on=2026-10-01&ends_on=2026-10-29'
+    dist_resp = h.get('coordinator', dist_url)
+    dist_rows = {r['person_id']: r for r in dist_resp['people']}
+    assert (dist_rows[a]['available_days'], dist_rows[a]['expected']) == (28.0, 4.0)
+    assert (dist_rows[b]['available_days'], dist_rows[b]['expected']) == (14.0, 2.0)
+
+    # Clear process caches: second read hits DB `fairness_eligible` + `fairness_eligible_spans` via department_anchor.
+    fairness_svc._eligibility_cache.clear()
+    fairness_svc._eligibility_spans_cache.clear()
+    fairness_svc._department_data_cache.clear()
+    dist_resp_db_hit = h.get('coordinator', dist_url)
+    dist_rows_db_hit = {r['person_id']: r for r in dist_resp_db_hit['people']}
+    assert (dist_rows_db_hit[a]['available_days'], dist_rows_db_hit[a]['expected']) == (28.0, 4.0)
+    assert (dist_rows_db_hit[b]['available_days'], dist_rows_db_hit[b]['expected']) == (14.0, 2.0)
+
+    # Simulate DB miss on `fairness_eligible_spans` while `fairness_eligible` remains cached in DB:
+    # must recompute spans from published snapshots and repopulate the projection.
+    with transaction(h.app.state.engine, write=True) as db:
+        db.execute(delete(m.WorkspaceReadProjection).where(m.WorkspaceReadProjection.kind == 'fairness_eligible_spans'))
+    fairness_svc._eligibility_cache.clear()
+    fairness_svc._eligibility_spans_cache.clear()
+    fairness_svc._department_data_cache.clear()
+    dist_resp_rebuilt = h.get('coordinator', dist_url)
+    dist_rows_rebuilt = {r['person_id']: r for r in dist_resp_rebuilt['people']}
+    assert (dist_rows_rebuilt[a]['available_days'], dist_rows_rebuilt[a]['expected']) == (28.0, 4.0)
+    assert (dist_rows_rebuilt[b]['available_days'], dist_rows_rebuilt[b]['expected']) == (14.0, 2.0)
+    with transaction(h.app.state.engine) as db:
+        rebuilt_rows = db.scalars(select(m.WorkspaceReadProjection.kind).where(
+            m.WorkspaceReadProjection.kind == 'fairness_eligible_spans')).all()
+        assert len(rebuilt_rows) >= 1
+
+
 def test_supervision_proration_ignores_nonsupervised_duties_in_mixed_rota_and_static_fallback():
     """Mixed rota (supervised + non-supervised duties) must require supervision authority on supervised profiles."""
     type_unsup = _uid(41)
@@ -240,6 +531,10 @@ def test_supervision_proration_ignores_nonsupervised_duties_in_mixed_rota_and_st
     }
     data['shifts'].append(unsup_shift)
     data['focus_ids'].append(unsup_shift['id'])
+
+    report = f.goal_report(data, data['policies'][0], planned_values=({A: 4, B: 2}, {}))
+    rows = {r['person_id']: (r['available_days'], r['expected']) for r in report['people']}
+    assert rows == {A: (28.0, 4.0), B: (14.0, 2.0)}
     first, last = f.rota_dates(data)
     assert f.eligibility_intervals(data, data['policies'][0], B, first, last) == [(date(2026, 10, 15), last)]
 
@@ -252,6 +547,51 @@ def test_supervision_proration_ignores_nonsupervised_duties_in_mixed_rota_and_st
         (date(2026, 10, 1), date(2026, 10, 29))]
     assert f.eligibility_intervals(data, static_policy, B, date(2026, 10, 1), date(2026, 10, 29), shifts=()) == [
         (date(2026, 10, 15), date(2026, 10, 29))]
+
+
+def test_unbounded_maximum_capability_requirement_preserves_non_capability_parity():
+    """When requirement maximum is None (unbounded), non-capability staff can legally fill extra seats."""
+    data = _world(mode='skill', b_start='2026-10-15')
+    # Remove B's capability grant completely and set requirement maximum=None (unbounded seats).
+    data['grants'] = [g for g in data['grants'] if g['person_id'] != B]
+    data['types'][TYPE]['definition']['requirements'][0]['maximum'] = None
+    for s in data['shifts']:
+        s['type_snapshot']['definition']['requirements'][0]['maximum'] = None
+
+    pol = data['policies'][0]
+    # Even unassigned, B is eligible for extra seats and gets full-period parity (28d vs 28d).
+    assert f.eligible_people(data, pol, [A, B]) == [A, B]
+    unassigned_report = f.goal_report(data, pol, planned_values=({A: 3, B: 3}, {}))
+    unassigned_rows = {r['person_id']: (r['available_days'], r['expected']) for r in unassigned_report['people']}
+    assert unassigned_rows == {A: (28.0, 3.0), B: (28.0, 3.0)}
+
+    # With co-assigned non-capability B alongside A on shifts, exact parity holds too.
+    for s in data['shifts'][:3]:
+        s['participants'] = [
+            {'person_id': A, 'start': s['start'], 'end': s['end'], 'participation': 'staff', 'overtime': False, 'team_lead': False},
+            {'person_id': B, 'start': s['start'], 'end': s['end'], 'participation': 'staff', 'overtime': False, 'team_lead': False},
+        ]
+    co_report = f.goal_report(data, pol)
+    co_rows = {r['person_id']: (r['available_days'], r['expected'], r['actual']) for r in co_report['people']}
+    assert co_rows == {A: (28.0, 3.0, 3.0), B: (28.0, 3.0, 3.0)}
+
+
+def test_assigned_participant_on_focused_shift_is_never_dropped_from_goal_audience():
+    """An already-assigned participant on a matching focused shift stays in eligible_people and goal_report."""
+    data = _world(mode='skill', b_start='2026-10-15')
+    # Bounded maximum=1 with required CAP, and B has no CAP grant, yet B is already assigned on a focused shift.
+    assert data['types'][TYPE]['definition']['requirements'][0]['maximum'] == 1
+    data['grants'] = [g for g in data['grants'] if g['person_id'] != B]
+    s0 = data['shifts'][0]
+    s0['participants'] = [
+        {'person_id': B, 'start': s0['start'], 'end': s0['end'], 'participation': 'staff', 'overtime': False, 'team_lead': False},
+    ]
+    pol = data['policies'][0]
+    assert f.eligible_people(data, pol, [A, B]) == [A, B]
+    report = f.goal_report(data, pol)
+    rows = {r['person_id']: r for r in report['people']}
+    assert set(rows) == {A, B}
+    assert rows[B]['actual'] == 1.0
 
 
 def test_person_dates_cache_isolates_narrowed_focus_views():
@@ -379,6 +719,61 @@ def test_multiline_team_leads_policy_profiles_are_shift_order_invariant():
     assert f.eligibility_intervals(reversed_data, pol_rev, A, date(2026, 10, 1), date(2026, 10, 29)) == expected_span
     assert f.eligibility_intervals(reversed_data, pol_rev, B, date(2026, 10, 1), date(2026, 10, 29)) == expected_span
 
+    rep_fwd = {r['person_id']: (r['available_days'], r['expected'])
+               for r in f.goal_report(data, pol_fwd, planned_values=({A: 1, B: 1}, {}))['people']}
+    rep_rev = {r['person_id']: (r['available_days'], r['expected'])
+               for r in f.goal_report(reversed_data, pol_rev, planned_values=({A: 1, B: 1}, {}))['people']}
+    assert rep_fwd == rep_rev == {A: (28.0, 1.0), B: (28.0, 1.0)}
+
+
+def test_staffing_check_people_target_balance_goal_matches_validation_evaluate():
+    """Both incremental `aim == 'target'` paths in `staffing.check_people` match `validation.evaluate` 1-to-1."""
+    from apps.api.services import staffing
+    from packages.domain.validation import evaluate
+
+    # Target = 4 duties over 28d; B is eligible only Oct 15..29 (14d) -> prorated target = 2.0 (band [2, 2]).
+    # Give B 2 duties already on Oct 16 and Oct 19; checking B on Oct 23 (3rd duty) MUST flag BALANCE_GOAL above 2.
+    data = _world(mode='clinic', b_start='2026-10-15',
+                  rule_overrides={'aim': 'target', 'amount': 4, 'tolerance_percent': 0, 'tolerance_units': 0})
+    for idx in (3, 4):
+        sh = data['shifts'][idx]
+        sh['participants'] = [{'id': _uid(800 + idx), 'person_id': B, 'start': sh['start'], 'end': sh['end'],
+                               'participation': 'staff', 'overtime': False, 'team_lead': False}]
+    target_shift = data['shifts'][5]
+
+    # Reference via validation.evaluate adding B onto target_shift.
+    base_eval = evaluate(data)
+    trial_data = deepcopy(data)
+    trial_data['shifts'][5]['participants'] = [{'id': _uid(805), 'person_id': B, 'start': target_shift['start'],
+                                                'end': target_shift['end'], 'participation': 'staff',
+                                                'overtime': False, 'team_lead': False}]
+    trial_eval = evaluate(trial_data)
+    base_b = [item for item in base_eval['findings'] if item['code'] == 'BALANCE_GOAL' and item['person_id'] == B]
+    trial_b = [item for item in trial_eval['findings'] if item['code'] == 'BALANCE_GOAL' and item['person_id'] == B]
+    assert base_b == []
+    assert len(trial_b) == 1
+    assert (trial_b[0]['detail']['expected'], trial_b[0]['detail']['actual'], trial_b[0]['detail']['status']) == (2.0, 3.0, 'above')
+
+    def _balance_finding(rows):
+        [row] = [r for r in rows if r['person_id'] == B]
+        return [item for item in row['findings'] if item['code'] == 'BALANCE_GOAL' and item['person_id'] == B]
+
+    # Path 1: uncached incremental balance-goal evaluator (`_prepare_incremental_balance_goals` -> `_base_goal_state`).
+    direct_rows, _ = staffing.check_people(data, target_shift, None, [A, B])
+    direct_b = _balance_finding(direct_rows)
+    assert len(direct_b) == 1
+    assert direct_b[0]['detail'] == trial_b[0]['detail']
+
+    # Path 2: prewarmed immutable balance-goal baseline (`_prewarm_immutable_base_index` + `_checkout_staffing_index`).
+    base_index = staffing.people_index(data)
+    staffing._prewarm_immutable_base_index(base_index, [A, B])
+    assert base_index.get('_immutable_balance_goals') not in (None, False)
+    checked_out = staffing._checkout_staffing_index(base_index, target_shift=target_shift)
+    prewarmed_rows, _ = staffing.check_people(data, target_shift, None, [A, B], index=checked_out)
+    prewarmed_b = _balance_finding(prewarmed_rows)
+    assert len(prewarmed_b) == 1
+    assert prewarmed_b[0]['detail'] == trial_b[0]['detail']
+
 
 def test_lead_turns_legacy_type_snapshot_without_definition_does_not_raise():
     """Legacy shifts whose `type_snapshot` lacks `'definition'` must not raise `KeyError: 'definition'` for `lead_turns`."""
@@ -391,6 +786,21 @@ def test_lead_turns_legacy_type_snapshot_without_definition_does_not_raise():
         (date(2026, 10, 1), date(2026, 10, 29))]
     assert f.eligibility_intervals(mixed, pol_mixed, B, date(2026, 10, 1), date(2026, 10, 29)) == [
         (date(2026, 10, 15), date(2026, 10, 29))]
+
+    # Historical legacy shift without 'definition' alongside modern focused shifts in full goal_report().
+    with_legacy_history = deepcopy(data)
+    legacy_hist = deepcopy(with_legacy_history['shifts'][0])
+    legacy_hist['id'] = _uid(195)
+    legacy_hist['type_snapshot'] = {'name': 'Legacy Duty'}
+    legacy_hist['participants'] = [{'id': _uid(895), 'person_id': A, 'start': legacy_hist['start'],
+                                    'end': legacy_hist['end'], 'participation': 'staff',
+                                    'overtime': False, 'team_lead': True}]
+    with_legacy_history['_fair_share_history_shifts'] = [legacy_hist]
+    pol_hist = with_legacy_history['policies'][0]
+    hist_report = f.goal_report(with_legacy_history, pol_hist, planned_values=({A: 4, B: 2}, {}))
+    assert {r['person_id']: (r['available_days'], r['expected']) for r in hist_report['people']} == {
+        A: (28.0, 4.0), B: (14.0, 2.0),
+    }
 
     # Also verify when EVERY matching shift has a legacy `type_snapshot` without `'definition'` (or None).
     all_legacy = deepcopy(data)

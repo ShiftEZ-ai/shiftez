@@ -19,7 +19,8 @@ from .models import (Account, AuditEvent, AuthLoginEvent, DefinitionHistory, Dep
 from .errors import Problem, require
 from .settings import password_login_enabled
 from packages.domain.time import aware
-from packages.contracts.schemas import CATALOGUE_READS, DEPARTMENT_MEMBER_ROLES, EXPLICIT_ROLES, INSTALLATION_ADMIN_ROLE, PERMISSIONS, SUPPORT_ROLES
+from packages.contracts.schemas import (CATALOGUE_READS, DEPARTMENT_MEMBER_ROLES, EXPLICIT_ROLES,
+                                         INSTALLATION_ADMIN_ROLE, PERMISSIONS, SUPPORT_LIMITS, SUPPORT_ROLES)
 
 from . import identity_store
 from .identity_store import HASHER as PASSWORDS, _DUMMY as _DUMMY_HASH
@@ -309,7 +310,38 @@ def operator_home(db, identity_id, moment):
     return next((binding.department_id for binding, zone in rows if _live_installation_grant(binding, zone, moment)), None)
 
 
-def _support_roles(db, session, department, moment):
+def support_duration(grant, settings):
+    minutes = grant.duration_minutes
+    if minutes is not None and SUPPORT_LIMITS['minimum_minutes'] <= minutes <= min(
+            settings.support_max_minutes, SUPPORT_LIMITS['minutes']):
+        return timedelta(minutes=minutes)
+    return None
+
+
+def support_grant_error(grant, settings, moment):
+    """Check the complete approval at the same instant used for listing, opening or reading."""
+    if grant.ended_at is not None or grant.expires_at is None:
+        return 'SUPPORT_STATE'
+    expires = aware(grant.expires_at)
+    if moment >= expires:
+        return 'SUPPORT_EXPIRED'
+    duration = support_duration(grant, settings)
+    if duration is None:
+        return 'SUPPORT_DURATION'
+    if grant.scope != 'read_only' or grant.write_enabled or grant.scoped_actions != []:
+        return 'SUPPORT_SCOPE'
+    if (not grant.decided_by or grant.decided_by == grant.requested_by or not grant.decided_at
+            or len((grant.ticket or '').strip()) < 3 or len(grant.reason.strip()) < 3):
+        return 'SUPPORT_EVIDENCE'
+    decided = aware(grant.decided_at)
+    if not aware(grant.created_at) <= decided <= moment:
+        return 'SUPPORT_WINDOW'
+    if expires - decided > duration:
+        return 'SUPPORT_DURATION'
+    return None
+
+
+def _support_roles(db, session, department, moment, settings):
     """What a support session may read, for as long as the approval lasts and its holder is still an operator."""
     from .db import bind_organisation
     from .models import SupportGrant
@@ -317,8 +349,8 @@ def _support_roles(db, session, department, moment):
     grant = db.scalar(select(SupportGrant).where(SupportGrant.id == session.support_grant_id,
         SupportGrant.department_id == department.id, SupportGrant.requested_by == session.identity_id)
         .execution_options(populate_existing=True))
-    require(grant is not None and grant.ended_at is None and grant.expires_at is not None
-            and aware(grant.expires_at) > moment and operator_home(db, session.identity_id, moment) is not None,
+    require(grant is not None and support_grant_error(grant, settings, moment) is None
+            and operator_home(db, session.identity_id, moment) is not None,
             "SUPPORT_ENDED", SUPPORT_ENDED_MESSAGE, 401)
     return frozenset(SUPPORT_ROLES)
 
@@ -339,7 +371,7 @@ def _authorize_session(db, token, csrf, write, settings, *, paused_too=False):
         require(bool(csrf) and secrets.compare_digest(session.csrf_hash, digest(csrf)),
                 "CSRF_FAILED", "Refresh your session before saving", 403)
     support = session.support_grant_id is not None
-    roles = (_support_roles(db, session, department, moment) if support
+    roles = (_support_roles(db, session, department, moment, settings) if support
              else _session_roles(db, identity.id, session.department_id, moment))
     require(bool(roles), "FORBIDDEN", "No active access binding for this department", 403)
     # 401 ends the page like any other lost access. The session itself stays, so it works again after the pause.
@@ -375,7 +407,7 @@ def replace_session(db, actor, department_id, settings, *, support_grant_id=None
             "cookie_expires_at": cookie_deadline.isoformat() if cookie_deadline else None}
 
 
-def ended_session(db, token, csrf, expected_session_id=None):
+def ended_session(db, token, csrf, expected_session_id=None, *, settings):
     """A session something else already ended, for its own browser to sign out of. It gives no access to anything."""
     result = db.execute(_session_lookup(db, digest(token))).first() if token else None
     if result is None or expected_session_id not in (None, result.Session.id):
@@ -389,7 +421,7 @@ def ended_session(db, token, csrf, expected_session_id=None):
     require(bool(csrf) and secrets.compare_digest(result.Session.csrf_hash, digest(csrf)),
             "CSRF_FAILED", "Refresh your session before saving", 403)
     try:
-        _support_roles(db, result.Session, result.Department, now())
+        _support_roles(db, result.Session, result.Department, now(), settings)
     except Problem as refused:
         if refused.code != "SUPPORT_ENDED":
             raise

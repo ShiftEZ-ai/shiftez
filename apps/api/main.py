@@ -886,7 +886,7 @@ def create_app(settings: Settings | None = None, engine=None):
             except Problem as refused:
                 # A session an administrator ended still signs out here: its browser must ask the provider for fresh sign-in.
                 session = refused.status == 401 and ended_session(db, request.cookies.get(cookie_name),
-                    request.headers.get("x-csrf-token"), request.headers.get(session_header))
+                    request.headers.get("x-csrf-token"), request.headers.get(session_header), settings=settings)
                 if not session:
                     raise
             else:
@@ -6038,13 +6038,13 @@ def create_app(settings: Settings | None = None, engine=None):
     @app.post("/api/platform/organisations/{organisation_id}/support", response_model=s.SupportGrantList)
     def request_support(organisation_id: s.ID, data: s.SupportRequest, request: Request):
         from .services import support_access
-        return support_access.request(engine, platform_writer(request), organisation_id, data, request.state.correlation_id)
+        return support_access.request(engine, platform_writer(request), organisation_id, data, request.state.correlation_id, settings)
 
     @app.post("/api/platform/organisations/{organisation_id}/support/{grant_id}/end", response_model=s.SupportGrantList)
     def end_own_support(organisation_id: s.ID, grant_id: s.ID, data: s.Decision, request: Request):
         from .services import support_access
         return support_access.end_as_operator(engine, platform_writer(request), organisation_id, grant_id, data.reason,
-                                              request.state.correlation_id)
+                                              request.state.correlation_id, settings)
 
     def moved_session(values):
         login = s.LoginResponse(expires_at=values["expires_at"], display_name=values["display_name"])
@@ -6082,7 +6082,7 @@ def create_app(settings: Settings | None = None, engine=None):
     def support_requests(request: Request):
         from .services import support_access
         with transaction(engine) as db:
-            return support_access.organisation_view(db, actor_for(request, db))
+            return support_access.organisation_view(db, actor_for(request, db), settings)
 
     @app.post("/api/support-access/{grant_id}/{decision}", response_model=s.SupportGrantList)
     def decide_support(grant_id: s.ID, decision: Literal["approve", "decline", "end"], data: s.Decision, request: Request):
@@ -6092,7 +6092,7 @@ def create_app(settings: Settings | None = None, engine=None):
                 settings.rate_commands_per_minute, 60, "Too many changes; wait a minute and try again")
         admit_before_writer(request, csrf=True)
         return retry_write(engine, lambda db: support_access.decide(
-            db, actor_for(request, db, write=True), grant_id, decision, data.reason, request.state.correlation_id))
+            db, actor_for(request, db, write=True), grant_id, decision, data.reason, request.state.correlation_id, settings))
 
     @app.get("/api/operations")
     def operations(request: Request, offset: int = 0, state: str | None = Query(None, max_length=200),

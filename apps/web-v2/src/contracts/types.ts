@@ -606,7 +606,7 @@ export type PlatformOrganisationPause = { "billed"?: boolean | null; "reason": s
 export type PlatformQuota = { "limit": number | null; "remaining": number | null; "used": number; };
 export type PlatformQuotaUsage = { "ai_jobs": PlatformQuota; "api_jobs": PlatformQuota; "departments": PlatformQuota; "people": PlatformQuota; "solver_jobs": PlatformQuota; };
 export type PlatformSubscription = { "activated_on": string | null; "ends_on": string | null; "id": string; "interval": "month" | "year"; "plan_id": string; "revision": number; "started_on": string; "trial_ends_on": string | null; };
-export type PlatformSupport = { "departments": Array<SupportDepartment>; "departments_next_cursor"?: string | null; "grants": Array<SupportGrantView>; "next_cursor"?: string | null; };
+export type PlatformSupport = { "departments": Array<SupportDepartment>; "departments_next_cursor"?: string | null; "grants": Array<SupportGrantView>; "max_minutes": number; "next_cursor"?: string | null; };
 export type PolicyActivationDecision = { "acknowledge_unresolved"?: boolean; "check_job_ids"?: Array<string>; "note"?: string | null; "reason"?: string; "replaces_ids"?: Array<string>; };
 export type PolicyDefinition = { "balance_between_people"?: boolean; "calendar_entry_id"?: string | null; "exception_allowed"?: boolean; "legacy_lead_conversion"?: LegacyLeadConversion | null; "line_number"?: string | null; "listed_only"?: boolean; "merged_ids"?: Array<string>; "overrides"?: Array<string>; "per_person"?: Array<PersonAmount>; "replaces_id"?: string | null; "role_equivalence_policies"?: Array<RoleEquivalencePolicy>; "rule": Restriction | MaxHours | MaxDuties | MinRest | HandoverOverlap | ForbiddenTransition | ConsecutiveDays | ConsecutiveDutyDays | RestAfterDutyRun | ConsecutiveWeekends | TravelBuffer | BlockQuota | MinimumCover | MaximumParticipants | SupervisionLimit | SpreadEvenly | SupervisionContinuity | TeamLeadRequirement | AbsenceClosurePolicy | AllocationPreference | AllocationOvertime | RunLength | DaysOffRun | WeekendShape | ShiftSuccession | TogetherApart | DutyAlternation | WeekdayRotation | SlotFairness | DayPairingLimit | BalanceGoal | StaffingCombinations | CatalogueRule; "schema_version"?: 1; "scope"?: Scope; "seeded_line_ids"?: Array<string> | null; "severity"?: "mandatory" | "advisory"; "strength"?: "low" | "medium" | "high" | "critical" | "off"; "workspace_id"?: string | null; };
 export type PolicyGroupInput = { "changes"?: Array<Array<string>>; "groups"?: Array<Array<string>>; "link_calendar"?: boolean; "names"?: { [key: string]: unknown; }; "reason": string; };
@@ -952,8 +952,8 @@ export type SupervisorOptionsResult = { "can_manage_credentials": boolean; "deci
 export type SupervisorShortfallItem = { "display_name": string; "person_id": string; "shortfall": number; };
 export type SupportDepartment = { "id": string; "name": string; };
 export type SupportGrantList = { "grants": Array<SupportGrantView>; };
-export type SupportGrantView = { "created_at": string; "decided_at": string | null; "decided_by": string | null; "department": string; "ended_at": string | null; "expires_at": string | null; "hours": number; "id": string; "mine": boolean; "reason": string | null; "requested_by": string | null; "state": "pending" | "lapsed" | "declined" | "active" | "expired" | "ended"; };
-export type SupportRequest = { "department_id": string; "hours": number; "reason": string; };
+export type SupportGrantView = { "created_at": string; "decided_at": string | null; "decided_by": string | null; "department": string; "duration_minutes": number; "ended_at": string | null; "expires_at": string | null; "id": string; "justification": string | null; "mine": boolean; "reason": string | null; "requested_by": string | null; "scope": "read_only" | "scoped_action"; "scoped_actions": Array<string>; "state": "pending" | "lapsed" | "declined" | "active" | "invalid" | "expired" | "ended"; "ticket": string | null; "write_enabled": boolean; };
+export type SupportRequest = { "department_id": string; "duration_minutes": number; "justification": string; "ticket": string; };
 export type SwapBlockingFinding = { "code": string; "message": string; };
 export type SwapCounterofferInput = { "assignment_id": string; "reason"?: string; };
 export type SwapEligibility = { "eligible": boolean; "findings"?: Array<SwapBlockingFinding>; "message"?: string | null; };
@@ -1099,7 +1099,7 @@ export const LIMITS = {
   "SCORE_CHECK_LIMITS": {"assignments":50000,"cells":250000,"file_bytes":10485760,"files":20,"total_file_bytes":20971520,"upload_body_bytes":29360128},
   "SESSION_LIMITS": {"idle_minutes":{"max":2147483640,"min":5},"max_hours":{"max":35791394,"min":1}},
   "STAFFING_COMBINATION_LIMITS": {"alternatives":10,"count_max":20,"count_min":0,"groups":4},
-  "SUPPORT_LIMITS": {"hours":72,"pending_days":7,"rows":50},
+  "SUPPORT_LIMITS": {"minimum_minutes":15,"minutes":30,"pending_days":7,"rows":50},
   "SWAP_LIMITS": {"maximum":2147483647,"minimum":1,"offer_window_days":7,"open_offer_cap":25},
   "TAG_LIMITS": {"length":24,"per_person":30},
   "TRAINING_YEAR_LIMITS": {"max_periods":100,"max_year":99},

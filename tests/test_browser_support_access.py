@@ -6,8 +6,17 @@ from uuid import uuid4
 import pytest
 from playwright.sync_api import expect
 
+from packages.contracts.schemas import SUPPORT_LIMITS
+
 from .test_accounts import PASSWORD, anonymous, token_of
-from .test_browser import browser, expect_loaded, live_server, navigate, new_context, sign_in  # noqa: F401
+from .test_browser import (  # noqa: F401
+    browser,
+    expect_loaded,
+    live_server,
+    navigate,
+    new_context,
+    sign_in,
+)
 from .test_browser_accounts import users_file  # noqa: F401
 from .test_browser_rule_catalogue import shot
 from .test_platform_organisations import PATH, REASON, value
@@ -51,17 +60,28 @@ def test_support_reads_only_what_the_organisation_approved(harbour, browser, liv
 
         support = panel()
         support.get_by_role("button", name="Request access", exact=True).click()
-        expect(page.get_by_role("dialog").get_by_label("For", exact=True)).to_have_value("4")
+        dialog = page.get_by_role("dialog").last
+        duration = dialog.get_by_label("For", exact=True)
+        expect(duration).to_have_value(str(SUPPORT_LIMITS["minutes"]))
+        minutes = SUPPORT_LIMITS["minimum_minutes"]
+        duration.select_option(str(minutes))
+        ticket = "CASE-SYNTHETIC-3659"
+        dialog.get_by_label("Ticket or case reference", exact=True).fill(ticket)
+        dialog.get_by_label("Justification", exact=True).fill(REASON)
         shot(page, "support-request")
-        confirm(page, "Send request")
+        dialog.get_by_role("button", name="Send request", exact=True).click()
         expect(support).to_contain_text("Waiting for an answer")
+        expect(support).not_to_contain_text(ticket)
+        expect(support).not_to_contain_text(REASON)
         expect(support.get_by_role("button", name="Open", exact=True)).to_have_count(0)
 
         admin = theirs.new_page()
         as_harbour_admin(admin, live_server)
         navigate(admin, "access/support")
         row = admin.get_by_role("row").filter(has_text="Night warehouse (test)")
+        expect(row).to_contain_text(ticket)
         expect(row).to_contain_text(REASON)
+        expect(row).to_contain_text(f"{minutes} minutes")
         shot(admin, "support-organisation-pending")
         row.get_by_role("button", name="Approve", exact=True).click()
         # Whoever approves is told how much an auditor reads.
@@ -128,11 +148,13 @@ def test_platform_support_follows_cursor_pages(harbour, browser, live_server, de
             start = 50 if query.get("cursor") == ["next"] else 0
             department_page = int(query.get("department_cursor", ["1"])[0])
             grants = [{"id": str(uuid4()), "department": f"Synthetic department {n}", "requested_by": None, "mine": True,
-                       "reason": None, "hours": 4, "state": "ended", "created_at": "2026-01-01T00:00:00Z",
+                       "reason": None, "ticket": None, "justification": None, "duration_minutes": 15,
+                       "scope": "read_only", "scoped_actions": [], "write_enabled": False,
+                       "state": "ended", "created_at": "2026-01-01T00:00:00Z",
                        "decided_by": None, "decided_at": None, "expires_at": None, "ended_at": "2026-01-01T01:00:00Z"}
                       for n in range(start + 1, min(start + 50, 51) + 1)]
             departments = [{"id": str(uuid4()), "name": f"Synthetic department {1 + (department_page - 1) * 50}"}]
-            route.fulfill(json={"departments": departments, "grants": grants,
+            route.fulfill(json={"departments": departments, "grants": grants, "max_minutes": 17,
                                 "next_cursor": "next" if start == 0 else None,
                                 "departments_next_cursor": str(department_page + 1)
                                 if department_page < department_pages else None})
@@ -143,6 +165,7 @@ def test_platform_support_follows_cursor_pages(harbour, browser, live_server, de
         expect(page.get_by_text("Synthetic department 51", exact=False)).to_be_visible()
         expect(page.locator(".support-access li")).to_have_count(51)
         page.get_by_role("button", name="Request access", exact=True).click()
+        expect(page.get_by_label("For", exact=True)).to_have_value("17")
         options = page.get_by_label("Department", exact=True).locator("option:not([disabled])")
         expect(options).to_have_text([f"Synthetic department {1 + n * 50}" for n in range(department_pages)])
         assert len(requests) == max(2, department_pages) and requests[1].get("cursor") == ["next"], requests

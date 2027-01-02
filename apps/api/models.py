@@ -686,12 +686,58 @@ class SupportGrant(Record, DepartmentRecord, Base):
     requested_by: Mapped[str] = mapped_column(ForeignKey("identities.id"))
     reason: Mapped[str] = mapped_column(String(500))
     hours: Mapped[int] = mapped_column(Integer)
+    duration_minutes: Mapped[int | None] = mapped_column(Integer)
+    ticket: Mapped[str | None] = mapped_column(String(160))
+    scope: Mapped[str] = mapped_column(String(16), default='read_only', server_default='read_only')
+    scoped_actions: Mapped[list] = mapped_column(JSON, default=list, server_default='[]')
+    write_enabled: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false(), nullable=False)
     decided_by: Mapped[str | None] = mapped_column(ForeignKey("identities.id"))
     decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))  # set by an approval alone
     ended_by: Mapped[str | None] = mapped_column(ForeignKey("identities.id"))
     ended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
-    __table_args__ = (CheckConstraint("expires_at IS NULL OR decided_at IS NOT NULL", name="ck_support_grants_decided"),)
+    opened_by: Mapped[str | None] = mapped_column(ForeignKey("identities.id"))
+    __table_args__ = (Index("uq_support_grants_department_id_id", "department_id", "id", unique=True),
+                      CheckConstraint("expires_at IS NULL OR decided_at IS NOT NULL", name="ck_support_grants_decided"),
+                      CheckConstraint("scope = 'read_only'", name="ck_support_grants_scope"),
+                      CheckConstraint("NOT write_enabled", name="ck_support_grants_write_disabled"))
+
+
+class SupportAuditEvent(InsertionOrdered, Base):
+    """Immutable dual-actor evidence for every support grant lifecycle transition."""
+    __tablename__ = "support_audit_events"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    department_id: Mapped[str] = mapped_column(String(36), index=True)
+    support_grant_id: Mapped[str] = mapped_column(String(36))
+    action: Mapped[str] = mapped_column(String(24))
+    operator_id: Mapped[str] = mapped_column(ForeignKey("identities.id"))
+    target_org_id: Mapped[str] = mapped_column(String(36))
+    requester: Mapped[str] = mapped_column(ForeignKey("identities.id"))
+    approver: Mapped[str | None] = mapped_column(ForeignKey("identities.id"))
+    opener: Mapped[str | None] = mapped_column(ForeignKey("identities.id"))
+    ticket: Mapped[str] = mapped_column(String(160))
+    scope: Mapped[str] = mapped_column(String(16))
+    expiry: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    revoker: Mapped[str | None] = mapped_column(ForeignKey("identities.id"))
+    justification: Mapped[str] = mapped_column(String(500))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now, nullable=False)
+    __table_args__ = (
+        ForeignKeyConstraint(["target_org_id", "department_id"], ["departments.organisation_id", "departments.id"],
+                             name="fk_support_audit_department"),
+        ForeignKeyConstraint(["department_id", "support_grant_id"], ["support_grants.department_id", "support_grants.id"],
+                             name="fk_support_audit_grant"),
+        Index("ix_support_audit_events_grant_created", "support_grant_id", "created_at"),
+    )
+
+
+@event.listens_for(SupportAuditEvent, 'before_update')
+def refuse_support_audit_update(_mapper, _connection, _row):
+    raise ValueError('Support audit evidence is append-only')
+
+
+@event.listens_for(SupportAuditEvent, 'before_delete')
+def refuse_support_audit_delete(_mapper, _connection, _row):
+    raise ValueError('Support audit evidence is append-only')
 
 
 class IntegrationCredential(DepartmentRecord, Base):

@@ -18,7 +18,7 @@ from .test_organisation_isolation import digest
 from .test_platform_organisations import (  # noqa: F401 (PostgreSQL fixtures)
     PATH, REASON, accept, harbour, owner_engine, platform, runtime, value,
 )
-from .test_support_access import OURS, adopt, ask, code, decide, enter
+from .test_support_access import OURS, adopt, ask, code, decide, enter, support_request
 
 pytestmark = [pytest.mark.postgres, pytest.mark.parametrize("platform", ["postgres"], indirect=True)]
 
@@ -52,7 +52,7 @@ def test_console_checks_the_caller_even_with_real_organisation_and_grant_ids(har
         base + "/reactivate": reason,
         base + "/invitation": reason,
         base + "/payments": payment(h, 100, organisation=organisation),
-        base + "/support": {"department_id": department, "hours": 1, **reason},
+        base + "/support": support_request(department, 15),
         support + "/open": None,
         support + "/end": reason,
     }
@@ -218,10 +218,11 @@ def test_approval_cannot_be_reused_under_another_organisation_or_survive_revocat
 def test_support_expires_at_the_approved_instant_even_after_refresh(harbour, monkeypatch):
     h, organisation, admin = harbour
     start = freeze_clock(monkeypatch)
-    request = ask(h, organisation)
+    request = ask(h, organisation, minutes=15)
     approved = decide(admin, request)
     expiry = datetime.fromisoformat(approved["expires_at"])
-    assert expiry == start + timedelta(hours=request["hours"])
+    assert request["duration_minutes"] == approved["duration_minutes"] == 15
+    assert expiry == start + timedelta(minutes=request["duration_minutes"])
     # Sign in just before the cutoff so an idle or absolute session timeout cannot mask the grant check.
     freeze_clock(monkeypatch, expiry - timedelta(seconds=1))
     operator, status = sign_in(h, "operator", TEST_PASSWORD)

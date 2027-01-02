@@ -921,5 +921,10 @@
     "class": "additive",
     "sha256": "e08ac4492d9ed6c49b537096ba0c76ae85691f59c69b7e4833bc2dd5447fb17b",
     "review": "Adds a nullable JSON field to workspaces. Existing drafts retain unknown selection history and previous writers can omit the field."
+  },
+  "0200_harden_support_grants": {
+    "class": "destructive",
+    "sha256": "280fddea4c5bab00a0315d5f9d0261ef89de01640baefdaa247f4e622cdb36bd",
+    "review": "Adds nullable or defaulted support grant columns, an identity reference for the opener, checks on new fields and an index. Creates an empty immutable support audit table with composite tenant keys, insertion ordering and forced PostgreSQL row security. Existing rows are preserved."
   }
 }

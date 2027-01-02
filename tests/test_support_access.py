@@ -2,7 +2,8 @@
 from datetime import timedelta
 
 import pytest
-from sqlalchemy import select, text, update
+from sqlalchemy import delete, select, text, update
+from sqlalchemy.exc import DBAPIError
 
 from apps.api import models as m
 from apps.api.db import bind_organisation, transaction
@@ -13,6 +14,8 @@ from .test_accounts import PASSWORD, sign_in
 from .test_platform_organisations import PATH, REASON, harbour, listed, platform, post, runtime  # noqa: F401 (fixtures)
 
 OURS = "/api/support-access"
+TICKET = "CASE-SYNTHETIC-3659"
+REDACTED = ("requested_by", "decided_by", "reason", "ticket", "justification")
 
 
 def code(response, status):
@@ -20,9 +23,13 @@ def code(response, status):
     return response.json()["error"]["code"]
 
 
-def ask(h, organisation, hours=4, status=200):
+def support_request(department, minutes):
+    return {"department_id": department, "duration_minutes": minutes, "ticket": TICKET, "justification": REASON}
+
+
+def ask(h, organisation, minutes=30, status=200):
     department = h.get("operator", f"{PATH}/{organisation}/support")["departments"][0]["id"]
-    answer = post(h, f"/{organisation}/support", {"department_id": department, "hours": hours, "reason": REASON}, status=status)
+    answer = post(h, f"/{organisation}/support", support_request(department, minutes), status=status)
     return answer["grants"][0] if status == 200 else answer["error"]["code"]
 
 
@@ -84,11 +91,15 @@ def test_organisation_support_keeps_the_legacy_list_shape(harbour):
 
 
 def test_platform_support_projection_redacts_requester_and_free_text(harbour):
-    h, organisation, _ = harbour
+    h, organisation, admin = harbour
     grant = ask(h, organisation)
+    approved = decide(admin, grant)
     shown = h.get("operator", f"{PATH}/{organisation}/support")["grants"][0]
-    assert shown["id"] == grant["id"] and shown["requested_by"] is None and shown["reason"] is None
-    assert shown["decided_by"] is None
+    assert shown["id"] == grant["id"] and shown["state"] == "active"
+    assert all(row[key] is None for row in (grant, shown) for key in REDACTED)
+    for row in (approved, admin.get(OURS).json()["grants"][0]):
+        assert row["requested_by"] and row["decided_by"]
+        assert row["ticket"] == TICKET and row["reason"] == row["justification"] == REASON
 
 
 def test_platform_support_paginates_departments_beyond_the_first_page(harbour):
@@ -108,8 +119,7 @@ def test_platform_support_paginates_departments_beyond_the_first_page(harbour):
     assert second.status_code == 200, second.text
     second_page = second.json()
     target = next(row for row in second_page["departments"] if row["name"] == "Synthetic department 051")
-    requested = post(h, f"/{organisation}/support", {
-        "department_id": target["id"], "hours": 4, "reason": REASON})
+    requested = post(h, f"/{organisation}/support", support_request(target["id"], 15))
     assert requested["grants"][0]["department"] == "Synthetic department 051"
 
 
@@ -189,10 +199,16 @@ def test_leaving_returns_to_the_operators_own_organisation(inside):
 
 
 def test_the_organisation_ends_access_at_once(inside):
-    _, _, admin, grant, client = inside
+    h, organisation, admin, grant, client = inside
+    with transaction(h.app.state.engine, write=True) as db:
+        db.add(m.EventStreamLease(id=m.uid(), identity_id=h.seed["identities"]["operator"],
+                                  expires_at=m.now() + timedelta(minutes=5)))
     assert decide(admin, grant, "end")["state"] == "ended"
     assert client.get("/api/me").status_code == 401
     assert client.post("/auth/refresh").status_code == 401
+    with transaction(h.app.state.engine) as db:
+        assert db.scalars(select(m.EventStreamLease).where(
+            m.EventStreamLease.identity_id == h.seed["identities"]["operator"])).all() == []
 
 
 @pytest.mark.parametrize("how,expected", [("expiry", "SUPPORT_ENDED"), ("role", "SUPPORT_ENDED"), ("pause", "ORGANISATION_PAUSED")])
@@ -219,6 +235,93 @@ def test_an_unanswered_request_lapses(harbour):
     assert ask(h, organisation)["state"] == "pending"
 
 
+def test_approval_rejects_a_persisted_duration_below_the_minimum(harbour):
+    h, organisation, admin = harbour
+    grant = ask(h, organisation)
+    change(h, organisation, update(m.SupportGrant).where(m.SupportGrant.id == grant["id"])
+           .values(duration_minutes=14))
+    assert decide(admin, grant, status=409) == "SUPPORT_DURATION"
+
+
+@pytest.mark.parametrize("invalid, error", [
+    ({"ticket": None, "duration_minutes": None}, "SUPPORT_DURATION"),
+    ({"ticket": "   "}, "SUPPORT_EVIDENCE"),
+    ({"scoped_actions": ["write"]}, "SUPPORT_SCOPE"),
+])
+def test_legacy_or_unsafe_grant_cannot_be_approved_opened_or_used(harbour, invalid, error):
+    h, organisation, admin = harbour
+    grant = ask(h, organisation)
+    row = update(m.SupportGrant).where(m.SupportGrant.id == grant["id"])
+    valid = {"ticket": TICKET, "duration_minutes": grant["duration_minutes"], "scoped_actions": []}
+    change(h, organisation, row.values(**invalid))
+    assert decide(admin, grant, status=409) == error
+    change(h, organisation, row.values(**valid))
+    decide(admin, grant)
+    change(h, organisation, row.values(**invalid))
+    assert code(h.client("operator").post(f"{PATH}/{organisation}/support/{grant['id']}/open"), 409) == error
+    assert h.get("operator", "/api/me")["support"] is None
+    change(h, organisation, row.values(**valid))
+    client = enter(h, organisation, grant)
+    change(h, organisation, row.values(**invalid))
+    assert code(client.get("/api/me"), 401) == "SUPPORT_ENDED"
+    assert decide(admin, grant, "end")["state"] == "ended"
+
+
+def test_future_approval_never_opens_or_sustains_a_session(harbour):
+    h, organisation, admin = harbour
+    grant = ask(h, organisation)
+    decide(admin, grant)
+    row = update(m.SupportGrant).where(m.SupportGrant.id == grant["id"])
+    moment = m.now()
+    future = row.values(decided_at=moment + timedelta(minutes=5), expires_at=moment + timedelta(minutes=20))
+    change(h, organisation, future)
+    path = f"{PATH}/{organisation}/support"
+    assert h.get("operator", path)["grants"][0]["state"] == "invalid"
+    assert admin.get(OURS).json()["grants"][0]["state"] == "invalid"
+    operator = h.client("operator")
+    token = operator.cookies["rota_session"]
+    assert code(operator.post(f"{path}/{grant['id']}/open"), 409) == "SUPPORT_WINDOW"
+    assert operator.cookies["rota_session"] == token and h.get("operator", "/api/me")["support"] is None
+    change(h, organisation, row.values(decided_at=moment))
+    client = enter(h, organisation, grant)
+    change(h, organisation, future)
+    assert code(client.get("/api/me"), 401) == "SUPPORT_ENDED"
+    assert decide(admin, grant, "end")["state"] == "ended"
+
+
+def test_reduced_deployment_limit_applies_to_every_step(harbour):
+    h, organisation, admin = harbour
+    grant = ask(h, organisation)
+    object.__setattr__(h.settings, "support_max_minutes", 17)
+    assert h.get("operator", f"{PATH}/{organisation}/support")["max_minutes"] == 17
+    assert decide(admin, grant, status=409) == "SUPPORT_DURATION"
+    object.__setattr__(h.settings, "support_max_minutes", 30)
+    decide(admin, grant)
+    object.__setattr__(h.settings, "support_max_minutes", 17)
+    assert code(h.client("operator").post(f"{PATH}/{organisation}/support/{grant['id']}/open"), 409) == "SUPPORT_DURATION"
+    object.__setattr__(h.settings, "support_max_minutes", 30)
+    client = enter(h, organisation, grant)
+    object.__setattr__(h.settings, "support_max_minutes", 17)
+    assert code(client.get("/api/me"), 401) == "SUPPORT_ENDED"
+    assert decide(admin, grant, "end")["state"] == "ended"
+
+
+def test_deployment_limit_bounds_new_requests(harbour):
+    h, organisation, _ = harbour
+    object.__setattr__(h.settings, "support_max_minutes", 17)
+    assert ask(h, organisation, minutes=18, status=422) == "SUPPORT_DURATION"
+    assert ask(h, organisation, minutes=17)["duration_minutes"] == 17
+
+
+def test_sql_cannot_rewrite_or_remove_support_evidence(harbour):
+    h, organisation, _ = harbour
+    grant = ask(h, organisation)
+    evidence = m.SupportAuditEvent
+    for statement in (update(evidence).values(justification="Replaced"), delete(evidence)):
+        with pytest.raises(DBAPIError, match="immutable support audit evidence"):
+            change(h, organisation, statement.where(evidence.support_grant_id == grant["id"]))
+
+
 def test_only_that_organisations_administrators_decide(harbour):
     h, organisation, admin = harbour
     grant = ask(h, organisation)
@@ -242,19 +345,21 @@ def test_another_operator_cannot_open_the_approval(harbour):
     assert code(other.post(f"{PATH}/{organisation}/support/{grant['id']}/open"), 404) == "NOT_FOUND"
     # A platform operator cannot end another operator's cross-organisation grant.
     assert code(other.post(f"{PATH}/{organisation}/support/{grant['id']}/end", json={"reason": REASON}), 404) == "NOT_FOUND"
+    assert next(row for row in admin.get(OURS).json()["grants"] if row["id"] == grant["id"])["state"] == "active"
     ended = h.client("operator").post(f"{PATH}/{organisation}/support/{grant['id']}/end", json={"reason": REASON})
     assert ended.status_code == 200, ended.text
     shown = ended.json()["grants"][0]
-    assert all(shown[field] is None for field in ("requested_by", "reason", "decided_by"))
+    assert all(shown[field] is None for field in REDACTED)
+    assert shown["state"] == "ended"
 
 
 def test_a_request_names_a_department_of_that_organisation_and_a_short_time(harbour):
     h, organisation, _ = harbour
-    body = {"department_id": h.seed["department_id"], "hours": 4, "reason": REASON}
+    body = support_request(h.seed["department_id"], 30)
     assert post(h, f"/{organisation}/support", body, status=404)["error"]["code"] == "NOT_FOUND"
     assert post(h, f"/{h.seed['organisation_id']}/support", body, status=409)["error"]["code"] == "OWN_ORGANISATION"
-    for hours in (0, s.SUPPORT_LIMITS["hours"] + 1):
-        post(h, f"/{organisation}/support", {**body, "hours": hours}, status=422)
+    for minutes in (14, s.SUPPORT_LIMITS["minutes"] + 1):
+        post(h, f"/{organisation}/support", {**body, "duration_minutes": minutes}, status=422)
 
 
 def test_every_step_is_audited_in_the_organisation_it_is_about(inside):
@@ -275,6 +380,17 @@ def test_every_step_is_audited_in_the_organisation_it_is_about(inside):
             else:
                 assert event.impersonator_id is None and event.support_grant_id is None
     assert not [row for row in h.get("auditor", "/api/audit?group=organisation")["events"] if row["action"].startswith("support.")]
+    with transaction(h.app.state.engine) as db:
+        bind_organisation(db, organisation)
+        evidence = db.scalars(select(m.SupportAuditEvent).where(
+            m.SupportAuditEvent.support_grant_id == grant["id"]).order_by(m.SupportAuditEvent.seq)).all()
+    assert [row.action for row in evidence] == ["request", "approve", "open", "leave", "revoke"]
+    assert all(row.operator_id and row.requester == h.seed["identities"]["operator"]
+               and row.target_org_id == organisation and row.ticket == "CASE-SYNTHETIC-3659"
+               and row.scope == "read_only" and row.justification == REASON for row in evidence)
+    assert evidence[1].approver == admin.get("/api/me").json()["identity_id"]
+    assert evidence[2].opener == h.seed["identities"]["operator"]
+    assert evidence[-1].revoker == h.seed["identities"]["operator"]
 
 
 def test_opening_does_not_extend_the_sign_in(harbour):

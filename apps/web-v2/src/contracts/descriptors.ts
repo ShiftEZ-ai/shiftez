@@ -213,6 +213,7 @@ export const DESCRIPTORS = {
     "source_mappings": "organisation",
     "staff_import_batches": "organisation",
     "staff_wishes": "organisation",
+    "support_audit_events": "organisation",
     "support_grants": "organisation",
     "swap_events": "organisation",
     "swap_offer_audience": "organisation",

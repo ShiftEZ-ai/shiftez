@@ -134897,23 +134897,30 @@
         "title": "Department Id",
         "type": "string"
       },
-      "hours": {
-        "maximum": 72,
-        "minimum": 1,
-        "title": "Hours",
+      "duration_minutes": {
+        "maximum": 30,
+        "minimum": 15,
+        "title": "Duration Minutes",
         "type": "integer"
       },
-      "reason": {
+      "ticket": {
+        "maxLength": 160,
+        "minLength": 3,
+        "title": "Ticket",
+        "type": "string"
+      },
+      "justification": {
         "maxLength": 500,
         "minLength": 3,
-        "title": "Reason",
+        "title": "Justification",
         "type": "string"
       }
     },
     "required": [
       "department_id",
-      "hours",
-      "reason"
+      "duration_minutes",
+      "ticket",
+      "justification"
     ],
     "title": "SupportRequest",
     "type": "object"
@@ -134956,9 +134963,50 @@
         ],
         "title": "Reason"
       },
-      "hours": {
-        "title": "Hours",
+      "justification": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Justification"
+      },
+      "ticket": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Ticket"
+      },
+      "duration_minutes": {
+        "title": "Duration Minutes",
         "type": "integer"
+      },
+      "scope": {
+        "enum": [
+          "read_only",
+          "scoped_action"
+        ],
+        "title": "Scope",
+        "type": "string"
+      },
+      "scoped_actions": {
+        "items": {
+          "type": "string"
+        },
+        "title": "Scoped Actions",
+        "type": "array"
+      },
+      "write_enabled": {
+        "title": "Write Enabled",
+        "type": "boolean"
       },
       "state": {
         "enum": [
@@ -134966,6 +135014,7 @@
           "lapsed",
           "declined",
           "active",
+          "invalid",
           "expired",
           "ended"
         ],
@@ -135031,7 +135080,12 @@
       "requested_by",
       "mine",
       "reason",
-      "hours",
+      "justification",
+      "ticket",
+      "duration_minutes",
+      "scope",
+      "scoped_actions",
+      "write_enabled",
       "state",
       "created_at",
       "decided_by",
@@ -135082,9 +135136,50 @@
             ],
             "title": "Reason"
           },
-          "hours": {
-            "title": "Hours",
+          "justification": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Justification"
+          },
+          "ticket": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ticket"
+          },
+          "duration_minutes": {
+            "title": "Duration Minutes",
             "type": "integer"
+          },
+          "scope": {
+            "enum": [
+              "read_only",
+              "scoped_action"
+            ],
+            "title": "Scope",
+            "type": "string"
+          },
+          "scoped_actions": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Scoped Actions",
+            "type": "array"
+          },
+          "write_enabled": {
+            "title": "Write Enabled",
+            "type": "boolean"
           },
           "state": {
             "enum": [
@@ -135092,6 +135187,7 @@
               "lapsed",
               "declined",
               "active",
+              "invalid",
               "expired",
               "ended"
             ],
@@ -135157,7 +135253,12 @@
           "requested_by",
           "mine",
           "reason",
-          "hours",
+          "justification",
+          "ticket",
+          "duration_minutes",
+          "scope",
+          "scoped_actions",
+          "write_enabled",
           "state",
           "created_at",
           "decided_by",
@@ -135245,9 +135346,50 @@
             ],
             "title": "Reason"
           },
-          "hours": {
-            "title": "Hours",
+          "justification": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Justification"
+          },
+          "ticket": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ticket"
+          },
+          "duration_minutes": {
+            "title": "Duration Minutes",
             "type": "integer"
+          },
+          "scope": {
+            "enum": [
+              "read_only",
+              "scoped_action"
+            ],
+            "title": "Scope",
+            "type": "string"
+          },
+          "scoped_actions": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Scoped Actions",
+            "type": "array"
+          },
+          "write_enabled": {
+            "title": "Write Enabled",
+            "type": "boolean"
           },
           "state": {
             "enum": [
@@ -135255,6 +135397,7 @@
               "lapsed",
               "declined",
               "active",
+              "invalid",
               "expired",
               "ended"
             ],
@@ -135320,7 +135463,12 @@
           "requested_by",
           "mine",
           "reason",
-          "hours",
+          "justification",
+          "ticket",
+          "duration_minutes",
+          "scope",
+          "scoped_actions",
+          "write_enabled",
           "state",
           "created_at",
           "decided_by",
@@ -135365,6 +135513,10 @@
         "default": null,
         "title": "Departments Next Cursor"
       },
+      "max_minutes": {
+        "title": "Max Minutes",
+        "type": "integer"
+      },
       "departments": {
         "items": {
           "$ref": "#/$defs/SupportDepartment"
@@ -135375,6 +135527,7 @@
     },
     "required": [
       "grants",
+      "max_minutes",
       "departments"
     ],
     "title": "PlatformSupport",

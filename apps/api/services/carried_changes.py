@@ -32,6 +32,7 @@ ENDINGS = {
     'handover_open': 'It does not say who takes over the lead or the trainees. Make the change again to name them',
     'person_joined': 'The person it adds is on this session already',
     'session_changed': 'This session changed since you prepared the closing',
+    'correction_changed': 'This duty changed. Confirm who worked it against the new published rota',
     'edited': 'It was edited after it was reopened. The edited draft is under Archived rotas',
     'together': 'Another change to the same session ended',
 }
@@ -136,6 +137,8 @@ def _ending(change, matched):
             return 'locked'
         if slot(old) != slot(new):
             return 'moved'
+        if change.get('correction_kind') and _duty_changed(old, new):
+            return 'correction_changed'
         if change['kind'] == 'cancel' and _duty_changed(old, new):
             # Closing frees everybody on the session, so it stands only for the session its author saw.
             return 'session_changed'
@@ -145,6 +148,8 @@ def _ending(change, matched):
         now = next((p for p in new['participants'] if was and p['person_id'] == was['person_id']), None)
         if now is None:
             return 'person_left'
+        if change.get('correction_kind') and now.get('fixed', True):
+            return 'locked'
         if _place(was) != _place(now):
             return 'person_changed'
     if change['kind'] == 'supervise':

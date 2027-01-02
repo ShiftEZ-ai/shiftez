@@ -6,8 +6,10 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import date, timedelta
 from types import SimpleNamespace
+from typing import Literal
 from zoneinfo import ZoneInfo
 
+from pydantic import AwareDatetime
 from sqlalchemy import Text, and_, cast, func, inspect, or_, select
 from sqlalchemy.orm import aliased, object_session
 from sqlalchemy.orm.exc import UnmappedInstanceError
@@ -753,7 +755,7 @@ def review_payload(db, workspace, actor=None, *, projected_shifts=None, publicat
     for c in row.changes if row else []:
         if c.get('workspace_id') == workspace.id and active_change(c):
             disclosed = _disclosed_change(c, db, actor)
-            facts = {key: disclosed[key] for key in ('kind', 'records_absence', 'absence_reason') if key in disclosed}
+            facts = {key: disclosed[key] for key in ('kind', 'correction_kind', 'records_absence', 'absence_reason') if key in disclosed}
             # The issued assignment still identifies the person in "before" when submission copies the session.
             if c['kind'] == 'replace' and c.get('assignment_id'):
                 facts['assignment_id'] = c['assignment_id']
@@ -1432,11 +1434,42 @@ def command(db, actor, command, settings):
     return _stage(db, actor, draft, [value])
 
 
-def stage_cover_batch(db, actor, publication_id: str, changes: Sequence[s.PublicationChangeInput], *,
-                      expected_revision: int | None) -> dict:
-    """Stage ordered, reviewed future cover in the caller's command transaction. Never submit or publish.
+class WorkedDutyCorrection(s.Schema):
+    """A coordinator confirms the entire issued assignment. This says nothing about leave or pay."""
+    kind: Literal['worked_duty']
+    shift_id: s.ID
+    assignment_id: s.ID
+    person_id: s.ID
+    covering_id: s.ID
+    start: AwareDatetime
+    end: AwareDatetime
 
-    Use issued shift/assignment IDs, the pending workspace revision (None only before a list exists) and
+
+def _require_worked_duty(correction, session, now):
+    from packages.domain.recurrence import inactive, usual_assignee_fixed
+
+    require(session is not None, 'NOT_FOUND', 'Choose an issued duty on this rota', 404)
+    start, end = aware(session['start']), aware(session['end'])
+    require(start < end <= now, 'INVALID_CHANGE', 'Only a completed duty can be corrected', 409)
+    seats = [p for p in session['participants'] if p['id'] == correction.assignment_id]
+    require(len(seats) == 1 and seats[0]['person_id'] == correction.person_id,
+            'CHANGE_ASSIGNMENT_CHANGED', 'Review the person originally assigned to this duty', 409)
+    seat = seats[0]
+    require(not inactive(session) and not session['locked'] and not seat.get('fixed', True)
+            and not usual_assignee_fixed(session, correction.person_id),
+            'ASSIGNMENT_LOCKED', 'This duty cannot be corrected', 409)
+    require(not seat.get('segments') and start == aware(seat['start']) == aware(correction.start)
+            and end == aware(seat['end']) == aware(correction.end),
+            'PARTIAL_DUTY', 'Review the actual hours separately for a partial or split duty', 409)
+    require(not seat.get('supervisor_person_id') and not any(depends_on(session['participants'], seat)),
+            'HANDOVER_REQUIRED', 'Review who led or supervised this duty separately', 409)
+
+
+def stage_cover_batch(db, actor, publication_id: str, changes: Sequence[s.PublicationChangeInput | WorkedDutyCorrection], *,
+                      expected_revision: int | None) -> dict:
+    """Stage reviewed cover and explicit whole-duty corrections in one draft. Never submit or publish.
+
+    Use issued shift/assignment IDs, the pending workspace revision (None only before a list exists) and, for future cover,
     an explicit absence_reason on Replace (empty means Not absent). Only coordinator categories are accepted.
     No free text from the source is kept. The caller rechecks its review token and owns command idempotency.
     Returns the ordinary publication.change result, including changes in order, with one workspace revision.
@@ -1447,7 +1480,15 @@ def stage_cover_batch(db, actor, publication_id: str, changes: Sequence[s.Public
     require(changes, 'CHANGE_SELECTION', 'Choose at least one cover change')
     values = []
     leaving = set()
+    corrections = {}
     for value in changes:
+        if isinstance(value, WorkedDutyCorrection):
+            # Keep replacement mechanics (including Undo and carry-forward), but never infer an absence.
+            corrections[value.assignment_id] = value
+            value = s.PublicationChangeInput(kind='replace', shift_id=value.shift_id, assignment_id=value.assignment_id,
+                person_id=value.covering_id, reason='Correct who worked the published duty', absence_reason='')
+        else:
+            value = value.model_copy(update={'reason': 'Stage reviewed published cover'})
         require(value.kind in {'replace', 'absence', 'add'}
                 and value.target_shift_id is None and value.target_assignment_id is None
                 and (value.assignment_id is not None) == (value.kind != 'add')
@@ -1461,11 +1502,11 @@ def stage_cover_batch(db, actor, publication_id: str, changes: Sequence[s.Public
                 'ABSENCE_DECISION_REQUIRED', 'Choose an absence category or explicitly mark the replacement as not absent')
             require(value.assignment_id not in leaving, 'INVALID_CHANGE', 'Choose one change per assignment')
             leaving.add(value.assignment_id)
-        values.append(value.model_copy(update={'reason': 'Stage reviewed published cover'}))
+        values.append(value)
 
     with db.begin_nested():
         draft = _open_list(db, actor, publication_id, expected_revision, create=True, reviewed=True)
-        result = _stage(db, actor, draft, values)
+        result = _stage(db, actor, draft, values, corrections=corrections)
         require(not result['stopping'], 'VALIDATION_FAILED', 'Resolve the problems with this cover before applying it',
                 422, {'findings': result['stopping']})
         return result
@@ -1510,13 +1551,16 @@ def _require_consistent_cover(values, assignments):
                 'A person leaving the duty cannot take another place or a handover on it')
 
 
-def _stage(db, actor, draft, values):
+def _stage(db, actor, draft, values, *, corrections=None):
     publication, row, workspace = draft.publication, draft.row, draft.workspace
     issued_shifts = (draft.issued or schedule.in_force_snapshot(db, publication))['shifts']
     issued_by_id = {sh['id']: sh for sh in issued_shifts}
     now = m.now()
     for value in values:
         session = issued_by_id.get(value.shift_id)
+        if corrections and value.assignment_id in corrections:
+            _require_worked_duty(corrections[value.assignment_id], session, now)
+            continue
         require(session is not None and aware(session['end']) > now, 'NOT_FOUND', 'Choose a current published session', 404)
         require(not draft.reviewed or aware(session['start']) > now, 'INVALID_CHANGE', 'Choose a future session', 409)
     rows = draft.cold_rows if draft.cold_rows is not None else workspace_shifts(db, workspace.id)
@@ -1541,6 +1585,8 @@ def _stage(db, actor, draft, values):
         source = sources[value.shift_id] if draft.reviewed else mapped_shift(rows, session)
         require(not source['locked'] and not source['cancelled'], 'ASSIGNMENT_LOCKED', 'This session cannot be changed', 409)
         change = _proposal(db, actor, draft, before, value, edited.get(source['id'], source), assignments, data, in_review)
+        if corrections and value.assignment_id in corrections:
+            change['correction_kind'] = corrections[value.assignment_id].kind
         changes.append(change)
         edited.update((sh['id'], sh) for sh in change['after'])
         if (value.supervisor_person_id or value.kind in {'move', 'swap', 'supervise'}
@@ -1830,6 +1876,15 @@ def require_own_roles(db, workspace, data):
     changes = [c for c in row.changes if c['workspace_id'] == workspace.id and active_change(c)] if row else []
     if not changes:
         return
+    # A returned candidate can be edited by hand. Only the confirmed final duty can still be called worked.
+    worked = {swaps.session_of(sh): sh for c in changes if c.get('correction_kind') for sh in c['after']}
+    if worked:
+        candidate = defaultdict(list)
+        for sh in data['shifts']:
+            if sh['workspace_id'] == workspace.id and swaps.session_of(sh) in worked:
+                candidate[swaps.session_of(sh)].append(sh)
+        require(all(len(candidate[key]) == 1 and not _duty_changed(sh, candidate[key][0]) for key, sh in worked.items()),
+                'CHANGE_ASSIGNMENT_CHANGED', 'Withdraw the change and confirm who worked each corrected duty again', 409)
     from packages.domain.validation import (
         chosen_role,
         joining_fields,

@@ -2,7 +2,8 @@
  *  already read. A field that is switched off, or that this reader may not see, is never put in; nothing is hidden
  *  later, because the file leaves the app for good. Rows point at each other by place in their list, never by a record's id. */
 import type {PrintData,PrintParticipant,PrintSession} from './schedule_print.js';
-import {EXTERNAL_MARK,legendMark,plural,toLocal} from './dom.js';
+import {legendMark,plural,toLocal} from './dom.js';
+import {EXTERNAL_MARK,PAGE_MARK_KEYS} from './marks.js';
 import {filteredLine,filteredWords,type LeftOut} from './export_filtered.js';
 import {fullNameOf} from './person_label.js';
 import type {Row} from './types.js';
@@ -67,8 +68,6 @@ function spanOf(s:PrintSession,x:{start:string;end:string},zone:string):PageSpan
   const t=timeParts(x.start,x.end,zone),f=Math.round((Date.parse(toLocal(x.start,zone).slice(0,10))-Date.parse(s.day))/864e5),e=f+t.days;
   return {a:t.from,b:t.to,...(f?{f}:{}),...(e?{e}:{}),...(t.long?{z:1 as const}:{})};}
 const rounded=(h:number)=>Math.round(h*100)/100;
-/** The letters a seat's marks travel as, and the app's one registry of what they look like and mean. */
-const MARKS={L:'lead',O:'ot',S:'sup',T:'tr'} as const;
 
 export function pageData(src:PageSource,chosen:Iterable<PagePart>,team:boolean):PageData{
   const on=pageParts(chosen,team),has=(k:PagePart)=>on.has(k),data=src.schedule,zone=data.timezone;
@@ -78,7 +77,7 @@ export function pageData(src:PageSource,chosen:Iterable<PagePart>,team:boolean):
     return {n:src.name(p.person_id),...(has('rank')&&p.dims?.rank?.length?{r:p.dims.rank.join(' + ')}:{}),...(has('programme')&&p.dims?.programme?.length?{g:p.dims.programme.join(' + ')}:{}),
       ...(tags.length?{t:tags.map((t):[string,string]=>[t.name,t.colour])}:{})};});
   // A mark the department has switched off is not drawn in the app, so it is not in the file.
-  const drawnMark=(k:keyof typeof MARKS)=>legendMark(MARKS[k]).on;
+  const drawnMark=(k:keyof typeof PAGE_MARK_KEYS)=>legendMark(PAGE_MARK_KEYS[k]).on;
   const marks=(p:PrintParticipant,context:boolean)=>[!context&&has('lead')&&p.team_lead&&drawnMark('L')?'L':'',!context&&has('overtime')&&p.overtime&&drawnMark('O')?'O':'',p.external?'E':'',
     !context&&has('supervisor')&&p.participation==='supervisor'&&drawnMark('S')?'S':'',!context&&has('supervisor')&&p.participation==='trainee'&&drawnMark('T')?'T':'',p.absent?'A':''].join('');
   const sessions:PageSession[]=[];
@@ -123,7 +122,7 @@ export function pageData(src:PageSource,chosen:Iterable<PagePart>,team:boolean):
   if(has('targets'))for(const t of src.targets||[]){const n=people.at.get(t.person_id);if(n!==undefined){const more={...(t.note?{note:t.note}:{}),...(t.note&&t.full?{full:t.full}:{}),...(t.some?{some:1 as const}:{})};goal.push(Object.keys(more).length?[n,t.have,t.amount,t.period,more]:[n,t.have,t.amount,t.period]);}}
   // The page draws every session kept and who is on it, whatever rows the view on screen has; its days are its headings.
   const left=filteredWords([{filters:src.filters||[],left:src.left,schedule:data,layout:{kind:'grid',rows:'person',columns:'day',closed:true,coverage:has('places')}}],[...on]);
-  const used=new Set(sessions.flatMap(s=>(s.w||[]).flatMap(w=>[...(w.m||'')]))),drawn=[...Object.entries(MARKS).map(([k,key])=>[k,legendMark(key)] as const),['E',EXTERNAL_MARK] as const].filter(([k])=>used.has(k)).map(([k,m]):[string,[string,string,string]]=>[k,[m.short,m.label,m.colour]]);
+  const used=new Set(sessions.flatMap(s=>(s.w||[]).flatMap(w=>[...(w.m||'')]))),drawn=[...Object.entries(PAGE_MARK_KEYS).map(([k,key])=>[k,legendMark(key)] as const),['E',EXTERNAL_MARK] as const].filter(([k])=>used.has(k)).map(([k,m]):[string,[string,string,string]]=>[k,[m.short,m.label,m.colour]]);
   const held=new Set(people.rows.flatMap(p=>p.r?.split(' + ')||[])),ranks=(src.ranks||[]).filter(r=>held.has(r));
   const noon=timed?[...new Set(data.sessions.map(s=>s.part?.start||''))].filter(x=>x>='11:00'&&x<='14:00').sort()[0]:undefined;
   return {v:1,...(drawn.length?{marks:Object.fromEntries(drawn)}:{}),draft:src.draft,...(src.check?{check:src.check}:{}),...(src.draft&&src.plan&&has('status')?{plan:src.plan}:{}),made:src.made,...(src.revision===null?{}:{rev:src.revision}),

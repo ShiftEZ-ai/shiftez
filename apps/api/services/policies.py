@@ -680,7 +680,7 @@ def rules_for_person(db, actor, person_id, day, *, partial=False, loaded=None, w
     names the rules with such a line. A reader who does not know that field never takes a part for the whole. `scope`
     says whom and where the deciding line is for, as written.
     `loaded`: (people_data with all of this person, the day it ends before), read once for several days (week_for_person)."""
-    from packages.domain.conditions import ScopeContextLimit, active_rules, change_points
+    from packages.domain.conditions import EvaluationSnapshot, ScopeContextLimit, active_rules, change_points
     from packages.domain.person_day import holds_on_day, night_duties, night_duty
     from packages.domain.quotas import MAX_SUBJECT_CONTEXTS, counted_periods, period_bounds
     from packages.domain.rule_map import session_side
@@ -751,7 +751,11 @@ def rules_for_person(db, actor, person_id, day, *, partial=False, loaded=None, w
     data["policies"] = active_rules(policies, context=data)
     data['_person_rows'] = index_person_rows(data)
     data['_line_index_cache'], data['_person_dates_cache'] = {}, {}
+    data['_categories_cache'], data['_capabilities_cache'] = {}, {}
+    data['_scope_matches_cache'], data['_quota_witness_cache'] = {}, {}
+    data['_bucket_keys_cache'], data['_person_day_cache'] = {}, {}
     data['_quota_subject_context_budget'] = [MAX_SUBJECT_CONTEXTS]
+    data = EvaluationSnapshot(data)
     data['exceptions'] = ([e for e in shared_exceptions if e['status'] == 'approved']
                           if shared_exceptions is not None else rule_rows['exceptions'])
     plain = active_rules(policies, overrides=False, context=data)

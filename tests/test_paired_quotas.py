@@ -1,6 +1,6 @@
 """The approved request chooses the off occurrence, never a split count of duties."""
 import json
-from datetime import timedelta
+from datetime import date, timedelta
 
 import pytest
 from ortools.sat.python import cp_model
@@ -11,12 +11,15 @@ from apps.api.db import transaction
 from packages.contracts.schemas import PolicyDefinition
 from packages.domain.cp_sat import generate
 from packages.domain.cp_sat_quotas import add_quotas
+from packages.domain.person_day import holds_on_day
 from packages.domain.quotas import counted_periods
 from packages.domain.time import aware
 from packages.domain.validation import evaluate, finding_observations
 from .test_exact_workload_proration import duty
 from .test_finding_causes import cause_data, cause_snapshot, policy, uid
 from .test_leave_types import request_leave, selected
+from .test_person_day import bounds, resolved
+from .test_which_rule_applies_commitment_speed import _cached_snapshot
 
 DATE_SET_ID = uid('dates')
 LEAVE_TYPE_ID = uid('leave')
@@ -177,6 +180,41 @@ def test_different_people_take_opposite_windows_without_cross_credit(paired):
     start, end = aware('2026-10-03T10:00:00+02:00'), aware('2026-10-03T11:00:00+02:00')
     assert not counted_periods(data, source, pid, start, end)
     assert counted_periods(data, source, other, start, end)
+
+
+@pytest.mark.parametrize('reverse', [False, True])
+def test_day_answers_keep_paired_windows_separate_from_same_dated_blocks(paired, reverse):
+    data, pid = paired
+    other = next(m['person_id'] for m in data['memberships'] if m['person_id'] != pid
+                 and m['department_id'] == data['workspace']['department_id'])
+    data['availability'].append(approved(data, other, '17', '20'))
+    ordinary = rule()
+    del ordinary['paired_windows']
+    policies = [policy(data, definition, name=name) for name, definition in (
+        ('ordinary', ordinary), ('paired', rule()), ('unapproved', rule(leave=uid('different'))))]
+    snap = resolved(data, *policies)
+    copies = snap['policies'][::-1] if reverse else snap['policies']
+    assert len(copies) == 6
+    for facts in (snap, _cached_snapshot(snap)):
+        for person, working in ((pid, 17), (other, 3)):
+            for day in (3, 10, 17):
+                interval = bounds(facts, date(2026, 10, day))
+                for copy in copies:
+                    expected = copy['id'] == uid('ordinary') or (copy['id'] == uid('paired') and working == day)
+                    assert holds_on_day(facts, copy, person, *interval) is expected
+
+
+def test_cached_membership_must_overlap_the_selected_window_in_its_department(paired):
+    data, pid = paired
+    source = data['policies'][0]
+    member = next(m for m in data['memberships'] if m['person_id'] == pid
+                  and m['department_id'] == source['department_id'])
+    data['memberships'] = [{**member, 'ends_on': '2026-10-17'}, {**member, 'department_id': uid('other')}]
+    ordinary = rule()
+    del ordinary['paired_windows']
+    snap = _cached_snapshot(resolved(data, policy(data, ordinary, name='ordinary'), source))
+    interval = bounds(snap, date(2026, 10, 17))
+    assert {copy['id'] for copy in snap['policies'] if counted_periods(snap, copy, pid, *interval)} == {uid('ordinary')}
 
 
 def test_an_overnight_duty_in_another_department_breaks_the_full_window_until_cancelled(paired):

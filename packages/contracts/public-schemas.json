@@ -137524,7 +137524,6 @@
     "required": [
       "id",
       "name",
-      "timezone",
       "week_start",
       "department_name",
       "first_admin",
@@ -137535,6 +137534,27 @@
   },
   "PlatformOrganisationList": {
     "$defs": {
+      "NewOrganisationTimezone": {
+        "additionalProperties": false,
+        "properties": {
+          "value": {
+            "maxLength": 80,
+            "minLength": 1,
+            "title": "Value",
+            "type": "string"
+          },
+          "locked": {
+            "title": "Locked",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "value",
+          "locked"
+        ],
+        "title": "NewOrganisationTimezone",
+        "type": "object"
+      },
       "PlatformOrganisation": {
         "additionalProperties": false,
         "properties": {
@@ -137686,6 +137706,9 @@
         "title": "Organisations",
         "type": "array"
       },
+      "creation_timezone": {
+        "$ref": "#/$defs/NewOrganisationTimezone"
+      },
       "total": {
         "title": "Total",
         "type": "integer"
@@ -137705,6 +137728,7 @@
     },
     "required": [
       "organisations",
+      "creation_timezone",
       "total"
     ],
     "title": "PlatformOrganisationList",

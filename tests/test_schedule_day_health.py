@@ -303,6 +303,7 @@ const payload = {
 const inspect = async (view, selected, extraOpts = {}) => {
   const host = document.createElement('div');
   document.body.append(host);
+  let path;
   const res = await sched.calendarDays(ctx, host, {
     view,
     anchor: '2026-10-05',
@@ -310,7 +311,7 @@ const inspect = async (view, selected, extraOpts = {}) => {
     selected,
     drafts: ['d1', 'd2'],
     editId: 'd1',
-    read: async () => payload,
+    read: async url => { path = url; return payload; },
     pick: () => {},
     open: () => {},
     ...extraOpts,
@@ -323,7 +324,7 @@ const inspect = async (view, selected, extraOpts = {}) => {
   const panelDot = host.querySelector('.sd-panel .sd-dot')?.attrs?.class || '';
   const panelText = host.querySelector('.sd-panel')?.textContent || '';
   return {
-    attention: res.attention,
+    path, attention: res.attention,
     legendItems,
     panelDot,
     panelText,
@@ -345,6 +346,9 @@ out.staffYear = await inspect('year', '2026-10-04', { checks: false, drafts: [],
 
     year = out['year']
     month = out['month']
+
+    assert year['path'] == out['staffYear']['path'] == '/api/schedule/days?start=2026-01-01&end=2027-01-01&include_warnings=false'
+    assert month['path'] == '/api/schedule/days?start=2026-09-28&end=2026-11-09'
 
     # 4 attention days: advisory open place (5 Oct), warning-only (6 Oct), somebody away (7 Oct), error (16 Oct);
     # NOT the quiet published day (4 Oct) or the unchecked one (21 Oct).

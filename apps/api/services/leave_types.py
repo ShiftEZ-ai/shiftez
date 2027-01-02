@@ -1,5 +1,5 @@
 """Department leave types: shared creation validation and name projection, including archived references."""
-from sqlalchemy import select
+from sqlalchemy import func, select
 from apps.api import models as m
 from apps.api.errors import require
 from apps.api.serialization import record
@@ -9,6 +9,17 @@ from .common import scoped
 LEAVE_KINDS = ('recorded_leave', 'approved_leave', 'actual_absence')
 KIND_LABELS = {'recorded_leave': 'Leave', 'approved_leave': 'Leave', 'actual_absence': 'Absence', 'external_commitment': 'External commitment',
                'protected_time': 'Protected time', 'off_duty': 'Off duty', 'weekly_unavailable': 'Weekly unavailability'}
+
+
+def approved_leave_request(department_id):
+    """Match the decision to the current absence. An edit can retain the original request link."""
+    A, R = m.Availability, m.RequestRecord
+    return select(R.id).where(R.id == A.request_id, R.status == 'approved', R.kind == 'leave',
+        R.department_id == A.department_id, A.department_id == department_id,
+        R.person_id == A.person_id, R.start == A.start, R.end == A.end,
+        R.leave_type_id.is_not_distinct_from(A.leave_type_id), R.counts_as_unavailable == A.counts_as_unavailable,
+        A.kind.in_(('approved_leave', 'recorded_leave')),
+        A.kind == func.coalesce(R.details['availability_kind'].as_string(), 'approved_leave'))
 
 
 def seed(db, department_id):

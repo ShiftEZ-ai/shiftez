@@ -1,8 +1,11 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Bdi, Legend } from '../../ui/clinical'
 import { Button, Select, StatusBadge } from '../../ui/primitives'
 import { readFairnessPoints, readWorkloadPoints } from './api'
-import type { ExportFormat, InsightPoint } from './types'
+import { can, useSession } from '../../core/auth/session'
+import { t } from '../../core/i18n'
+import { canExportRota, RotaReport } from '../schedule-workbench/RotaReport'
+import type { InsightPoint } from './types'
 
 function errorMessage(error: unknown, fallback: string) {
   if (error instanceof DOMException && error.name === 'AbortError') return ''
@@ -36,6 +39,7 @@ export function DistributionBars({ points }: { points: InsightPoint[] }) {
 
 export function FairnessPage({ points = [] }: { points?: InsightPoint[] }) {
   const [loadedPoints, setLoadedPoints] = useState(points)
+  const { session } = useSession()
   const [open, setOpen] = useState(false)
   const [rota, setRota] = useState('current')
   const [error, setError] = useState('')
@@ -58,12 +62,17 @@ export function FairnessPage({ points = [] }: { points?: InsightPoint[] }) {
           <h1 id="fairness-title" className="text-xl font-semibold">Fairness</h1>
           <p className="text-muted">A shared-scale view of rota balance.</p>
         </div>
-        <Select
-          ariaLabel="Rota version"
-          value={rota}
-          onValueChange={setRota}
-          options={[{ value: 'current', label: 'Current rota' }, { value: 'previous', label: 'Previous rota' }]}
-        />
+        <div className="flex flex-wrap items-center gap-2">
+          <Select
+            ariaLabel="Rota version"
+            value={rota}
+            onValueChange={setRota}
+            options={[{ value: 'current', label: 'Current rota' }, { value: 'previous', label: 'Previous rota' }]}
+          />
+          {canExportRota(session) && can(session, 'publications.read_team') && (
+            <a className="v2-button" href="#/insights/exports">{t('rotaExports')}</a>
+          )}
+        </div>
       </div>
       <div className="flex items-center gap-2">
         <StatusBadge status={loadedPoints.length ? 'ok' : 'neutral'}>{verdict}</StatusBadge>
@@ -128,52 +137,11 @@ export function WorkloadPage({ points = [] }: { points?: InsightPoint[] }) {
   )
 }
 
-const formats: Array<{ value: ExportFormat; label: string; endpoint: string }> = [
-  { value: 'xlsx', label: 'Spreadsheet (XLSX)', endpoint: '/api/exports/xlsx' },
-  { value: 'ics', label: 'Calendar (ICS)', endpoint: '/api/exports/ics' },
-  { value: 'pdf', label: 'PDF', endpoint: '/api/exports/pdf' },
-  { value: 'json', label: 'JSON', endpoint: '/api/exports/json' },
-]
-
-export function ExportsPage({
-  hasSelection = false,
-  onExport,
-}: {
-  hasSelection?: boolean
-  onExport?: (format: ExportFormat) => void
-}) {
-  const [format, setFormat] = useState<ExportFormat>('xlsx')
-  const selected = useMemo(() => formats.find(item => item.value === format)!, [format])
-  const disabledWhy = hasSelection ? undefined : 'Choose a rota or date range before exporting.'
-
+export function ExportsPage() {
   return (
     <section aria-labelledby="exports-title" className="space-y-5">
-      <h1 id="exports-title" className="text-xl font-semibold">Exports</h1>
-      <div className="grid gap-3">
-        <Select
-          ariaLabel="Export format"
-          value={format}
-          onValueChange={value => setFormat(value as ExportFormat)}
-          options={formats.map(item => ({ value: item.value, label: item.label }))}
-        />
-        <Button
-          disabled={!hasSelection}
-          disabledWhy={disabledWhy}
-          onClick={() => onExport?.(format)}
-        >
-          Prepare {selected.label}
-        </Button>
-      </div>
-      <div className="rounded-panel border border-line p-4 text-sm text-muted">
-        <p>Calendar subscriptions use a private URL that can be revoked.</p>
-        <Button
-          disabled={!hasSelection}
-          disabledWhy={disabledWhy}
-          onClick={() => undefined}
-        >
-          Copy calendar subscription URL
-        </Button>
-      </div>
+      <h1 id="exports-title" className="text-xl font-semibold">{t('rotaExports')}</h1>
+      <RotaReport />
     </section>
   )
 }

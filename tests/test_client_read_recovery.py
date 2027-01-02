@@ -492,3 +492,28 @@ api.clearSessionState();stale.send(same());
 await assert.rejects(previous,{code:'SESSION_CHANGED'});
 assert.match(strip.textContent,/restricted/);
 """)
+
+
+def test_occurrence_period_keeps_the_selected_set_and_clears_it_when_switching(client_modules):
+    run(client_modules, r"""
+const {countFields,wire}=await mod('rule_catalogue.js'),{RULE_CATALOGUE_V2}=await mod('generated_tables.js');
+const entry=RULE_CATALOGUE_V2.find(e=>e.id==='workload_limit');
+const line={id:'one',numbers:{min:{value:3},max:{value:3}},settings:{block_quota:{
+  metric:'duties',window_alignment:'date_set_occurrence',date_set_id:'first'}}};
+const read=[],root=countFields(entry,line,true,read,undefined,null,undefined,{},
+  [{name:'First',id:'first'},{name:'Second',id:'second'}]);
+main.append(root);
+const set=named(root,'Date set'),period=named(root,'Period');
+assert.equal(period.value,'date_set_occurrence');assert.equal(set.value,'first');assert.equal(set.required,true);
+change(set,'second');read.forEach(f=>f());
+assert.deepEqual(wire([line],[])[0].period,{kind:'date_set_occurrence',date_set_id:'second'});
+const independent=named(root,'Require separate duties for this minimum');
+assert.ok(!independent.checked);
+independent.checked=true;read.forEach(f=>f());
+assert.deepEqual(wire([line],[])[0].period,{kind:'date_set_occurrence',date_set_id:'second',independent_minimum:true});
+change(period,'calendar_week');read.forEach(f=>f());
+const changed=wire([line],[])[0];
+assert.equal(set.required,false);
+assert.deepEqual(changed.period,{kind:'calendar_week'});
+assert.deepEqual(changed.settings.block_quota,{});
+""")

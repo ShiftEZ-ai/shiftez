@@ -412,6 +412,12 @@ def _(h, method, path):
 
 # ---- Bulk selections and files ----
 
+@route('POST /api/bulk/request-file')
+def _(h, method, path):
+    rows = b'Person,Kind,First day,Last day,Start,End,Points,Leave type\nme,prefer_on,2035-01-01,2035-01-01,,,1,\n'
+    return Send('staff', options={'files': {'file': ('Requests.csv', rows)}})
+
+
 @route('POST /api/bulk/leave-file')
 def _(h, method, path):
     return Send('coordinator', options={'files': {'file': ('Leave.csv', b'Person,Leave type\n10423,Annual leave\n')}})
@@ -609,6 +615,14 @@ def _(h, method, path):
         'start': shift['start'], 'end': shift['end'], 'service_ids': [h.seed['services'][0]],
         'participants': [{'person_id': h.seed['people'][0], 'start': shift['start'], 'end': shift['end']}]}},
         path={'workspace_id': workspace['id']})
+
+
+@route('POST /api/workspaces/{workspace_id}/leave-preview')
+def _(h, method, path):
+    workspace, shift = draft(h)
+    kind = h.get('admin', '/api/catalogues')['leave_types'][0]
+    return Send('coordinator', {'person_ids': [h.seed['people'][0]], 'kind': 'recorded_leave',
+        'leave_type_id': kind['id'], 'start': shift['start'], 'end': shift['end']}, path={'workspace_id': workspace['id']})
 
 
 @route('POST /api/workspaces/{workspace_id}/readiness',

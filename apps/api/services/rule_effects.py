@@ -188,6 +188,7 @@ def draft_line_effect(db, actor, catalogue_id, value):
     """Compare an admitted, unsaved line with the draft's current saved assignments."""
     from packages.domain.rule_effects import observed_effect
     from packages.domain.rule_map import line_check_scope
+    from packages.domain.rule_evaluator.adapters import evaluate_workspace_impact
     from .rule_catalogue import catalogue_version, check
     from .common import expected
     from .independence import today
@@ -242,7 +243,9 @@ def draft_line_effect(db, actor, catalogue_id, value):
                                     include_manifest=False, shared_inputs=shared)
         elif scope := line_check_scope(before, after, previous, candidate.id):
             after['_partial'] = scope
-        effect = observed_effect(previous, evaluate(after, _skip_rounds=True))
+        previous, proposed = evaluate_workspace_impact(
+            before, after, evaluate=evaluate, previous=previous, _skip_rounds=True)
+        effect = observed_effect(previous, proposed)
         effects.append({'workspace_id': workspace.id, 'name': workspace.name,
                         'effect': {key: effect[key] for key in ('status', 'clears', 'adds', 'effect')}})
     return {'effects': {line['id']: effects}}

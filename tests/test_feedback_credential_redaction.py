@@ -25,7 +25,7 @@ STATELESS_TOKEN = (('ghs_' + '1234' + '56_e' + 'yJhb' + 'GciO' + 'iJSU' + 'zI1N'
 
 def setup_connection(h, monkeypatch, token, *, extra_message=""):
     object.__setattr__(h.settings, "fmuc_data_key", KEY)
-    monkeypatch.setattr(github_integrations, "check_repository", lambda repo, value: (True, None))
+    monkeypatch.setattr(github_integrations, "check_repository", lambda repo, value, *, deadline: (True, None))
     h.command("operator", "integration.github.connect", {"repo": REPO, "token": token})
     return h.command("staff", "feedback.create", {
         "kind": "problem", "message": "copied=x" + token + extra_message, "route": "#planner",

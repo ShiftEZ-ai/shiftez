@@ -323,6 +323,102 @@ def test_omitted_optional_definition_settings_are_not_mixed_or_lost(client_modul
     assert duty_clean['asks'] == {'name': False} and 'mandatory_compensation' not in duty_clean['theirs']['definition']
 
 
+def test_other_persons_compensation_change_asks_and_keeps_one_whole_version(client_modules):
+    """The form omits mandatory_compensation while unchanged; another editor's change still asks and never mixes versions."""
+    terms_a = {'date_set_id': 'ds1', 'participation': 'staff', 'overtime_rate_bps': 15000}
+    terms_b = {'date_set_id': 'ds1', 'participation': 'supervisor', 'overtime_rate_bps': 20000}
+    plain = {'id': 'd1', 'revision': 1, 'name': 'Clinic', 'definition': {'purpose': 'staffed', 'maximum_duration_minutes': 480}}
+    with_a = {**plain, 'definition': {**plain['definition'], 'mandatory_compensation': terms_a}}
+    with_b = {**plain, 'definition': {**plain['definition'], 'mandatory_compensation': terms_b}}
+    form = {'name': 'Clinic', 'definition': {'purpose': 'staffed', 'maximum_duration_minutes': 480}}
+    edited = {'definition': {'purpose': 'staffed', 'maximum_duration_minutes': 600}}
+
+    added, changed, removed, apart, unauthorised, healthy = run(client_modules, MERGE, [
+        case('assignment_types', plain, {'definition': with_a['definition']}, form, edited),
+        case('assignment_types', with_a, {'definition': with_b['definition']}, form, edited),
+        case('assignment_types', with_a, {'definition': plain['definition']}, form, edited),
+        case('assignment_types', plain, {'definition': with_a['definition']}, form, {'name': 'Clinic 2'}),
+        # A reader without permission for compensation terms never sees the field in `was` or `latest`.
+        case('assignment_types', plain, {}, form, edited),
+        # Healthy case: nothing changed elsewhere.
+        case('assignment_types', with_a, {}, form, edited),
+    ])
+    both = {'definition.maximum_duration_minutes': True, 'definition.mandatory_compensation': True}
+    assert added['asks'] == changed['asks'] == removed['asks'] == both
+    assert added['mine']['definition'] == {'purpose': 'staffed', 'maximum_duration_minutes': 600, 'mandatory_compensation': None}
+    assert changed['mine']['definition'] == {'purpose': 'staffed', 'maximum_duration_minutes': 600, 'mandatory_compensation': terms_a}
+    assert removed['mine']['definition'] == {'purpose': 'staffed', 'maximum_duration_minutes': 600, 'mandatory_compensation': terms_a}
+    for got in (added, changed, removed):
+        assert got['theirs']['definition'] == {'purpose': 'staffed', 'maximum_duration_minutes': 480}
+    assert apart['asks'] == {'definition.mandatory_compensation': False}
+    assert apart['theirs'] == {'name': 'Clinic 2', 'definition': {'purpose': 'staffed', 'maximum_duration_minutes': 480}}
+    assert unauthorised['asks'] == {} and 'mandatory_compensation' not in unauthorised['theirs']['definition']
+    assert healthy['asks'] == {} and 'mandatory_compensation' not in healthy['theirs']['definition']
+
+
+def test_unreadable_open_sends_changed_fields_on_use_theirs(client_modules):
+    """When the form could not read the stored record on open (`opened={}`), Use theirs sends every changed visible field."""
+    terms_a = {'date_set_id': 'ds1', 'participation': 'staff', 'overtime_rate_bps': 15000}
+    sup_a = {'trainee_category_ids': ['c1'], 'capability_id': 'cap1', 'trainees_per_supervisor': 2, 'require_pairing': False}
+    sup_b = {'trainee_category_ids': ['c1'], 'capability_id': 'cap1', 'trainees_per_supervisor': 3, 'require_pairing': True}
+    duty_was = {'id': 'd1', 'revision': 1, 'name': 'Clinic', 'starts_on': '2026-01-01', 'ends_on': None, 'active': True,
+                'definition': {'purpose': 'staffed', 'maximum_duration_minutes': 480, 'supervision': sup_a}}
+    duty_latest = {'name': 'Clinic 2', 'definition': {'purpose': 'staffed', 'maximum_duration_minutes': 600,
+                                                      'supervision': sup_b, 'mandatory_compensation': terms_a}}
+    duty_now = {k: v for k, v in duty_was.items() if k not in ('id', 'revision')}
+
+    days = [{'weekday': 0, 'start_time': '08:00', 'end_time': '12:00'}]
+    clock = {'2026-10-25': {'start': '2026-10-25T01:30:00Z', 'end': None}}
+    series_was = {'id': 's1', 'revision': 1, 'name': 'Weekly', 'assignment_type_id': 't1', 'location_id': 'l1',
+                  'starts_on': '2026-01-01', 'ends_on': None, 'active': True,
+                  'definition': {'days': days, 'interval_weeks': 1, 'usual_assignees_fixed': True}}
+    series_latest = {'name': 'Weekly 2', 'definition': {'days': days, 'interval_weeks': 2, 'usual_assignees_fixed': False,
+                                                        'excluded_date_set_ids': ['holidays'], 'time_overrides': clock}}
+    series_now = {k: v for k, v in series_was.items() if k not in ('id', 'revision')}
+    series_now['definition'] = {**series_now['definition'], 'excluded_date_set_ids': [], 'suspend_default_date_set_ids': []}
+
+    person_was = {'id': 'p1', 'revision': 1, 'display_name': 'Sam Example', 'title': 'Registrar',
+                  'directory_section': 'General', 'work_phone': '100', 'active': True}
+    person_latest = {'display_name': 'Dr Sam Example', 'title': 'Consultant', 'directory_section': 'Cardiology', 'work_phone': '200'}
+    person_now = {'display_name': 'Sam Example', 'title': 'Registrar', 'directory_section': 'General', 'active': True}
+
+    duty, series, person = run(client_modules, MERGE, [
+        case('assignment_types', duty_was, duty_latest, {}, duty_now),
+        case('recurring_series', series_was, series_latest, {}, series_now),
+        case('people', person_was, person_latest, {}, person_now),
+    ])
+    assert duty['theirs']['name'] == 'Clinic 2'
+    assert duty['theirs']['definition'] == {'purpose': 'staffed', 'maximum_duration_minutes': 600, 'supervision': sup_b}
+    assert series['theirs']['name'] == 'Weekly 2'
+    assert series['theirs']['definition'] == {
+        'days': days, 'interval_weeks': 2, 'usual_assignees_fixed': False,
+        'excluded_date_set_ids': ['holidays'], 'suspend_default_date_set_ids': [],
+    }
+    assert person['theirs'] == {'display_name': 'Dr Sam Example', 'title': 'Consultant', 'directory_section': 'Cardiology', 'active': True}
+    assert 'work_extension' not in person['asks'] and 'pager' not in person['asks']
+
+
+def test_hidden_contacts_stay_omitted_while_visible_omitted_contacts_are_compared(client_modules):
+    """Hidden contacts are never shown or sent; visible contacts omitted by the form are still compared."""
+    visible_was = {'id': 'p1', 'revision': 1, 'display_name': 'Sam Example', 'pager': '5', 'active': True}
+    hidden_was = {'id': 'p2', 'revision': 1, 'display_name': 'Pat Example', 'active': True}
+    form = {'display_name': 'Sam Example', 'active': True}
+    hidden_form = {'display_name': 'Pat Example', 'active': True}
+
+    changed_pager, hidden_only, healthy = run(client_modules, MERGE, [
+        case('people', visible_was, {'pager': '6'}, {}, {**form, 'display_name': 'Sam Edited'}),
+        case('people', hidden_was, {}, hidden_form, {'display_name': 'Pat Edited'}),
+        case('people', visible_was, {}, form, {'display_name': 'Sam Edited'}),
+    ])
+    assert changed_pager['asks'] == {'pager': False}
+    assert 'pager' not in changed_pager['theirs'] and changed_pager['mine']['pager'] == '5'
+    assert 'work_phone' not in changed_pager['asks'] and 'work_extension' not in changed_pager['asks']
+    assert hidden_only['asks'] == {}
+    assert all(k not in hidden_only['theirs'] and k not in hidden_only['mine'] for k in ('work_phone', 'work_extension', 'pager'))
+    assert healthy['asks'] == {}
+    assert all(k not in healthy['theirs'] and k not in healthy['mine'] for k in ('work_phone', 'work_extension', 'pager'))
+
+
 def test_what_the_form_does_not_show_never_asks_and_is_sent_as_stored_now(client_modules):
     """A rotation's mentor, a duty type's old lead cap and a date set's exceptions have no control in their forms."""
     rotation = {'id': 'r1', 'revision': 1, 'person_id': 'a', 'mentor_id': 'm1', 'service_id': 's1', 'starts_on': '2026-01-01', 'ends_on': '2026-03-01'}

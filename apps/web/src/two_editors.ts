@@ -31,6 +31,13 @@ const OMITTED_STORED:Record<string,()=>Values>={
   operating_calendars:()=>({'definition.date_set_rules':[]}),
   assignment_types:()=>({'definition.mandatory_compensation':null}),
 };
+/** Settings a form leaves out while unchanged and the server keeps as stored when missing: always compared even when
+ *  absent from both `opened` and `now`, and left out on “Use theirs” so the server keeps its stored value. */
+const OMITTED_UNCHANGED:Record<string,readonly string[]>={
+  people:['work_phone','work_extension','pager'],
+  recurring_series:['definition.time_overrides'],
+  assignment_types:['definition.mandatory_compensation'],
+};
 /** The stored switch, not today's state of a dated record. */
 const stored=(kind:string,r:Row):Values=>({...OMITTED_STORED[kind]?.(),...flat({...r,active:r.configured_active??r.active})});
 
@@ -89,7 +96,7 @@ const carried=<T extends Values>(kind:string,v:T,from?:Values):T=>(CARRIED[kind]
  *  `opened` and `now` what the form would send then and now. `meant`: fields it opened with already changed. */
 export function differences(kind:string,was:Row,latest:Row,opened:Values,now:Values,meant:readonly string[]=[],previouslyChanged?:ReadonlySet<string>):Difference[]{
   const w=stored(kind,carried(kind,was)),l=stored(kind,carried(kind,latest)),o=flat(carried(kind,opened)),n=flat(carried(kind,now));
-  const paths=[...new Set([...Object.keys(o),...Object.keys(n),...(kind==='recurring_series'?Object.keys(OMITTED_STORED.recurring_series()):[])])].filter(p=>!CONSTANT.includes(p));
+  const paths=[...new Set([...Object.keys(o),...Object.keys(n),...(OMITTED_UNCHANGED[kind]||[])])].filter(p=>!CONSTANT.includes(p));
   const typed=new Set(paths.filter(p=>meant.includes(p)||exact(o[p])!==exact(n[p]))),touched=new Set([...typed].map(p=>keyOf(kind,p)));
   const all=paths.flatMap(path=>{
     if(!(path in w)&&!(path in l))return [];  // asked only when sending (send to the inbox again)
@@ -106,8 +113,8 @@ export function merged(kind:string,was:Row,latest:Row,opened:Values,now:Values,f
   const o=flat(opened),n=flat(now);
   for(const d of found){
     if(side(d)==='mine')n[d.path]??=d.mine;
-    // Left out by the form while unchanged (a contact it cannot show): left out, the server keeps what is stored.
-    else if((kind==='people'||kind==='recurring_series'||kind==='assignment_types')&&o[d.path]===undefined)delete n[d.path];
+    // Left out by the form while unchanged: left out, the server keeps what is stored.
+    else if(OMITTED_UNCHANGED[kind]?.includes(d.path)&&o[d.path]===undefined)delete n[d.path];
     else n[d.path]=d.theirs;
   }
   const out:Values={},definition:Values={};

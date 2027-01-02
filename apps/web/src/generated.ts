@@ -4249,6 +4249,7 @@ export type Me = {
   "department": Record<string, unknown>;
   "organisation": Record<string, unknown>;
   "can_edit_organisation_settings": boolean;
+  "can_filter_private_audit_references"?: boolean;
   "features": Array<string>;
   "clear_leaver_absence_notes"?: boolean | null;
   "catalogue_version": 1 | 2;
@@ -9082,6 +9083,15 @@ export type TeamLeadRequirement = {
   "continuity"?: "whole_duty" | "continuous";
   "count_scope"?: "duty" | "concurrent_duties";
   "selection_order"?: Array<Conditions>;
+};
+
+export type TenantAuditFilters = {
+  "outcome"?: "success" | "denied" | "failure" | null;
+  "target_type"?: string | null;
+  "department_id"?: string | null;
+  "impersonator_id"?: string | null;
+  "support_grant_id"?: string | null;
+  "request_id"?: string | null;
 };
 
 export type TierTolerance = {

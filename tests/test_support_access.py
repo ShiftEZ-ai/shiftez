@@ -172,6 +172,26 @@ def test_a_refused_command_from_support_records_the_grant(inside, role_fields):
     assert "Synthetic private" not in listed.text
 
 
+def test_support_cannot_probe_private_audit_references_even_for_its_own_grant(inside):
+    h, organisation, admin, grant, client = inside
+    me = client.get("/api/me").json()
+    assert me["roles"] == ["auditor"] and "audit.read" in me["permissions"]
+    assert me["can_filter_private_audit_references"] is False
+    with transaction(h.app.state.engine) as db:
+        bind_organisation(db, organisation)
+        opened = db.scalars(select(m.AuditEvent).where(
+            m.AuditEvent.support_grant_id == grant["id"], m.AuditEvent.action == "support.open")).one()
+        references = {key: getattr(opened, key) for key in ("request_id", "impersonator_id", "support_grant_id")}
+        event_id = opened.id
+    assert all(references.values())
+    assert event_id in client.get("/api/audit?outcome=success").text
+    for key, value in references.items():
+        assert event_id in admin.get("/api/audit", params={key: value}).text
+        for path in ("/api/audit", "/api/audit.csv", "/api/audit.jsonl"):
+            response = client.get(path, params={key: value})
+            assert code(response, 403) == "FORBIDDEN" and value not in response.text
+
+
 def test_leaving_returns_to_the_operators_own_organisation(inside):
     h, organisation, admin, grant, client = inside
     assert client.post("/auth/refresh").status_code == 200

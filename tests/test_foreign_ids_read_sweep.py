@@ -33,7 +33,7 @@ NO_ID = set("""action active_only archived archived_only as_of at background boo
     people people_scope phase proof q remediation_type revision search search_options section self_approved sort sort_by
     sort_direction source source_family start starts_on state status table table_key time to tool trainees_only type undo_revision unread
     upcoming version view whole_day wire within before_at choice collection history code error evidence_hash cause_id identity
-    organisation_limit organisation_search""".split())
+    organisation_limit organisation_search target_type""".split())
 
 
 def tree(field):
@@ -135,6 +135,8 @@ QUERY = {
     ("/api/workspaces/{workspace_id}/rules-explained", "where"): ("location_id", "location:{}".format),
     **{(f"/api/audit{end}", name): key for end in ("", ".csv", ".jsonl") for name, key in (
         ("actor_id", "actor"), ("person_id", "person_id"), ("target_id", "workspace_id"),
+        ("department_id", "department_id"), ("impersonator_id", "actor"),
+        ("support_grant_id", "support_grant"), ("request_id", "audit_request"),
         ("filter", ("workspace_id", filtered("target_id"))))},
     ("/api/audit", "before_id"): "audit_event",
     ("/api/audit", "cursor"): ("audit_event", run),
@@ -286,6 +288,17 @@ def scopes(tenants):  # noqa: F811
                OTHER: {**records(db, other["department_id"]), **shared, **made[OTHER], "person_id": other["people"][0], "peer_id": other["people"][1],
                        "assignment": assignment(m.Shift.workspace_id == draft["id"])},
                SIBLING: {**records(db, sibling["id"]), **shared, "person_id": world.sibling_ids["person_id"]}}
+        # Use actual audit references, distinct from leave request IDs and agent grants.
+        department = h.seed["department_id"]
+        actor = ids[""]["actor"]
+        grant = m.SupportGrant(id=m.uid(), department_id=department, requested_by=actor, hours=1, reason="Synthetic review")
+        request = m.uid()
+        db.add_all([grant, m.AuditEvent(
+            organisation_id=h.seed["organisation_id"], department_id=department, actor_id=actor,
+            action="command.refused", reason="Synthetic refusal", detail={}, correlation_id=m.uid(),
+            outcome="denied", impersonator_id=actor, support_grant_id=grant.id, request_id=request)])
+        ids[""].update(department_id=department, support_grant=grant.id, audit_request=request)
+        ids[OTHER]["department_id"] = other["department_id"]
     return h, ids
 
 

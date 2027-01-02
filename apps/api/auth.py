@@ -103,6 +103,13 @@ def require_permission(actor: Actor, name: str) -> None:
     require_role(actor, *PERMISSIONS[name])
 
 
+def can_filter_private_audit_references(actor: Actor) -> bool:
+    """Only direct department reviewers may filter by private references. Support inherits auditor."""
+    return (actor.permits(*PERMISSIONS["audit.read"]) and bool(actor.session_id)
+            and actor.agent_grant_id is None and actor.support_grant_id is None
+            and actor.permits("admin", "auditor"))
+
+
 def can_read_rules(actor: Actor) -> bool:
     return actor.permits(*PERMISSIONS['rules.read'])
 

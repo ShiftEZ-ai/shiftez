@@ -49,7 +49,7 @@ from . import auth as auth_clock, oidc
 from .data_crypto import decrypt_secret, encrypt_secret
 from .auth import (authenticate, password_login, password_login_enabled, login_event, login_digest, purpose_key, digest, require_permission, require_role, current_roles, effective_roles, revoke_session, revoke_session_installations, require_catalogue_read,
                    session_event, session_cookie_max_age, identifier_method, rotate_session, department_person, ended_session,
-                   session_actor, refuse_support_change)
+                   session_actor, refuse_support_change, can_filter_private_audit_references)
 from .commands import execute, authorize_receipt, logged_command_kind, command_roles, receipt_result, command_deadline
 from .db import (DatabaseReadTimeout, DatabaseWriteTimeout, DatabaseWriterBusy, RequestDatabase, allow_long_idle,
                  liveness_write, make_engine, operational_faults, request_database, retry_write, transaction)
@@ -1152,6 +1152,7 @@ def create_app(settings: Settings | None = None, engine=None):
                     "department": {**record(department, exclude=("email_settings",)), "leave_reason_display": leave_setting(department, actor)},
                     "organisation": record(org),
                     "can_edit_organisation_settings": access.can_edit_organisation_settings(db, actor),
+                    "can_filter_private_audit_references": can_filter_private_audit_references(actor),
                     "features": features,
                     "clear_leaver_absence_notes": organisation_settings.effective(db, actor.organisation_id).clear_leaver_absence_notes
                     if actor.permits("admin") else None,
@@ -6155,17 +6156,22 @@ def create_app(settings: Settings | None = None, engine=None):
         with transaction(engine) as db:
             return service_operations.auth_summary(db, actor_for(request, db))
 
-    def audit_filters(start: s.date | None = Query(None, alias="from"), end: s.date | None = Query(None, alias="to"),
+    def audit_filters(request: Request, envelope: Annotated[s.TenantAuditFilters, Depends()],
+                      start: Annotated[s.date | None, Query(alias="from")] = None,
+                      end: Annotated[s.date | None, Query(alias="to")] = None,
                       actor_id: str | None = Query(None, max_length=36), action: list[str] = Query([], max_length=40),
                       self_approved: bool = False, q: str | None = Query(None, max_length=200), person_id: s.ID | None = None,
                       target_id: s.ID | None = None, group: s.AuditGroup | None = None,
                       collection_filter: s.CollectionFilter = Depends(parse_collection_filter("audit"))):
-        """Decision-history filters shared by the page and its CSV; dates are department-local and inclusive.
+        """Decision-history filters shared by the page and both exports; dates are department-local and inclusive.
         `group=organisation` reads the events that change the whole organisation, from any of its departments."""
         from .services.audit_log import validate_dates
         validate_dates(start, end)
         require(all(re.fullmatch(r"[a-z_]{1,40}", a) for a in action), "INVALID_ACTION", "Unknown kind of change")
-        return {"start": start, "end": end, "actor_id": actor_id, "action": action, "self_approved": self_approved,
+        exact = envelope.model_dump(exclude_none=True)
+        require(all(len(request.query_params.getlist(key)) == 1 for key in exact),
+                "INVALID_FILTER", "Choose a single value for each audit reference")
+        return {**exact, "start": start, "end": end, "actor_id": actor_id, "action": action, "self_approved": self_approved,
                 "q": (q or "").strip(), "person_id": person_id, "target_id": target_id, "group": group, "collection_filter": collection_filter}
 
     def audit_events(actor, group):
@@ -6204,6 +6210,12 @@ def create_app(settings: Settings | None = None, engine=None):
         from datetime import datetime, time as clock, timedelta, timezone
         from zoneinfo import ZoneInfo
         from .services import audit_log
+        private = ('impersonator_id', 'support_grant_id', 'request_id')
+        protected = any(key in f for key in private)
+        if protected:
+            # Check direct access before resolving any other supplied IDs.
+            require(can_filter_private_audit_references(actor),
+                    "FORBIDDEN", "Your current role does not permit this action", 403)
         zone = ZoneInfo(db.get(m.Organisation, actor.organisation_id).timezone)
         e = m.AuditEvent
         person_acted = audit_log.system_role_grant_source(e).is_(None)
@@ -6219,6 +6231,12 @@ def create_app(settings: Settings | None = None, engine=None):
             query = query.where(e.actor_id == f["actor_id"], person_acted)
         if f['target_id']:
             query = query.where(e.target_id == f['target_id'])
+        if protected:
+            # An organisation-wide event does not confer access to a sibling's private metadata.
+            query = query.where(e.organisation_id == actor.organisation_id, e.department_id == actor.department_id, person_acted)
+        for key in ('outcome', 'target_type', 'department_id', *private):
+            if key in f:
+                query = query.where(getattr(e, key) == f[key])
         if f["action"]:
             query = query.where(or_(*(e.action.startswith(a + ".", autoescape=True) for a in f["action"])))
         if f["self_approved"]:
@@ -6305,7 +6323,7 @@ def create_app(settings: Settings | None = None, engine=None):
                     m.Identity.issuer != SWAP_AUTOMATION_ISSUER, select(m.AuditEvent.id).where(
                         audit_log.event_scope(actor, f["group"]),
                         audit_log.system_role_grant_source(m.AuditEvent).is_(None),
-                        m.AuditEvent.actor_id == m.Identity.id, audit_log.authentication_read_scope(actor)).exists())
+                        m.AuditEvent.actor_id == m.Identity.id, audit_log.read_scope(actor)).exists())
                 .order_by(actor_name, m.Identity.id).limit(2001))) if people else []
             audit_log.mask_balance_details(db, actor, page['events'])
             audit_log.mask_absence_category(db, actor, page['events'])
@@ -6337,7 +6355,9 @@ def create_app(settings: Settings | None = None, engine=None):
         def rows():
             writer = CsvWriter()
             if total > cap:
-                writer.row([f"Note: only the newest {cap} matching changes are included. Narrow the dates or filters to export the rest."])
+                collection = f['collection_filter']
+                order = "first" if collection.sort or collection.then_sort else "newest"
+                writer.row([f"Note: only the {order} {cap} matching changes are included. Narrow the dates or filters to export the rest."])
             writer.row(["time", "person", "action", "what_changed", "reason", "self_approved", "reference", "values", "department"])
             from .services.audit_log import name_departments, subjects, values_text
             for start in range(0, len(selected), AUDIT_EXPORT_BATCH):

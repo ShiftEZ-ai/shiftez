@@ -76,12 +76,22 @@ def _name(recorded):
     return name if isinstance(name, str) else ''
 
 
-def _mentioned(value, ids):
-    if isinstance(value, dict):
-        return {key for key in value if key in ids}.union(*(_mentioned(item, ids) for item in value.values()))
-    if isinstance(value, list):
-        return set().union(*(_mentioned(item, ids) for item in value))
-    return {value} if isinstance(value, str) and value in ids else set()
+def _mentioned(value, ids, found=None):
+    """Collect matching keys and string values into one set for the whole scan."""
+    if found is None:
+        found = set()
+    if isinstance(value, str):
+        if value in ids:
+            found.add(value)
+    elif isinstance(value, dict):
+        for key, item in value.items():
+            if key in ids:
+                found.add(key)
+            _mentioned(item, ids, found)
+    elif isinstance(value, list):
+        for item in value:
+            _mentioned(item, ids, found)
+    return found
 
 
 def _field(key, name, item):

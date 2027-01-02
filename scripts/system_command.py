@@ -11,6 +11,7 @@ requires for this one call; it has no role binding and can never sign in.
 commands.json: {"reason": "...", "commands": [{"kind": "catalogue.update", "target_id": ..., "expected_revision": 1,
 "payload": {...}}]}. All commands commit together or not at all. Prints the receipts (no secrets are involved).
 """
+from dataclasses import replace
 import json
 import sys
 import uuid
@@ -34,8 +35,9 @@ def apply(db, identity, department, commands, correlation_id, settings):
     """Apply product commands and their receipts/audit within the caller's write transaction."""
     from apps.api import models as m, live
     from apps.api.auth import Actor
-    from apps.api.commands import dispatch, command_roles
+    from apps.api.commands import ROLE_CHANGES, command_roles, dispatch
     from apps.api.serialization import json_value
+    from apps.api.services.audit_log import event_action, record_event
     from apps.api.snapshots import snapshot_hash
     from packages.contracts import schemas as s
 
@@ -56,10 +58,21 @@ def apply(db, identity, department, commands, correlation_id, settings):
         db.add(m.CommandReceipt(id=receipt_id, department_id=department.id, actor_id=identity.id,
                                 command_kind=command.kind, required_roles=roles, key="maintenance-" + uuid.uuid4().hex,
                                 payload_hash=snapshot_hash(canonical), result=result))
-        db.add(m.AuditEvent(department_id=department.id, actor_id=identity.id, action=command.kind,
-                            target_id=command.target_id, reason=str(command.payload.get("reason", command.kind))[:500],
-                            detail={"receipt_id": receipt_id, "payload_fields": sorted(command.payload), "maintenance": True},
-                            correlation_id=correlation_id))
+        # Keep host evidence minimal: the HTTP command writer also snapshots subject labels and values.
+        fields = sorted(command.payload.keys() - {"token", "secret_key", "api_key"})
+        event_actor = actor
+        target_id, target_type = command.target_id, None
+        if command.kind in ROLE_CHANGES:
+            # Dispatch authorised the binding's department, which may differ from the receipt's.
+            binding = result["record"]
+            event_actor = replace(actor, department_id=binding["department_id"])
+            target_id = binding["id"]
+            # grant-operator historically targets the recipient of the grant.
+            if command.kind == "role.grant" and command.target_id == binding["identity_id"]:
+                target_id, target_type = binding["identity_id"], "identity"
+        record_event(db, event_actor, event_action(command.kind, result), target_id=target_id, target_type=target_type,
+                     reason=str(command.payload.get("reason", command.kind))[:500], correlation_id=correlation_id,
+                     detail={"receipt_id": receipt_id, "payload_fields": fields, "maintenance": True})
         live.announce(db, department.id, command.kind, command.payload, result, target_id=command.target_id)
         db.flush()
         link = db.info.pop("one_time_link", None)  # returned once, never stored (see apps/api/commands.py)

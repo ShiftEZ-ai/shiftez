@@ -1153,3 +1153,43 @@ def test_opening_a_duty_keeps_saturday_visible_and_suppresses_resting_pointer_ho
             page.keyboard.press('Escape')
     finally:
         context.close()
+
+
+def test_keep_one_assigned_person_after_leave_then_undo(browser, live_server, h):
+    from .test_browser_planner_redo import command
+    people = h.seed['people'][:2]
+    w = h.shift(h.workspace('Leave after assignment'), people=people)['workspace']
+    for pid in people:
+        h.command('coordinator', 'availability.record', {
+            'person_id': pid, 'start': '2026-10-04T08:00:00+02:00', 'end': '2026-10-04T12:00:00+02:00',
+            'kind': 'actual_absence', 'private_reason': 'Private source detail'})
+    w = h.lifecycle(w, 'validate')['workspace']
+    name = next(p['display_name'] for p in h.get('coordinator', '/api/catalogues')['people'] if p['id'] == people[1])
+    reason = 'Cover agreed with this person'
+    context, page = sign_in(browser, live_server, 'coordinator', route=f"schedule/week/2026-10-04?edit={w['id']}")
+    try:
+        open_session(page)
+        panel = page.locator('.wk-panel')
+        panel.get_by_role('button', name=f'Give reason for {name}', exact=True).click()
+        form = panel.locator('form.wk-override')
+        field = form.get_by_role('textbox', name=f'Reason to keep {name} on this session')
+        expect(field).to_be_focused()
+        field.fill(reason)
+        form.get_by_role('button', name='Save reason').click()
+        with command(page, 'shift.update') as saved:
+            form.get_by_role('button', name='Confirm? Save reason', exact=True).click()
+        assert saved.value.ok, saved.value.text()
+        assert {p['person_id']: p['override_reason'] for p in h.detail(w)['shifts'][0]['participants']} == {
+            people[0]: None, people[1]: reason}
+        panel.get_by_role('tab', name='Changes', exact=True).click()
+        entry = panel.locator('.history-list li').first
+        expect(entry).to_contain_text(name)
+        expect(entry).to_contain_text('unavailable')
+        expect(entry).to_contain_text(reason)
+        expect(entry).not_to_contain_text('Private source detail')
+        with command(page, 'workspace.undo') as undone:
+            page.locator('.planner-bar').get_by_role('button', name='Undo last edit').click()
+        assert undone.value.ok, undone.value.text()
+        assert {p['person_id']: p['override_reason'] for p in h.detail(w)['shifts'][0]['participants']} == dict.fromkeys(people)
+    finally:
+        context.close()

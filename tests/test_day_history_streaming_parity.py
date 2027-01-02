@@ -94,11 +94,14 @@ def test_day_history_skips_unchanged_rows_shared_by_compact_edits(monkeypatch, c
     steps = [('Edit', before, after)] + [('Elsewhere', before.copy(), before) for _ in range(edits - 1)]
     original = copy.deepcopy(steps)
 
-    def selected(*_):
-        return steps, {}, lambda change, changes: {'reason': change, 'changes': changes}
+    def entry(change, changes):
+        return {'reason': change, 'changes': changes}
 
-    monkeypatch.setattr(f'{__name__}.bulk_edits', selected)
-    monkeypatch.setattr(session_history, 'edits', selected)
+    def describe(_change, old, new):
+        return session_history.words(old, new, {})
+
+    monkeypatch.setattr(f'{__name__}.bulk_edits', lambda *_: (steps, {}, entry))
+    monkeypatch.setattr(session_history, 'edits', lambda *_: (steps, describe, entry))
     expected = [bulk_of_day(db, actor, 'rota', d) for d in (day, next_day)]
     compared, words = [], session_history.words
 

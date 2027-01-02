@@ -111,6 +111,7 @@ def patient(h):
     return h
 
 
+@example([('create', DAYS[0], CLOCKS[0], [0]), ('move', 0, DAYS[0], CLOCKS[0])])
 @example([('create', DAYS[3], CLOCKS[0], [0]), ('create', DAYS[0], CLOCKS[0], [0]), ('move', 1, DAYS[0], CLOCKS[0])])
 @example([('create', DAYS[0], CLOCKS[0], [0]), ('create', DAYS[0], CLOCKS[0], [0, 1]), ('staff', 1, [0], True), ('move', 0, DAYS[0], CLOCKS[1])])
 @settings(profile(6), suppress_health_check=list(HealthCheck))  # each example has its own rota in one database

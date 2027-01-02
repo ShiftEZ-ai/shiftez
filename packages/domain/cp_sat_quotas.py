@@ -59,7 +59,7 @@ def _loss_against(model, scoring, wanted, comparison, terms, scale, maximum, hol
 
 def add_quotas(model, data, by_person, penalise, *, diagnostic_proposal=False, leads=None, score_items=None, score_strengths=None, target_group=None,
                strict_minima=None, diagnostic_domains=None, staffing_targets=None, staffing_demand=None,
-               structural_shortfalls=None, candidates=None):
+               structural_shortfalls=None, candidates=None, shortage_extras=None):
     from .cp_sat import kept, kept_last, last_worked
     from .cp_sat_score import SCORE_SCALE, ScoreModel
     # Targets, rotation proration, overrides, subjects and context checks stay in
@@ -367,6 +367,11 @@ def add_quotas(model, data, by_person, penalise, *, diagnostic_proposal=False, l
         if not isinstance(adjusted, int):
             lower_step = (math.ceil((changed - tolerance) * scale) if changed is not None else 0) - lower
             upper_step = (math.floor((changed + tolerance) * scale) if changed is not None else max(maximum, upper)) - upper
+        if shortage_extras is not None and row.get('shortage_only'):
+            # Count the same people, window, protected work and effective base as the mandatory minimum.
+            extra = model.new_int_var(0, maximum, 'duties_above_base')
+            model.add_max_equality(extra, [0, actual - lower])
+            shortage_extras.append(extra)
         if check_shortfall and not issues:
             potential = sum(potential_by_session.values(), potential_hours + potential_weekends)
             dates = []

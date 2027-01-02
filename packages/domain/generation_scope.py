@@ -121,6 +121,8 @@ def population_info(data):
 
 
 def protects_existing(data, shift, participant):
+    if data.get('_preserve_manual') and participant.get('source') == 'manual':
+        return True
     if participant.get('_witness_fixed'):
         return True
     witness = data.get('_group_witness_population')

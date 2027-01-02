@@ -3099,11 +3099,11 @@ export function disarmKey(prefix: string, keep?: Node | null) {
 export const reasonProblem=(value:string,min:number)=>value&&value.trim().length<min?`At least ${min} characters`:'';
 /** RUL-E04: one person's reason to be assigned against a rule, then the same-button armed confirm: the fill panel's
  *  "Break rule and assign", one command with one reason for one person. */
-export function reasonForm(name:string,act:(reason:string,form:HTMLFormElement)=>void):HTMLFormElement{
-  const reason=el('input',{type:'text',required:true,minlength:3,maxlength:500,'aria-label':`Reason to assign ${name} against the rule`,placeholder:'Reason (required)'}) as HTMLInputElement;
+export function reasonForm(name:string,act:(reason:string,form:HTMLFormElement)=>void,keep=false):HTMLFormElement{
+  const reason=el('input',{type:'text',required:true,minlength:3,maxlength:500,'aria-label':keep?`Reason to keep ${name} on this session`:`Reason to assign ${name} against the rule`,placeholder:'Reason (required)'}) as HTMLInputElement;
   // The reason counts without its outer spaces (as the server reads it): spaces alone are neither armed nor sent as no reason.
   reason.addEventListener('input',()=>reason.setCustomValidity(reasonProblem(reason.value,reason.minLength)));
-  const go=armed(button('Break rule and assign',()=>{},'danger small',{type:'submit'}),'Confirm?');
+  const go=armed(button(keep?'Save reason':'Break rule and assign',()=>{},'danger small',{type:'submit'}),'Confirm?');
   const form=el('form',{class:'wk-override'},reason,go,el('p',{class:'wk-override-error',role:'alert'})) as HTMLFormElement;
   form.addEventListener('submit',e=>{e.preventDefault();if(form.reportValidity())act(reason.value.trim(),form);});
   return form;

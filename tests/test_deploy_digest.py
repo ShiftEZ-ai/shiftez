@@ -937,15 +937,22 @@ def test_deploy_digest_tier0_rollback_swaps_on_matching_schema_and_fails_closed_
 
 
 @pytest.mark.skipif(not BASH, reason="bash is unavailable")
-@pytest.mark.parametrize("http,expected", [
-    ("200", ["GET", "PATCH"]), ("404", ["GET", "POST"]), ("429", ["GET"]), ("503", ["GET"]),
-    ("000", ["GET"]), ("malformed", ["GET"]), ("newer", ["GET"]),
+@pytest.mark.parametrize("http,expected,expect_ok", [
+    ("200", ["GET", "PATCH"], True),
+    ("404", ["GET", "POST"], True),
+    ("newer", ["GET"], True),
+    ("429", ["GET"], False),
+    ("503", ["GET"], False),
+    ("000", ["GET"], False),
+    ("malformed", ["GET"], False),
 ])
-def test_release_preserves_lkgr_on_ambiguous_live_reads(tmp_path, http, expected):
+def test_release_preserves_lkgr_on_ambiguous_live_reads(tmp_path, http, expected, expect_ok):
     job = yaml.safe_load(RELEASE_WORKFLOW.read_text(encoding="utf-8"))["jobs"]["record-lkgr"]
     update = next(s for s in job["steps"] if s.get("name", "").startswith("Optionally update"))
+    secret_token = "ghp_synthetic_lkgr_token_987654"
     _write_executable(tmp_path / "curl", """#!/usr/bin/env bash
 set -eu
+printf '%s\n' "$*" >> curl_args
 method=GET
 while (( $# )); do
   case "$1" in
@@ -958,9 +965,11 @@ echo "$method" >> calls
 if [[ "$method" != GET ]]; then echo 204; exit 0; fi
 case "$HTTP" in
   000) echo 000; exit 28 ;;
+  404) echo 404; exit 22 ;;
+  429|503) echo "$HTTP"; exit 22 ;;
   malformed) echo '{}' > "$out"; echo 200 ;;
   newer|200) cp live "$out"; echo 200 ;;
-  *) echo "$HTTP" ;;
+  *) echo "$HTTP"; exit 22 ;;
 esac
 """)
     _write_executable(tmp_path / "git", """#!/usr/bin/env bash
@@ -970,9 +979,173 @@ esac
     (tmp_path / "live").write_text(json.dumps({"value": json.dumps({"commit_sha": live_sha})}))
     (tmp_path / "lkgr-state.json").write_text(json.dumps({"commit_sha": COMMIT_SHA}))
     env = {**os.environ, "PATH": f"{tmp_path}:{os.environ['PATH']}", "LIVE_SHA": live_sha, "HTTP": http,
-           "LKGR_VAR_TOKEN": "synthetic", "GH_REPO": "synthetic/repo", "COMMIT_SHA": COMMIT_SHA}
-    subprocess.run([BASH, "-c", update["run"]], cwd=tmp_path, env=env, check=True, timeout=10)
+           "LKGR_VAR_TOKEN": secret_token, "GH_REPO": "synthetic/repo", "COMMIT_SHA": COMMIT_SHA}
+    proc = subprocess.run([BASH, "-c", update["run"]], cwd=tmp_path, env=env, capture_output=True, text=True, timeout=10)
+    assert (proc.returncode == 0) is expect_ok, proc.stderr
     assert (tmp_path / "calls").read_text().splitlines() == expected
+    recorded_args = (tmp_path / "curl_args").read_text()
+    for required_flag in ("--fail", "--show-error", "--connect-timeout", "--max-time", "--retry "):
+        assert required_flag in recorded_args
+    assert secret_token not in recorded_args
+    assert secret_token not in proc.stdout + proc.stderr
+
+
+@pytest.mark.skipif(not BASH, reason="bash is unavailable")
+@pytest.mark.parametrize("write_status,write_rc", [("403", 22), ("503", 22), ("000", 28)])
+def test_release_lkgr_write_failure_fails_loudly_without_leaking_token(tmp_path, write_status, write_rc):
+    job = yaml.safe_load(RELEASE_WORKFLOW.read_text(encoding="utf-8"))["jobs"]["record-lkgr"]
+    update = next(s for s in job["steps"] if s.get("name", "").startswith("Optionally update"))
+    secret_token = "ghp_synthetic_write_fail_token_654321"
+    _write_executable(tmp_path / "curl", f"""#!/usr/bin/env bash
+set -eu
+method=GET
+while (( $# )); do
+  case "$1" in
+    -o) out="$2"; shift ;;
+    -X) method="$2"; shift ;;
+  esac
+  shift
+done
+if [[ "$method" == GET ]]; then
+  cp live "$out"
+  echo 200
+  exit 0
+fi
+echo "{write_status}"
+exit {write_rc}
+""")
+    _write_executable(tmp_path / "git", "#!/usr/bin/env bash\nexit 0\n")
+    live_sha = "b" * 40
+    (tmp_path / "live").write_text(json.dumps({"value": json.dumps({"commit_sha": live_sha})}))
+    (tmp_path / "lkgr-state.json").write_text(json.dumps({"commit_sha": COMMIT_SHA}))
+    env = {**os.environ, "PATH": f"{tmp_path}:{os.environ['PATH']}",
+           "LKGR_VAR_TOKEN": secret_token, "GH_REPO": "synthetic/repo", "COMMIT_SHA": COMMIT_SHA}
+    proc = subprocess.run([BASH, "-c", update["run"]], cwd=tmp_path, env=env, capture_output=True, text=True, timeout=10)
+    assert proc.returncode == 1
+    assert "::error::Failed to update repository variable SHIFTEZ_LKGR_STATE" in proc.stderr
+    assert f"HTTP {write_status}" in proc.stderr
+    assert secret_token not in proc.stdout + proc.stderr
+
+
+@pytest.mark.skipif(not BASH, reason="bash is unavailable")
+def test_release_trivy_uses_mirror_retry_and_never_retries_vulnerabilities(tmp_path):
+    steps = yaml.safe_load(RELEASE_WORKFLOW.read_text(encoding="utf-8"))["jobs"]["build-and-publish"]["steps"]
+    scan = next(s for s in steps if s.get("name") == "Scan image with Trivy")
+    sbom = next(s for s in steps if s.get("name") == "Generate SPDX SBOM with Trivy")
+    assert "aquasec/trivy:0.77.0" not in scan["run"]
+    assert "aquasec/trivy:0.77.0" not in sbom["run"]
+    assert scan["env"]["TRIVY_IMAGE"] == "ghcr.io/aquasecurity/trivy:0.77.0"
+    assert scan["env"]["TRIVY_MIRROR_IMAGE"] == "mirror.gcr.io/aquasec/trivy:0.77.0"
+    assert sbom["env"]["TRIVY_IMAGE"] == "ghcr.io/aquasecurity/trivy:0.77.0"
+
+    def run_trivy(step, mode):
+        case_dir = tmp_path / mode
+        case_dir.mkdir()
+        _write_executable(case_dir / "docker", """#!/usr/bin/env bash
+set -eu
+echo "$*" >> docker_calls
+cmd="$1"
+count_file="count_${cmd}"
+n=$(( $(cat "$count_file" 2>/dev/null || echo 0) + 1 ))
+echo "$n" > "$count_file"
+if [[ "$cmd" == "pull" ]]; then
+  case "$MODE" in
+    mirror_fallback)
+      [[ "$2" == "$TRIVY_MIRROR_IMAGE" ]] && exit 0
+      exit 1
+      ;;
+    pull_exhausted)
+      exit 1
+      ;;
+    *)
+      exit 0
+      ;;
+  esac
+elif [[ "$cmd" == "tag" ]]; then
+  exit 0
+elif [[ "$cmd" == "run" ]]; then
+  case "$MODE" in
+    vuln_found)
+      exit 2
+      ;;
+    scan_recovers)
+      (( n < 3 )) && exit 1
+      exit 0
+      ;;
+    scan_exhausted)
+      exit 1
+      ;;
+    sbom_recovers)
+      (( n < 3 )) && exit 1
+      echo '{"spdxVersion":"SPDX-2.3"}' > "$GITHUB_WORKSPACE/sbom.spdx.json"
+      exit 0
+      ;;
+    sbom_exhausted)
+      exit 1
+      ;;
+    *)
+      exit 0
+      ;;
+  esac
+fi
+""")
+        env = {
+            **os.environ,
+            "PATH": f"{case_dir}:{os.environ['PATH']}",
+            "LOCAL_TAG": "ghcr.io/shiftez-ai/shiftez-public:scan-abc123",
+            "TRIVY_IMAGE": scan["env"]["TRIVY_IMAGE"],
+            "TRIVY_MIRROR_IMAGE": scan["env"]["TRIVY_MIRROR_IMAGE"],
+            "TRIVY_RETRY_DELAY": "0",
+            "RUNNER_TEMP": str(case_dir / "temp"),
+            "GITHUB_WORKSPACE": str(case_dir),
+            "MODE": mode,
+        }
+        proc = subprocess.run([BASH, "-c", step["run"]], cwd=case_dir, env=env, capture_output=True, text=True, timeout=10)
+        calls = (case_dir / "docker_calls").read_text().splitlines()
+        return proc, calls
+
+    # 1. Primary GHCR pull fails 3x -> falls back to mirror.gcr.io, tags locally, and scans cleanly.
+    proc, calls = run_trivy(scan, "mirror_fallback")
+    assert proc.returncode == 0, proc.stderr
+    assert calls[:5] == [
+        "pull ghcr.io/aquasecurity/trivy:0.77.0",
+        "pull ghcr.io/aquasecurity/trivy:0.77.0",
+        "pull ghcr.io/aquasecurity/trivy:0.77.0",
+        "pull mirror.gcr.io/aquasec/trivy:0.77.0",
+        "tag mirror.gcr.io/aquasec/trivy:0.77.0 ghcr.io/aquasecurity/trivy:0.77.0",
+    ]
+
+    # 2. Both registries fail -> fails loudly without running scan.
+    proc, calls = run_trivy(scan, "pull_exhausted")
+    assert proc.returncode == 1
+    assert "::error::Failed to pull Trivy image" in proc.stderr
+    assert all(line.startswith("pull ") for line in calls) and len(calls) == 6
+
+    # 3. Real CRITICAL/HIGH vulnerability (exit 2) fails immediately on attempt 1 (ZERO retries).
+    proc, calls = run_trivy(scan, "vuln_found")
+    assert proc.returncode == 2
+    assert "::error::Trivy found CRITICAL/HIGH vulnerabilities" in proc.stderr
+    assert sum(1 for line in calls if line.startswith("run ")) == 1
+
+    # 4. Operational scan failure (exit 1, e.g., DB CDN blip) retries and recovers on attempt 3.
+    proc, calls = run_trivy(scan, "scan_recovers")
+    assert proc.returncode == 0, proc.stderr
+    assert sum(1 for line in calls if line.startswith("run ")) == 3
+
+    # 5. Exhausted operational scan failures fail loudly.
+    proc, calls = run_trivy(scan, "scan_exhausted")
+    assert proc.returncode == 1
+    assert "::error::Trivy scan failed after 3 attempts" in proc.stderr
+    assert sum(1 for line in calls if line.startswith("run ")) == 3
+
+    # 6. SBOM generation recovers after transient failures and fails loudly if exhausted.
+    proc, calls = run_trivy(sbom, "sbom_recovers")
+    assert proc.returncode == 0, proc.stderr
+    assert len(calls) == 3
+    proc, calls = run_trivy(sbom, "sbom_exhausted")
+    assert proc.returncode == 1
+    assert "::error::Trivy SBOM generation failed after 3 attempts" in proc.stderr
+    assert len(calls) == 3
 
 
 def test_release_workflow_contracts_and_security_hygiene():

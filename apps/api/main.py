@@ -45,6 +45,7 @@ from packages.domain.schedule_export import CSV_MEDIA, XLSX_MEDIA
 from packages.domain.conditions import active_rules, scope_matches_throughout
 from . import models as m
 from .request_context import request_context_from_request, reset_request_context, set_request_context
+from .request_timing import RequestTimings
 from . import auth as auth_clock, oidc
 from .data_crypto import decrypt_secret, encrypt_secret
 from .auth import (authenticate, password_login, password_login_enabled, login_event, login_digest, purpose_key, digest, require_permission, require_role, current_roles, effective_roles, revoke_session, revoke_session_installations, require_catalogue_read,
@@ -307,6 +308,8 @@ def create_app(settings: Settings | None = None, engine=None):
                 settle_collections()  # before the first request
             yield
         finally:
+            if timings is not None:
+                timings.close()
             app.state.process_warmed = None
             for sig, previous in previous_handlers.items():
                 signal.signal(sig, previous)
@@ -502,10 +505,16 @@ def create_app(settings: Settings | None = None, engine=None):
         # Ids and codes only: no query strings, headers, cookies or bodies.
         response_body = getattr(response, "body", None)
         response_bytes = len(response_body) if isinstance(response_body, (bytes, bytearray)) else None
+        duration_ms = (time.monotonic() - started) * 1000
+        message = "client_aborted" if client_aborted else "http_request"
+        if timings is not None:
+            # Only the router's full match from before dispatch. No request state or log extras.
+            timings.emit(message=message, method=request.method, route=path, status=status,
+                         duration_ms=duration_ms, db_time_ms=db_work.ms, write_lock_wait_ms=db_work.write_lock_wait_ms)
         fields = {"method": request.method, "route": route.path if route else "unmatched", "status": status,
-                  "duration_ms": round((time.monotonic() - started) * 1000, 2), "correlation_id": correlation,
+                  "duration_ms": round(duration_ms, 2), "correlation_id": correlation,
                   "response_bytes": response_bytes if response_bytes is not None else int(response.headers.get("content-length", 0) or 0),
-                  "db_time_ms": round(db_work.ms, 2)}
+                  "db_time_ms": round(db_work.ms, 2), "write_lock_wait_ms": round(db_work.write_lock_wait_ms, 2)}
         if refresh_correlation:
             fields["refresh_correlation_id"] = refresh_correlation
         fields.update({k: v for k in ("error_code", "identity_id", "department_id") if (v := getattr(request.state, k, None))})
@@ -522,7 +531,7 @@ def create_app(settings: Settings | None = None, engine=None):
             metrics.REGISTRY.inc("webhook_events", labels={"route": template,
                                                            "outcome": "accepted" if status < 400 else "rejected"})
         level = logging.INFO if client_aborted else logging.ERROR if status >= 500 else logging.WARNING if status >= 400 else logging.INFO
-        log.log(level, "client_aborted" if client_aborted else "http_request", extra=fields)
+        log.log(level, message, extra=fields)
         if reason := legacy_web_client(request, path):
             log.info("legacy_web_client", extra={"reason": reason, "method": request.method, "route": path})
         request_database.reset(db_token)
@@ -3308,9 +3317,18 @@ def create_app(settings: Settings | None = None, engine=None):
                 order = {"broken": 0, "warning": 1, "unchecked": 2, "passes": 3, "replaced": 4}
                 return sorted(rows, key=lambda r: (order[r["status"]], r["name"]))
 
-            people = [{"person_id": p["person_id"], "rules": rules_for(p["person_id"], aware(p["start"]), aware(p["end"]))}
+            from .services.planning import existing_reason_options
+            from .services.planning_groups import reason_editors_scope
+            options = set()
+            if fresh and workspace.status == "draft" and actor.permits("coordinator"):
+                options = set(existing_reason_options(data, shift, validation))
+                if options:
+                    options &= reason_editors_scope(db, actor, workspace, data, shift)
+            people = [{"person_id": p["person_id"], "rules": rules_for(p["person_id"], aware(p["start"]), aware(p["end"])),
+                       "override_allowed": p["person_id"] in options and not p.get("override_reason")}
                       for p in shift["participants"]]
             return {"fresh": fresh, "checked": bool(validation), "people": people, "active_rules": len({p["id"] for p in policies}),
+                    **({"source_fingerprint": current} if options else {}),
                     "rules_note": data.get("_rules_note")}
 
     @app.get("/api/workspaces/{workspace_id}/archive-effect")
@@ -7090,6 +7108,7 @@ def create_app(settings: Settings | None = None, engine=None):
 
     agent_transport.register(app)
     agent_oauth.register(app, actor_for, admit_before_writer, peer_key)
+    timings = RequestTimings(settings.request_timing_socket, app.routes) if settings.request_timing_socket else None
     return app
 
 

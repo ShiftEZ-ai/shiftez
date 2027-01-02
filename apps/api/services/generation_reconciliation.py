@@ -159,7 +159,13 @@ def solve_selection(*, current, frozen, normalized, ai, ri, baseline, previous, 
     defaults = current['department'].get('generation_defaults')
     current_fingerprint = current['fingerprint']
     quality_limits = allocation_quality_limits(current)
-    if allow_partial and not quality_limits and not requires_strict_proof(current):
+    from packages.domain import shortage_only
+    reserve_extras = normalized.get('shortage_proof') or shortage_only.required(current)
+    if reserve_extras:
+        require(current_fingerprint == source_fingerprint and normalized.get('shortage_proof')
+                and shortage_only.complete_selection(normalized, ai, ri),
+                'STALE_INPUTS', 'Apply the complete shortage-only proposal or rerun on the current rota', 409)
+    if allow_partial and not quality_limits and not reserve_extras and not requires_strict_proof(current):
         from packages.domain.validation_scope import assignment_scope, evaluate_assignments
         from packages.domain.proposal_reconciliation import overlay
         candidate = overlay(current, normalized, ai, ri)

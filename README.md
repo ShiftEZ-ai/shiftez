@@ -14,6 +14,7 @@ ShiftEZ is built to support any organisation across sectors—including clinical
 ## Core Safety & Architecture
 
 - **Mandatory safety rules** — Safety rule kinds in `ALWAYS_MANDATORY_KINDS` (including clinical duty-run rest and consecutive duty limits) are strictly enforced as hard constraints and can never be weakened to advisory.
+- **Shortage-only duties** — Set `shortage_only: true` on a mandatory duty quota range to reserve capacity above its minimum. Auto-schedule preserves manual and locked placements and minimizes the sum of extra duties per person and accounting window before desired cover and preferences. Apply requires an optimal result for that stage, the complete proposal and unchanged inputs. Diagnostic, feasibility-only, repair and projected group results cannot supply this proof.
 - **Strict multi-tenant isolation** — Organisations are isolated tenants backed by per-transaction tenant scoping, composite tenant foreign keys, and PostgreSQL row-level security (`packages/contracts/tenancy.py`).
 - **Append-only migrations** — Schema changes follow expand/contract discipline using Alembic (`migrations/`), protecting live production data during upgrades.
 - **Single-source contracts** — Python schemas in `packages/contracts/schemas.py` generate the TypeScript types in `apps/web/src/generated.ts` with zero runtime frontend CDN or npm dependencies.
@@ -100,6 +101,38 @@ latency histograms retain each status class under method `OTHER` and route `/api
 Worker retries exclude earlier scheduling steps, manual continuations and orderly handovers.
 Restrict scrape access to trusted operators
 because `organisation_resource_requests_total` and `worker_job_attempts_total` can include organisation IDs.
+
+## Optional API request timings
+
+The API sends no timing datagrams by default. To opt in, set `ROTA_REQUEST_TIMING_SOCKET` to the
+absolute path of a dedicated local Unix datagram socket ending in `.sock` (up to 103 ASCII bytes).
+Use a private directory controlled by the collector, with no symlinks or untrusted writers.
+The collector must bind the socket and grant the API permission to send. The API never creates
+the destination or reads from stdout, stderr or the host journal. Leave the setting empty to disable it.
+
+Each datagram contains one compact UTF-8 JSON object with exactly these fields.
+
+| Field | Value |
+| --- | --- |
+| `logger` | `rota.api` |
+| `message` | `http_request` or `client_aborted` (499) |
+| `ts` | UTC completion time in ISO 8601, to milliseconds |
+| `method` | GET, HEAD, OPTIONS, POST, PUT, PATCH or DELETE |
+| `route` | Registered template from the full router match, or `unmatched` |
+| `status` | Integer HTTP status from 100 through 599 |
+| `duration_ms` | Elapsed time until the middleware has a response, before streaming its body |
+| `db_time_ms` | Sum of completed database statement timings |
+| `write_lock_wait_ms` | Time acquiring the writer lock across attempts, including interrupted waits |
+
+The lock phase can overlap statement time. Never add the two. Timings are nonnegative numbers
+rounded to hundredths of a millisecond. No identifiers, request values, SQL or log extras are forwarded.
+The ordinary request log keeps its correlation fields and also reports `write_lock_wait_ms`.
+
+Delivery is best effort. Each API process uses one nonblocking socket and never buffers or replays
+events. Invalid events, backpressure and collector failures increment a local counter. The API logs
+`request_timing_dropped` on the first loss and each doubling with the cumulative count only.
+After connection errors the next request at least one second later can reconnect. A successful send
+does not confirm that the collector stored the event.
 
 ## Synthetic Departments
 

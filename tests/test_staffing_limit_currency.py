@@ -25,7 +25,7 @@ PRE_STAFFING_LIMIT = ('cp-sat-62', 'cp-sat-63')
 def test_compiler_moves_past_every_version_without_the_limit():
     assert COMPILER_VERSION not in PRE_STAFFING_LIMIT
     assert is_revision_stamp(COMPILER_VERSION, 'cp-sat')
-    assert {'cp-sat-169', 'cp-sat-164'} <= COMPILER_REVISIONS
+    assert {'cp-sat-169', 'cp-sat-164', 'cp-sat-171'} <= COMPILER_REVISIONS
 
 
 def test_pre_staffing_limit_runs_and_checks_cannot_be_rechecked():

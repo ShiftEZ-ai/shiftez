@@ -328,6 +328,10 @@ def _prove(snapshot, observed, check, opportunities, deadline):
     if status != cp_model.OPTIMAL:
         return 'unverified', solver.status_name(status)
     unsafe = any(solver.value(model.get_int_var_from_proto_index(i)) for i in prepared['comparison_excess'])
+    # The earlier staffing priority limits total extra duties, while leaving their allocation free.
+    if prepared['shortage_extras']:
+        extras = sum(prepared['shortage_extras'])
+        model.add(extras <= solver.value(extras))
     for index in domains:
         control.check()
         deficit = model.get_int_var_from_proto_index(index)

@@ -71,10 +71,10 @@ def test_is_revision_stamp_distinguishes_hashed_stamps_from_legacy_numbers():
 
 
 @pytest.mark.parametrize("prefix,revisions,current,legacy_baselines", [
-    ("manual-core", validation.ENGINE_REVISIONS, validation.ENGINE_VERSION, ("manual-core-166", "manual-core-163")),
-    ("cp-sat", solver_rules.COMPILER_REVISIONS, solver_rules.COMPILER_VERSION, ("cp-sat-169", "cp-sat-164")),
+    ("manual-core", validation.ENGINE_REVISIONS, validation.ENGINE_VERSION, ("manual-core-166", "manual-core-163", "manual-core-168")),
+    ("cp-sat", solver_rules.COMPILER_REVISIONS, solver_rules.COMPILER_VERSION, ("cp-sat-169", "cp-sat-164", "cp-sat-171")),
     ("finding-causes", finding_causes.DIAGNOSTIC_REVISIONS, finding_causes.DIAGNOSTIC_VERSION, ("finding-causes-v8",)),
-    ("bounded-greedy", generation.ALGORITHM_REVISIONS, generation.ALGORITHM_VERSION, ("bounded-greedy-130", "bounded-greedy-127")),
+    ("bounded-greedy", generation.ALGORITHM_REVISIONS, generation.ALGORITHM_VERSION, ("bounded-greedy-130", "bounded-greedy-127", "bounded-greedy-132")),
     ("score", score.SCORE_REVISIONS, score.VERSION, ("score-v16",)),
     ("fairness", fairness.FAIRNESS_REVISIONS, fairness.VERSION, ("fairness-v15",)),
 ])

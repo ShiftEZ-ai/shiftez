@@ -105,6 +105,34 @@ console.log(JSON.stringify({removed,survived:document.activeElement===twin,failu
     assert json.loads(run.stdout) == {'removed': True, 'survived': True, 'failures': []}
 
 
+def test_return_focus_searches_for_a_replacement_only_when_the_opener_cannot_take_focus(client_modules):
+    script = FORM_DOM + r"""
+globalThis.window=Object.assign(new EventTarget(),{setTimeout,clearTimeout});
+N.prototype.getClientRects=function(){return this.isConnected?[{}]:[];};
+const {returnFocus,openerOf}=await import(""" + json.dumps((client_modules / 'dom.js').as_uri()) + r""");
+const opener=new N('button'),twin=new N('button'),fallback=new N('button');
+opener.setAttribute('aria-label','Selection options');twin.textContent='Selection options';fallback.textContent='Back';
+document.body.append(opener,twin,fallback);
+const from=openerOf(opener),query=document.querySelectorAll;
+let scans=0;
+document.querySelectorAll=s=>{if(s.toLowerCase()==='button')scans++;return query(s);};
+const restore=expected=>{
+  document.activeElement=document.body;scans=0;returnFocus(from,fallback);
+  return {focused:document.activeElement===expected,scans};
+};
+const original=restore(opener);
+opener.disabled=true;const replacement=restore(twin);
+twin.hidden=true;const backup=restore(fallback);
+console.log(JSON.stringify({original,replacement,backup}));process.exit(0);"""
+    run = subprocess.run(['node', '--input-type=module', '-e', script], capture_output=True, text=True, timeout=30)
+    assert run.returncode == 0, run.stderr
+    assert json.loads(run.stdout) == {
+        'original': {'focused': True, 'scans': 0},
+        'replacement': {'focused': True, 'scans': 1},
+        'backup': {'focused': True, 'scans': 1},
+    }
+
+
 def test_a_redrawn_page_keeps_the_focus_and_the_way_back_to_its_opener(client_modules):
     """The page (#main) holds the focus because the opener has gone; a refresh puts a fresh #main in its place. That is
     not the person moving the focus: an opener drawn again later still gets it, until the person moves or 15 s pass."""

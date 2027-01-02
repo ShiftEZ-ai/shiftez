@@ -99,6 +99,11 @@ def test_the_live_preview_stops_a_drop_that_overlaps(browser, live_server, all_r
         tip = lane.locator(".tl-drag-tip")
         expect(tip.locator(".tl-gov.error")).to_be_visible()  # red, with its icon and words
         expect(tip.locator(".tl-gov.error [data-icon=alert]")).to_have_count(1)
+        # Still snapped to November. The same conflict stays visible through small pointer movements.
+        lb = lane.bounding_box()
+        page.mouse.move(x_of(lane, date(2026, 11, 13)), lb["y"] + lb["height"] / 2, steps=3)
+        expect(tip.locator(".tl-gov.error")).to_be_visible()
+        expect(lane.locator(".tl-ghost.blocked")).to_have_count(1)
         ratios = tip_contrast(page, tip.locator(".tl-gov.error"))
         assert min(ratios.values()) >= 4.5, ratios
         if os.getenv("TIMELINE_SHOTS"):
@@ -267,6 +272,7 @@ def test_a_moved_bar_comes_back_with_undo(browser, live_server, all_roles, schem
         context.close()
 
 
+@pytest.mark.full_browser  # The shell reports alerts as denied, and the settings then show other controls.
 def test_an_unrelated_message_during_a_slow_refresh_cannot_take_a_drops_undo(browser, live_server, all_roles):
     """Review maintenance: a chip dropped on the board, the refresh after it is held, then Account › Notifications › Turn off (tab alerts). The
     saved rotation keeps its own Undo; "Desktop alerts are off." offers none (its Undo would have removed the rotation)."""

@@ -7,7 +7,7 @@ import {DIMENSIONS,isDim,isTime,type Dim,type TimeAxis} from './schedule_dimensi
 import {RANGE_NAMES} from './schedule_data.js';
 import type {SchedRange} from './schedule.js';
 import {PLANNER_TEAM_ROWS_DEFAULT,PLANNER_PERSON_DISPLAY_DEFAULT,type Conditions,type PersonLabel,type PlannerTotal,type PlannerViewSettings,type SearchOptions,type TableViewDefinition,type ViewProperty} from './generated.js';
-import {isWbIcon,type WbIcon} from './wb_icons.js';
+import {isWbIcon,type WbIcon} from './icons.js';
 import {readyViews} from './ready_views.js';
 import type {LoadForm,LoadNumber} from './load_bar.js';
 

@@ -290,6 +290,8 @@ def test_inline_days_times_and_status_save_together_with_one_undo(browser, live_
 
 def test_form_requires_fields_limits_dates_beside_the_field_and_saves_on_first_click(browser, live_server, h):
     types = duty_types(h)
+    skip, release = [h.configure('date_sets', {'name': name, 'entries': []})['record']
+                     for name in ('No sessions', 'Use substitutes')]
     context, page = sign_in(browser, live_server, 'admin')
     try:
         open_recurring(page)
@@ -334,6 +336,8 @@ def test_form_requires_fields_limits_dates_beside_the_field_and_saves_on_first_c
         cal.locator('[data-day="2026-10-22"]').click(modifiers=['Shift'])
         cal.get_by_role('button', name='Use 5 dates').click()
         expect(excluded.locator('.date-chip')).to_have_count(5)
+        form.get_by_role('group', name='Skip sessions on date sets').get_by_role('checkbox', name=skip['name']).check()
+        form.get_by_role('group', name='Release usual assignees on date sets').get_by_role('checkbox', name=release['name']).check()
         shot(page, 'recurring-form-light')
         page.emulate_media(color_scheme='dark')
         shot(page, 'recurring-form-dark', animations='disabled')
@@ -343,6 +347,8 @@ def test_form_requires_fields_limits_dates_beside_the_field_and_saves_on_first_c
         expect(form).to_have_count(0)
         made = h.get('admin', '/api/catalogues')['recurring_series'][0]
         assert made['ends_on'] == '2027-04-01'
+        assert made['definition']['excluded_date_set_ids'] == [skip['id']]
+        assert made['definition']['suspend_default_date_set_ids'] == [release['id']]
         assert made['definition']['excluded_dates'] == ['2026-10-20', '2026-10-21', '2026-10-22', '2026-12-01', '2026-12-03']
         assert {(d['weekday'], d['start_time'], d['end_time']) for d in made['definition']['days']} == {(6, '16:00', '24:00'), (1, '16:00', '24:00')}
     finally:

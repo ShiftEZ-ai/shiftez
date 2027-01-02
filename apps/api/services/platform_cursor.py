@@ -69,12 +69,11 @@ def name_matches(column, search):
     return func.lower(column).contains(func.lower(search))
 
 
-def name_page(db, model, *, kind, search, cursor, limit, settings, where=(), full_rows=False):
+def name_page(db, model, *, kind, search, cursor, limit, settings, where=(), row_loader=None):
     """Use the database's exact sort value for the boundary, including on non-ASCII names."""
     sort_name = func.lower(model.name)
     query = select(model, sort_name).where(*where)
-    if not full_rows:
-        query = query.options(load_only(model.id, model.name))
+    query = query.options(row_loader if row_loader is not None else load_only(model.id, model.name))
     if search:
         query = query.where(name_matches(model.name, search))
     bound = decode(cursor, kind=kind, search=search, settings=settings) if settings else None

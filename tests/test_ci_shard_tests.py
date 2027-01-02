@@ -35,11 +35,11 @@ def plan(selection, files, *, needs=lambda path: (False, False), sources=None, *
     return plan_shards(selection, {"files": files, "sources": {}}, needs, read=lambda path: (sources or {}).get(path, ""), **limits)
 
 
-@pytest.mark.parametrize("max_workers", [5, 120, 500])
-def test_every_repository_test_runs_in_exactly_one_shard(max_workers):
+@pytest.mark.parametrize("max_workers,target", [(5, 90), (120, 90), (500, 90), (256, 600)])  # the last one is a full run
+def test_every_repository_test_runs_in_exactly_one_shard(max_workers, target):
     history = ci_test_history.load(ci_test_history.SEED)
     shards = plan_shards(dict.fromkeys(FILES, "full"), history, lambda path: (True, True),
-                         max_workers=max_workers, target=90 - STARTUP_SECONDS, cores=4)
+                         max_workers=max_workers, target=target - STARTUP_SECONDS, cores=4)
     assert len(shards["tests"]) + len(shards["browser"]) <= max(max_workers, 2)
     for bucket, browser in (("tests", False), ("browser", True)):
         arguments = Counter(argument for shard in shards[bucket] for argument in shard["full"])
@@ -56,7 +56,7 @@ def test_every_repository_test_runs_in_exactly_one_shard(max_workers):
             for parts in names.values():
                 count = int(next(iter(parts)).partition("/")[2] or 1)
                 assert parts == ({f"{number}/{count}" for number in range(1, count + 1)} if count > 1 else {""})
-        if max_workers == 120:
+        if max_workers in (120, 256):
             assert max(loads(shards[bucket])) < 1.25 * sum(loads(shards[bucket])) / len(shards[bucket])
 
 
@@ -915,6 +915,56 @@ def test_the_failure_list_is_off_unless_asked_for(tmp_path, monkeypatch):
     assert run_shard({"tests": [shard]}, "tests", 1, call=lambda *args, **options: 2) == 2
     ci_shard_tests.pytest_runtest_logreport(SimpleNamespace(failed=True, nodeid="tests/test_a.py::test_x"))
     assert list(tmp_path.iterdir()) == []
+
+
+def test_file_shards_collect_only_requested_modules_and_keep_parent_fixtures(tmp_path):
+    package = tmp_path / "suite"
+    package.mkdir()
+    (package / "__init__.py").write_text(
+        "def setup_module():\n    global ready\n    ready = True\n", encoding="utf-8")
+    (package / "conftest.py").write_text(
+        "import pytest\n"
+        "@pytest.fixture(scope='package')\n"
+        "def parent():\n    import suite\n    assert suite.ready\n    return 7\n"
+        "def pytest_collect_file(file_path):\n"
+        "    if file_path.name == 'test_sibling.py':\n"
+        "        (file_path.parent / 'visited').touch()\n", encoding="utf-8")
+    (package / "test_sibling.py").write_text("def test_sibling(parent): assert parent == 7\n", encoding="utf-8")
+    (package / "test_many.py").write_text(
+        "import pytest\n@pytest.mark.parametrize('n', range(4))\n"
+        "def test_n(parent, n): assert parent == 7\n"
+        "def test_other(parent): assert parent == 7\n", encoding="utf-8")
+    (package / "test_second.py").write_text("def test_second(parent): assert parent == 7\n", encoding="utf-8")
+
+    def run(*names):
+        shard = {"full": list(names), "unit": [], "full_seconds": 1, "unit_seconds": 0, "postgres": False}
+        (arguments, slices, _), = commands(shard, "tests")
+        result = subprocess.run([sys.executable, *arguments, "-v", "-p", "no:cacheprovider"], cwd=tmp_path,
+                                capture_output=True, text=True,
+                                env={"PYTHONPATH": str(ROOT), "CI_TEST_SLICES": json.dumps(slices)})
+        assert result.returncode == 0, result.stdout + result.stderr
+        return Counter(line.split()[0] for line in result.stdout.splitlines() if " PASSED" in line)
+
+    many, second = "suite/test_many.py", "suite/test_second.py"
+    expected = Counter([*(f"{many}::test_n[{n}]" for n in range(4)), f"{many}::test_other", f"{second}::test_second"])
+    assert run(many, second) == expected
+    assert run(f"{many}::test_n@1/2", second) + run(f"{many}::test_n@2/2", f"{many}::test_other") == expected
+    assert not (package / "visited").exists()
+    assert run("suite") == expected + Counter(["suite/test_sibling.py::test_sibling"])
+    assert (package / "visited").exists()
+
+
+@pytest.mark.parametrize("problem", ["missing", "import", "assertion"])
+def test_bad_shard_input_fails_even_beside_a_passing_file(tmp_path, problem):
+    (tmp_path / "test_ok.py").write_text("def test_ok(): pass\n", encoding="utf-8")
+    if problem != "missing":
+        source = "raise ImportError('broken import')" if problem == "import" else "def test_broken(): assert False"
+        (tmp_path / "test_bad.py").write_text(source, encoding="utf-8")
+    result = subprocess.run([sys.executable, "-m", "pytest", "-p", "scripts.ci_shard_tests", "-p", "no:cacheprovider",
+                             "test_ok.py", "test_bad.py"], cwd=tmp_path, capture_output=True, text=True,
+                            env={"PYTHONPATH": str(ROOT)})
+    assert result.returncode == {"missing": 4, "import": 2, "assertion": 1}[problem], result.stdout + result.stderr
+    assert "test_bad.py" in result.stdout + result.stderr
 
 
 def test_case_slices_run_every_case_once(tmp_path):

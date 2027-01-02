@@ -1,5 +1,6 @@
 """Database-free test selection excludes every test requiring disposable PostgreSQL."""
 import ast
+from collections import Counter, defaultdict
 import json
 import os
 from pathlib import Path, PurePosixPath
@@ -260,6 +261,7 @@ def marker_audit_paths(changed_files=None, *, root: Path = ROOT, anchors=MARKER_
 COLLECTION_AUDIT = """
 import ast
 from functools import cache
+import gc
 import inspect
 import json
 from pathlib import Path
@@ -306,11 +308,18 @@ class Audit:
                    if not {'pg', 'postgres_worker_url', 'postgres_template'} & set(item.fixturenames)]
         config_only = {item.nodeid: item.get_closest_marker('postgres') is not None
                        for item in session.items if postgres_parameter(item) and not needs_postgres(item)}
-        Path(sys.argv[1]).write_text(json.dumps({'dependent': len(dependent), 'dynamic': len(dynamic),
+        cases = [(item.nodeid, item.get_closest_marker('browser') is not None) for item in session.items
+                 if not (item.get_closest_marker('cpu_budget') or item.get_closest_marker('wall_benchmark'))]
+        Path(sys.argv[1]).write_text(json.dumps({'cases': cases, 'paths': audit_args, 'dependent': len(dependent), 'dynamic': len(dynamic),
                                                'config_only': config_only, 'missing': missing}))
 
+# This child retains the entire collection until it exits. Avoid repeatedly
+# scanning that growing graph for garbage while pytest imports modules.
+gc.disable()
+# The audit reads fixture and marker metadata. Only the processes running
+# the tests need rewritten assertions for failure diagnostics.
 audit_args = sys.argv[2:] or ['tests']
-raise SystemExit(pytest.main(['--collect-only', '-q', *audit_args, '-p', 'no:cacheprovider'], plugins=[Audit()]))
+raise SystemExit(pytest.main(['--collect-only', '--assert=plain', '-q', *audit_args, '-p', 'no:cacheprovider'], plugins=[Audit()]))
 """
 
 
@@ -326,11 +335,51 @@ def run_collection_audit(report: Path, *, root: Path = ROOT, changed_files=None,
     )
 
 
+def check_shard_coverage(cases, paths):
+    """Compare the real pytest collection with a full plan, including split functions and classes."""
+    from scripts import ci_test_history
+    from scripts.ci_select_tests import Repository
+    from scripts.ci_shard_tests import case_target, parse_slices, plan_shards
+
+    repository = Repository()
+    full = paths == ['tests']
+    files = repository.tests if full else set(paths).intersection(repository.tests)
+    history = ci_test_history.load(ci_test_history.SEED)
+    plan = plan_shards(dict.fromkeys(files, 'full'), history, repository.needs(history),
+                       max_workers=120, target=600, cores=4)
+    by_target = defaultdict(list)
+    for nodeid, browser in cases:
+        bucket = 'browser' if browser else 'tests'
+        by_target[bucket, case_target(nodeid)].append(nodeid)
+    counts = Counter()
+    for bucket, shards in plan.items():
+        for shard in shards:
+            names, slices = parse_slices(shard['full'])
+            for name in names:
+                if name not in slices:
+                    counts[bucket, name] += 1
+                    continue
+                size, numbers = slices[name]
+                for index, nodeid in enumerate(sorted(by_target[bucket, name])):
+                    if index % size + 1 in numbers:
+                        counts[bucket, nodeid] += 1
+    missing = set()
+    for (bucket, target), nodes in by_target.items():
+        count = counts[bucket, target.partition('::')[0]] + counts[bucket, target]
+        for node in nodes:
+            hits = count + (counts[bucket, node] if node != target else 0)
+            assert hits <= 1, f'{node} assigned to {hits} shards'
+            if not hits:
+                missing.add(node)
+    assert not missing, f'Unassigned cases: {sorted(missing)}'
+
+
 def test_postgres_fixture_dependencies_have_selectable_marker(tmp_path):
     report = tmp_path / 'postgres-markers.json'
     collected = run_collection_audit(report)
     assert collected.returncode == 0, collected.stdout + collected.stderr
     result = json.loads(report.read_text())
+    check_shard_coverage(result['cases'], result['paths'])
     assert result['dependent'] > 0, 'The audit must collect the real PostgreSQL-dependent tests'
     assert result['dynamic'] > 0, 'The audit must include request.getfixturevalue backend selections'
     oracle = 'tests/test_signin_oidc_security.py::test_provider_configuration_rejects_nonpublic_host_literals[postgres]'
@@ -495,6 +544,26 @@ def test_marker_audit_escalates_for_guard_config_helper_and_fixture_changes(tmp_
         'tests/../tests/test_plain.py',
     ):
         assert marker_audit_paths((malformed,), root=tmp_path) == ('tests',), f'expected full audit for {malformed!r}'
+
+
+def test_full_marker_audit_finds_suffix_modules_without_rewriting_assertions(tmp_path):
+    tests = tmp_path / 'tests'
+    tests.mkdir()
+    (tests / 'conftest.py').write_text(
+        "def pytest_configure(config):\n"
+        "    assert config.getoption('--collect-only')\n"
+        "    assert config.getoption('--assert') == 'plain'\n",
+        encoding='utf-8',
+    )
+    # Pytest discovers *_test.py as well as the test_*.py files named in shard plans.
+    (tests / 'route_test.py').write_text(
+        "def test_route(pg):\n    raise AssertionError('collection ran a test')\n",
+        encoding='utf-8',
+    )
+    report = tmp_path / 'report.json'
+    collected = run_collection_audit(report, root=tmp_path, changed_files=(), extra_args=('--confcutdir', str(tmp_path)))
+    assert collected.returncode == 0, collected.stdout + collected.stderr
+    assert json.loads(report.read_text())['missing'] == ['tests/route_test.py::test_route']
 
 
 def test_marker_audit_escalates_for_deleted_or_imported_test_modules_and_catches_reexported_pg_fixture(tmp_path):

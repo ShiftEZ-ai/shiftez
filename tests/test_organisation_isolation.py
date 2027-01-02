@@ -29,12 +29,12 @@ from .test_department_create import name_test_administrators, payload, token
 from .test_postgres_roles import runtime  # noqa: F401 (the production-shaped role harness)
 from .unit_seed import SqliteScenarioPool, restore_scenario
 
-pytestmark = pytest.mark.invariant(guards=(
+pytestmark = [pytest.mark.integration, pytest.mark.invariant(guards=(
     "tests/conftest.py", "requirements/", "pyproject.toml",
     "migrations/", "alembic.ini", "apps/api/db.py", "apps/api/models.py", "apps/api/schema.py",
     "packages/contracts/tenancy.py", "apps/api/auth.py", "apps/api/services/test_classification.py",
     "apps/api/services/access.py", "tests/test_postgres_roles.py",
-))
+))]
 
 # What these checks do not cover yet; each line leaves when a check for it lands.
 KNOWN_GAPS = (
@@ -623,6 +623,28 @@ def test_shared_rule_map_body_stays_with_its_rota(tenants):
         assert response.status_code == 404 and a not in body(response) and w['id'] not in body(response)
     for role in ('staff', 'operator'):
         assert h.client(role).get(path).status_code == 403
+
+
+def test_retired_policy_filter_cannot_resolve_other_departments_or_tenants(tenants):
+    h, owner, other, sibling = tenants
+    with transaction(owner, write=True) as db:
+        local, adjacent, foreign = (str(uuid4()) for _ in range(3))
+        for ident, department, actor in (
+            (local, h.seed['department_id'], h.seed['identities']['coordinator']),
+            (adjacent, sibling['id'], h.seed['identities']['coordinator']),
+            (foreign, other['department_id'], other['identities'][OTHER + 'coordinator']),
+        ):
+            db.add(m.Policy(id=ident, department_id=department, status='retired', active=False,
+                            name='Synthetic other rule', kind='min_rest', owner='Test owner', source='Test',
+                            definition={'rule': {'kind': 'min_rest', 'hours': 10}},
+                            starts_on=date(2026, 10, 1), created_by=actor))
+    path = '/api/policies?status=retired&effective=true&policy_id='
+    own = h.get('auditor', path + local)
+    assert [p['id'] for p in own['policies']] == [local] and set(own['effective']) == {local}
+    missing = h.get('auditor', path + str(uuid4()))
+    assert missing['policies'] == [] and missing['effective'] == {}
+    for ident in (adjacent, foreign):
+        assert h.get('auditor', path + ident) == missing
 
 
 def test_historical_rule_audit_does_not_resolve_out_of_department(tenants):

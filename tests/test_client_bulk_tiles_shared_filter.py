@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 
 from tests.test_client_bulk_permissions import _run_node
+from tests.test_client_read_recovery import run
 from tests.test_client_withdraw_confirmation import DOM_EXTRAS
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -24,6 +25,38 @@ def test_bulk_change_eliminates_private_tile_filter_and_wraps_filtered_strip():
     assert 'filter?:string' not in BULK_CHANGE_TS
     assert '.dt-filtered,.dt-unresolved{display:flex;flex-wrap:wrap;' in APP_CSS
     assert '.dt-filtered>.icon,.dt-unresolved>.icon{width:14px;height:14px;color:var(--muted)}' in APP_CSS
+
+
+def test_preview_group_selects_shared_fixes_across_pages_without_rescanning_ids(client_modules):
+    run(client_modules, r"""
+const {setBulkContext}=await mod('bulk.js'),{runBulk}=await mod('bulk_change.js');
+setBulkContext({conditionFields:()=>[],choices:()=>undefined,permits:()=>true,labelOf:(_,id)=>id});
+const skip={id:'skip',label:'Skip'},keep={id:'keep',label:'Keep the existing dates'};
+// The last row, beyond both the visible group and the first page, rules out Keep.
+const count=128,items=Array.from({length:count},(_,index)=>({index,result:'problem',issues:[{
+  code:'CONFLICT',message:'Conflict',group_key:'conflict',fixable_here:true,resolutions:index===count-1?[skip]:[keep,skip]}]}));
+const sent=[];
+globalThis.fetch=async(path,opts)=>{
+  if(!path.startsWith('/api/commands/preview'))return json({settings:{bulk_direct_max:0},items:[]});
+  sent.push(JSON.parse(opts.body).payload);
+  return json({source_fingerprint:'fp',counts:{problem:count},items});
+};
+await runBulk({collection:'people',noun:['person','people'],review:true,
+  body:{item_kind:'catalogue.update',selection:{collection:'people'},reason:'Update records'}});
+const panel=document.querySelector('.bulk-stage');
+const group=panel.querySelectorAll('input').find(b=>b.getAttribute('aria-label')==='Select all Conflict');
+// Count searches of the whole selection during the synchronous click, independent of machine speed.
+const includes=Array.prototype.includes;let scans=0;
+Array.prototype.includes=function(...args){if(this.length===count&&this[0]==='0')scans++;return includes.apply(this,args);};
+try{group.checked=true;group.dispatchEvent(new Event('change',{bubbles:true}));}finally{Array.prototype.includes=includes;}
+assert.equal(panel.querySelector('.sel-badge').textContent,String(count));
+const actions=panel.querySelectorAll('.sel-act');
+assert.deepEqual(actions.map(b=>b.getAttribute('aria-label')),['Skip']);
+assert.ok(scans<=1,'whole selection searches: '+scans);
+actions[0].click();await until(()=>sent.length===2);
+assert.deepEqual(sent[1].only,items.map(r=>r.index));
+assert.deepEqual(sent[1].resolutions,Object.fromEntries(items.map(r=>[r.index,'skip'])));
+""")
 
 
 def test_bulk_preview_and_results_tiles_drive_shared_status_filter_and_chips(client_modules):

@@ -30,8 +30,11 @@ export function completeDateEntries(entries:unknown,copying:boolean){
        e.first_day>(e.last_day_of_month?e.last_day.slice(0,8)+'31':e.last_day))return false;
     const years=new Set<number>();
     for(const o of e.overrides){
-      if(!year(o?.year)||years.has(o.year)||!day(o.first_day)||!day(o.last_day)||o.first_day>o.last_day)return false;
+      if(!year(o?.year)||years.has(o.year))return false;
       years.add(o.year);
+      if('cancelled' in o){
+        if(e.repeat==='once'||o.cancelled!==true||Object.keys(o).length!==2)return false;
+      }else if(!day(o.first_day)||!day(o.last_day)||o.first_day>o.last_day)return false;
     }
   }
   return true;

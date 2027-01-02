@@ -25,6 +25,47 @@ def test_same_initial_crowd_keeps_unique_contract_sized_codes_and_saved_codes(cl
     assert all(1 <= len(c) <= 6 for c in automatic)
 
 
+def test_code_clashes_try_family_and_digits_before_filling_each_initials_gaps(client_modules):
+    groups = [
+        ('Dr Ada Al Cole', ['ACO', 'ACL', 'ACE', *[f'AC{i}' for i in range(2, 10)], 'A11', 'A13']),
+        ('Dr Ada Xu', ['AXU', *[f'AX{i}' for i in range(2, 10)], 'A14']),
+        ('Dr Bea Li', ['BLI', *[f'BL{i}' for i in range(2, 10)], 'B10']),
+    ]
+    people = [{'id': f'{name}{i}', 'display_name': f'{name} {i:02}'}
+              for name, codes in groups for i in range(len(codes))]
+    saved = [{'id': 'later', 'short_code': 'A12'}, {'id': 'first', 'short_code': 'A10'}]
+    expected = [['later', 'A12'], ['first', 'A10']]
+    expected.extend([f'{name}{i}', code] for name, codes in groups for i, code in enumerate(codes))
+    result = run(client_modules, 'dom.js', '[[...m.uniqueCodes(input)], [...m.uniqueCodes(input)]]',
+                 people[::-1] + saved)
+    assert result == [expected, expected]
+
+
+def test_code_clashes_parse_once_and_never_rescan_taken_suffixes(client_modules):
+    # Count work, not elapsed time. The first nine codes are ALI, AL2 through AL9.
+    result = run(client_modules, 'dom.js', r"""(() => {
+        const people = Array.from({length: 100}, (_, i) => ({id: String(i), display_name: 'Ada Li ' + i}));
+        const trim = String.prototype.trim, has = Set.prototype.has;
+        let parses = 0, probes = 0;
+        try {
+            String.prototype.trim = function() {
+                if (this.startsWith('Ada Li ')) parses++;
+                return trim.call(this);
+            };
+            Set.prototype.has = function(code) {
+                if (/^A\d{2,}$/.test(code)) probes++;
+                return has.call(this, code);
+            };
+            return [[...m.uniqueCodes(people).values()], parses, probes];
+        } finally {
+            String.prototype.trim = trim;
+            Set.prototype.has = has;
+        }
+    })()""")
+    assert result[0] == ['ALI', *[f'AL{i}' for i in range(2, 10)], *[f'A{i}' for i in range(10, 101)]]
+    assert result[1:] == [100, 91]
+
+
 def test_credential_links_are_redacted_before_they_are_remembered(client_modules):
     expression = ("(m.recordError('GET /api/account-links/SENTINEL-A · no response','network'),"
                   "m.recordError(new Error('Failed https://example.test/calendar/SENTINEL-B.ics'),'console'),"

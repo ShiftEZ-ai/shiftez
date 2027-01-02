@@ -1232,7 +1232,12 @@ def context_draft_hints(db, workspaces, *, missing=None):
     return hints
 
 
-def _quota_context_hint(hint, since):
+def context_drafts(data):
+    context = data.get('context_draft')
+    return (context, *context.get('history', ())) if context else ()
+
+
+def _quota_context_hint(hint, since, preview_changes=None):
     """Scope the same revision evidence for snapshot acquisition and stored-check reuse."""
     if not hint:
         return {}
@@ -1245,7 +1250,10 @@ def _quota_context_hint(hint, since):
         start = aware(since)
         needed = [{k: v for k, v in row.items() if k not in ('last_end', 'issued_end')} for row in history
                   if row['ends_on'] > since[:10] or (row.get('last_end') and aware(row['last_end']) > start)
-                  or (row.get('issued_end') and aware(row['issued_end']) > start)]
+                  or (row.get('issued_end') and aware(row['issued_end']) > start)
+                  # A restored overnight duty can be the first to cross this boundary.
+                  or (preview_changes and any(r and aware(r['end']) > start
+                                              for r in preview_changes.get(row['id'], {}).values()))]
         if needed:
             context['history'] = needed
         # An unavailable predecessor could contain an overnight duty. Without
@@ -2239,7 +2247,7 @@ def _snapshot_inputs(db, org, *, rotation_period=None):
     return result
 
 
-def external_schedule(db, workspace, department_ids, lo, hi, zone, *, context_draft=None, quota_context=None):
+def external_schedule(db, workspace, department_ids, lo, hi, zone, *, context_draft=None, quota_context=None, projected=None):
     """Neighbouring duties, with the selected draft replacing matched published duties."""
     from .services.schedule import counted_publications, in_force_clause, until
     publications = [p for p in counted_publications(db, department_ids, *overlap_dates(lo, hi, zone), light=True)
@@ -2262,13 +2270,16 @@ def external_schedule(db, workspace, department_ids, lo, hi, zone, *, context_dr
             days = _starts_in_period(start, end)
             draft_id = draft['id']
             own = and_(m.Shift.workspace_id == draft_id, days)
+            delta = (projected or {}).get(draft_id)
+            if delta:
+                own &= m.Shift.id.not_in(delta.keys())
             clauses[draft_id] = (own if draft is context_draft else
                                  and_(own, m.Shift.end > aware(since)))
             competing = [clauses[p.workspace_id] for p in publications if p.department_id == workspace.department_id
                          and p.starts_on < last and until(p) > first]
             if competing:
                 matching.append(and_(days, or_(own, *competing)))
-                periods.append((end, draft_id))
+                periods.append((end, draft_id, [row for row in (delta or {}).values() if row]))
         if matching:
             from .services.published_changes import pairs
             # Match full draft periods before applying window or row limits. A
@@ -2278,19 +2289,23 @@ def external_schedule(db, workspace, department_ids, lo, hi, zone, *, context_dr
                 from packages.domain.quotas import MAX_SHIFTS
                 # At most one issued match can disappear per draft duty. A
                 # larger source set cannot safely be paired from a prefix.
-                rows = list(db.scalars(query.limit(2 * MAX_SHIFTS + 1)))
-                if len(rows) > 2 * MAX_SHIFTS:
+                remaining = 2 * MAX_SHIFTS - sum(len(added) for _, _, added in periods)
+                rows = list(db.scalars(query.limit(max(0, remaining + 1))))
+                if len(rows) > remaining:
                     quota_context['limit_exceeded'] = True
                     return publications, select(m.Shift).where(false())
             else:
                 rows = db.scalars(query)
             candidates = shift_records(db, rows)
             offset = 0
-            for end, draft_id in periods:
+            for end, draft_id, added in periods:
                 stop = bisect_left(candidates, end, lo=offset, key=lambda row: aware(row['start']))
                 issued, draft_rows = [], []
                 for row in candidates[offset:stop]:
                     (draft_rows if row['workspace_id'] == draft_id else issued).append(row)
+                if added:
+                    draft_rows.extend(added)
+                    draft_rows.sort(key=lambda row: (aware(row['start']), row['id']))
                 replaced.update(old['id'] for old, new in pairs(issued, draft_rows)
                                 if old is not None and new is not None
                                 and (draft_id == context_draft['id']
@@ -2311,7 +2326,7 @@ def _external_memo(db, previous, edit_sources):
     return None
 
 
-def _snapshot_external_schedule(db, workspace, department_ids, lo, hi, zone, limit, previous, current, edit_sources):
+def _snapshot_external_schedule(db, workspace, department_ids, lo, hi, zone, limit, previous, current, edit_sources, projected=None):
     # A shift update writes only its own draft; external duties can be reused inside the same transaction.
     context = current.get('context_draft')
     memo = _external_memo(db, previous, edit_sources)
@@ -2322,10 +2337,17 @@ def _snapshot_external_schedule(db, workspace, department_ids, lo, hi, zone, lim
             publications, rows = memo[key]
             return publications, [dict(row) for row in rows]
     publications, query = external_schedule(db, workspace, department_ids, lo, hi, zone, context_draft=context,
-                                            quota_context=current.get('quota_context'))
+                                            quota_context=current.get('quota_context'), projected=projected)
     external = _unchanged_external_shifts(db, workspace, previous, current, lo, hi, limit)
     if external is None:
         external = shift_records(db, db.scalars(query if limit is None else query.limit(limit))) if (publications or context) else []
+    if projected and not current.get('quota_context', {}).get('limit_exceeded'):
+        for draft_id, delta in projected.items():
+            start = lo if draft_id == context['id'] else max(lo, aware(context['quota_since']))
+            external.extend(row for row in delta.values() if row and aware(row['start']) < hi and aware(row['end']) > start)
+        external.sort(key=lambda row: (aware(row['start']), row['id']))
+        if limit is not None:
+            del external[limit:]
     if memo is not None and not current.get('quota_context', {}).get('limit_exceeded'):
         memo[key] = publications, [dict(row) for row in external]
     return publications, external
@@ -2336,7 +2358,7 @@ def _continuity_needs(data, lo, zone):
     return history_needs(data, lo.astimezone(ZoneInfo(zone)).date() + timedelta(days=1))
 
 
-def _continuity_history(db, workspace, department_ids, lo, zone, current, memo):
+def _continuity_history(db, workspace, department_ids, lo, zone, current, memo, projected=None):
     """Published sessions wholly before `lo` that a supervision continuity window still counts: the named pairings of
     the people it judges, and what else their supervisors did meanwhile. Reads nothing unless such a rule needs it."""
     needs = _continuity_needs(current, lo, zone)
@@ -2353,7 +2375,7 @@ def _continuity_history(db, workspace, department_ids, lo, zone, current, memo):
     from packages.domain.overlap import merged_windows
     S, A = m.Shift, m.Assignment
     publications, query = external_schedule(db, workspace, department_ids, local_midnight(min(needs.values()), zone), lo,
-                                            zone, context_draft=context)
+                                            zone, context_draft=context, projected=projected)
     seats = (query.with_only_columns(S.id, A.person_id, A.supervisor_person_id, A.start, A.end)
              .where(S.end <= lo, A.shift_id == S.id))
     ids, spans = set(), defaultdict(list)
@@ -2369,6 +2391,11 @@ def _continuity_history(db, workspace, department_ids, lo, zone, current, memo):
     ordered = sorted(ids)
     rows = [row for k in range(0, len(ordered), 1000)
             for row in shift_records(db, db.scalars(select(S).where(S.id.in_(ordered[k:k + 1000]))))]
+    if projected and context and (delta := projected.get(context['id'])):
+        # Generated seats have no named supervisors but can occupy a supervisor's time.
+        rows.extend(row for row in delta.values() if row and aware(row['end']) <= lo and any(
+            overlaps(aware(p['start']), aware(p['end']), a, b)
+            for p in row['participants'] for a, b in spans.get(p['person_id'], ())))
     by_workspace = defaultdict(list)
     for row in rows:
         by_workspace[row['workspace_id']].append(row)
@@ -3072,12 +3099,12 @@ def _snapshot_window_inputs(db, department_ids, people, lo, hi, availability_lo,
     return values
 
 
-def _attach_draft_context(db, workspace, result, quota_policies, include_external):
+def _attach_draft_context(db, workspace, result, quota_policies, include_external, preview_changes=None):
     """Bind the planned history and its revision evidence to the same quota horizon."""
     missing = set()
     hint = context_draft_hint(db, workspace, missing=missing)
     since = _quota_since(quota_policies, result['organisation']['timezone']) if hint else None
-    result.update(_quota_context_hint(hint, since))
+    result.update(_quota_context_hint(hint, since, preview_changes))
     if quota_policies and (missing or result.get('context_draft', {}).get('unresolved_before')
                            or hint and not include_external):
         result['quota_context']['complete'] = False
@@ -3263,7 +3290,8 @@ def _gather_snapshot(db, workspace, operational: bool = False, policy_overrides:
                     _event_now=None, live_memberships: bool = False, coverage_window=None,
                     keep_override_adjustments: bool = False, explain_rules: bool = False,
                     include_external: bool = True, cache_preview_base: bool = False,
-                    published_qualifications: bool = False, published_lists=None, preview_date_set_id=None) -> dict:
+                    published_qualifications: bool = False, published_lists=None, preview_date_set_id=None,
+                    preview_changes=None) -> dict:
     current_scheduling = current_scheduling or current_goals
     if preview_date_set_id is not None and (not operational or current_scheduling or _edit_sources is not None):
         raise ValueError('A date-set preview requires an independent operational snapshot')
@@ -3454,15 +3482,24 @@ def _gather_snapshot(db, workspace, operational: bool = False, policy_overrides:
         if wishes != result["wishes"]:
             score_context["wishes"] = wishes
     result["focus_ids"] = [s["id"] for s in own]
-    _attach_draft_context(db, workspace, result, quota_policies, include_external)
+    _attach_draft_context(db, workspace, result, quota_policies, include_external, preview_changes)
+    linked_changes = {}
+    if preview_changes:
+        if not preview_date_set_id or external_snapshot is not None or context_shifts is not None:
+            raise ValueError('Projected drafts require an independent date-set preview')
+        for draft in context_drafts(result):
+            if delta := preview_changes.get(draft['id']):
+                draft['proposed'] = True
+                linked_changes[draft['id']] = delta
     if include_external:
         publications, external = _snapshot_external_schedule(
             db, workspace, department_ids, lo, hi, org.timezone, MAX_SHIFTS + 1 if quota_policies else None,
-            external_snapshot, result, _edit_sources)
+            external_snapshot, result, _edit_sources, linked_changes)
     else:
         publications, external = [], []
     earlier = [] if coverage_window is not None or not include_external else _continuity_history(
-        db, workspace, department_ids, lo, org.timezone, result, _external_memo(db, external_snapshot, _edit_sources))
+        db, workspace, department_ids, lo, org.timezone, result, _external_memo(db, external_snapshot, _edit_sources),
+        linked_changes)
     if context_shifts is not None:
         from .errors import require
         context = result.get('context_draft')

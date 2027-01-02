@@ -743,7 +743,8 @@ select{--caret-left:linear-gradient(to top right,transparent calc(50% - 1px),var
 .date-summary{display:none}
 .date-count:not(:empty)::before{content:"· "}
 /* Both days fit on one line but the count does not (a side panel): the count takes its own line, without the leading dot. Narrower (a phone), the days stack and the count follows the last one. */
-.form-grid>.field.date-range{container-type:inline-size}
+/* Not in a fieldset: Chromium gives a size container there no height once a line below it (a date set's "Next: …") goes. */
+.form-grid>.field.date-range:not(fieldset *){container-type:inline-size}
 @container (362px <= width < 440px){.date-box.range>.date-count{flex-basis:100%;padding:0 calc(var(--space-2) - var(--space-px)) var(--space-1-5)}.date-box.range>.date-count::before{content:none}}
 .date-box:has(>.date-open[aria-expanded=true]),.date-box:has(>.date-open[aria-expanded=true])>.date-text{border-color:var(--accent)}
 .popover.date-pop{max-width:calc(100vw - 24px);overflow:visible}

@@ -180,6 +180,51 @@ def test_an_overnight_ancestor_only_supplies_work_across_the_exact_boundary(monk
     assert not selected(shift)
 
 
+def test_projected_nights_use_the_quota_edge_instead_of_the_padded_read(monkeypatch):
+    a, b, c = week(4, A, None), week(11, B, A), week(18, C, B)
+    since = '2026-10-11T00:00:00+00:00'
+    db = SimpleNamespace(execute=lambda _: [b, a], scalars=lambda _: [], info={})
+    full = snapshots.context_draft_hint(db, c)
+    start = '2026-10-10T22:00:00+00:00'
+    edge = dict(id=uid('edge'), workspace_id=A, start=start, end=since)
+    night = dict(edge, id=uid('night'), end='2026-10-11T03:00:00+00:00')
+    changes = {A: {edge['id']: edge}}
+    assert 'history' not in snapshots._quota_context_hint(full, since, changes)['context_draft']
+    changes[A][night['id']] = night
+    current = snapshots._quota_context_hint(full, since, changes)
+    assert [d['id'] for d in snapshots.context_drafts(current)] == [B, A]
+    monkeypatch.setattr(schedule, 'counted_publications', lambda *args, **kwargs: [])
+    lo, hi = datetime.fromisoformat(start), datetime.fromisoformat(night['end'])
+    _, rows = snapshots._snapshot_external_schedule(db, c, [DEPARTMENT], lo, hi, ZONE, None, None, current, None, changes)
+    assert rows == [night]
+    assert 'history' not in snapshots._quota_context_hint(current, None, changes)['context_draft']
+    assert 'history' not in snapshots._quota_context_hint(full, night['end'], changes)['context_draft']
+
+
+def test_continuity_adds_only_the_direct_draft_and_rejects_misplaced_ancestors(monkeypatch):
+    from apps.api.errors import Problem
+    from apps.api.services.catalogue_preview import _require_within_period
+
+    current, _ = third(monkeypatch)
+    c = week(18, C, B)
+    _, early, direct = current['shifts']
+    changes = {row['workspace_id']: {row['id']: row} for row in (early, direct)}
+    lo = datetime.fromisoformat(direct['end'])
+    supervisor = direct['participants'][0]['person_id']
+    monkeypatch.setattr(snapshots, '_continuity_needs', lambda *_: {uid('trainee'): date(2026, 10, 4)})
+    seats = iter([[(uid('seat'), uid('trainee'), supervisor, early['start'], direct['end'])], []])
+    db = SimpleNamespace(execute=lambda _: next(seats), scalars=lambda _: [])
+    rows = snapshots._continuity_history(db, c, [DEPARTMENT], lo, ZONE, current, None, changes)
+    assert rows == [direct]
+    misplaced = dict(early, start=direct['start'], end=direct['end'])
+    data = {'organisation': {'timezone': ZONE}, 'context_draft': current['context_draft']}
+    _require_within_period(data, {A: {early['id']: early}})
+    for row in (misplaced, dict(early, workspace_id=B), dict(early, id=direct['id'])):
+        with pytest.raises(Problem) as exc:
+            _require_within_period(data, {A: {early['id']: row}})
+        assert (exc.value.status, exc.value.code) == (409, 'PREVIEW_INPUTS_INCOMPLETE')
+
+
 def test_issued_ends_batch_local_boundaries_across_a_clock_change():
     from sqlalchemy.dialects import postgresql, sqlite
 
@@ -203,7 +248,8 @@ def test_issued_ends_batch_local_boundaries_across_a_clock_change():
     assert not selected(m.Shift(start=bounds[1]))
 
 
-def test_publication_matching_never_certifies_a_truncated_prefix(monkeypatch):
+@pytest.mark.parametrize('restore', [False, True])
+def test_publication_matching_never_certifies_a_truncated_prefix(monkeypatch, restore):
     from packages.domain import quotas
 
     data, _ = third(monkeypatch)
@@ -212,9 +258,12 @@ def test_publication_matching_never_certifies_a_truncated_prefix(monkeypatch):
     published = SimpleNamespace(id=uid('pub'), workspace_id=uid('issued'), department_id=DEPARTMENT,
                                 starts_on=date(2026, 10, 4), ends_on=c.starts_on, effective_until=None)
     monkeypatch.setattr(schedule, 'counted_publications', lambda *args, **kwargs: [published])
-    db = SimpleNamespace(scalars=lambda _: [object(), object(), object()])
+    earlier = data['shifts'][1]
+    changes = {A: {earlier['id']: earlier}} if restore else {}
+    db = SimpleNamespace(scalars=lambda _: [object()] * (2 if restore else 3))
     snapshots.external_schedule(db, c, [DEPARTMENT], *snapshots.snapshot_window(c, ZONE), ZONE,
-                                context_draft=data['context_draft'], quota_context=data['quota_context'])
+                                context_draft=data['context_draft'], quota_context=data['quota_context'],
+                                projected=changes)
     assert data['quota_context']['limit_exceeded']
     check = evaluate(data)
     assert not check['quota_report']['complete'] and not check['valid']

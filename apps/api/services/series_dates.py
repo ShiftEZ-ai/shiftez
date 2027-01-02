@@ -10,7 +10,7 @@ from packages.domain.recurrence import (inactive, occurrence_participants, occur
                                         template_bookings, usual_assignee_fixed, with_series_state)
 from packages.domain.time import aware
 from packages.domain.validation import index_person_rows
-from .opening_dates import project_opening_dates as project_opening_dates
+from .opening_dates import captured_type, project_opening_dates as project_opening_dates
 from .series_protection import participant_exceptions, participant_holds
 
 
@@ -120,6 +120,7 @@ def project_series_dates(data, previous_date_sets, set_id, *, can_restore=None):
         if held:
             conflicts.extend(held)
             continue
+        captured_type(data, series)
         definition = stored_series_definition(series['definition'])
         first = max(workspace['starts_on'], series['starts_on'])
         last = min(workspace['ends_on'], series['ends_on'] or workspace['ends_on'])

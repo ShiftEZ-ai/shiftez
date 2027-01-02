@@ -1,4 +1,5 @@
 import {probeValidity,el,button,iconButton,popover,note,notify,table,plural,formatDate,formatTime,departmentTimeZone,area,formDialog,armed} from './dom.js';
+import {dateEffects,hasDateEffects,validDateEffects} from './date_effects.js';
 import {ApiError,request,command} from './api.js';
 import {REASON_LIMITS,type Command,type CatalogueConflictDetails,type TimelineConflict} from './generated.js';
 import {routeHash} from './routes.js';
@@ -56,7 +57,7 @@ function completeDatePreview(result:Row,c:Command){
     Array.isArray(result.impacts)&&result.impacts.length<=result.workspace_count&&result.impacts.every((i:Row)=>
       typeof i?.workspace_id==='string'&&typeof i.name==='string'&&typeof i.status==='string'&&
       [i.before_error_count,i.after_error_count,i.before_warning_count,i.after_warning_count].every(count)&&
-      findings(i.introduced)&&findings(i.resolved)&&completeFindingChanges(i));
+      findings(i.introduced)&&findings(i.resolved)&&completeFindingChanges(i)&&validDateEffects(i));
 }
 
 export function coverLines(r:Impacts, zone=departmentTimeZone(), committed=false){
@@ -181,7 +182,9 @@ export function configurationImpact(form:HTMLFormElement,read:()=>Command|Comman
       table(['Rota','State','Errors before → after','Warnings before → after'],result.impacts.map((r:any)=>[r.name,r.status,`${r.before_error_count} → ${r.after_error_count}`,`${r.before_warning_count} → ${r.after_warning_count}`])));
     // One row per change and cause, with how often (500 sessions of one cause are one row, not 500: AD-8).
     const grouped=(change:string,found:any[])=>groupCauses(found).map(({f,n})=>[change,n>1?`${f.message} · ${plural(n,'time')}`:f.message]);
+    if(result.impacts.some(hasDateEffects))comparison.append(el('p',{},'Saving updates the dates only. Review draft changes separately.'));
     for(const impact of result.impacts){
+      if(hasDateEffects(impact))comparison.append(dateEffects(impact));
       if(impact.introduced.length||impact.resolved.length)comparison.append(el('div',{},el('h4',{},impact.name+' · finding changes'),
         table(['Change','Explanation'],[...grouped('Introduced',impact.introduced),...grouped('Resolved',impact.resolved)])));
     }
@@ -258,7 +261,7 @@ export function configurationImpact(form:HTMLFormElement,read:()=>Command|Comman
       // Publish the binding only once the entire comparison rendered successfully.
       harmless=results.every((r,n)=>!r.partial&&!r.cover_limited&&!r.published_impact?.count&&!r.draft_impact?.count
         &&(!changesDates(values[n])||r.impacts.every((i:Row)=>i.after_error_count<=i.before_error_count&&i.after_warning_count<=i.before_warning_count))
-        &&(!r.impacts||r.impacts.every((i:any)=>!i.introduced.length)));
+        &&(!r.impacts||r.impacts.every((i:any)=>!i.introduced.length&&!hasDateEffects(i))));
       previews=results.map(({source_fingerprint})=>({source_fingerprint}));
       captured=body;
       const noPublishedCoverLoss=results.every(r=>r.cover_preview&&!r.cover_limited&&r.published_impact?.count===0);

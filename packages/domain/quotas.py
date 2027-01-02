@@ -2585,14 +2585,15 @@ def evaluate_quotas(data, add, ancestor_ids, exception_for, *, policy_ids=None, 
               "candidate_workspace_id": data["workspace"]["id"],
               "empty_policy_ids": []}
     if draft := data.get('context_draft'):
-        report['source_draft'] = {'workspace_id': draft['id'], 'content_revision': draft['content_revision'],
-                                  # Its rows hold a proposal that is not applied: this revision alone does not name them.
-                                  **({'proposed': True} if draft.get('proposed') else {})}
+        def source(row):
+            # A proposal is not applied: its saved revision alone does not name these rows.
+            return {'workspace_id': row['id'], 'content_revision': row['content_revision'],
+                    **({'proposed': True} if row.get('proposed') else {})}
 
+        report['source_draft'] = source(draft)
         if history := draft.get('history'):
             report['basis'] = 'Linked earlier drafts count once alongside issued work. ' + basis
-            report['source_drafts'] = [report['source_draft'], *(
-                {'workspace_id': row['id'], 'content_revision': row['content_revision']} for row in history)]
+            report['source_drafts'] = [report['source_draft'], *map(source, history)]
 
     def unresolved(code, message, policy=None, person=None, *, a=None, b=None, extra=None):
         report["complete"] = False

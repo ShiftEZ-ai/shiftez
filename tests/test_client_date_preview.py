@@ -18,7 +18,7 @@ const entry={id:'day',name:'Day off',repeat:'once',first_day:'2027-01-01',last_d
 const error={severity:'error',message:'Mandatory conflict'};
 const warning={severity:'warning',message:'Warning'};
 const rota={workspace_id:'w',name:'Draft',status:'draft',before_error_count:0,after_error_count:0,
-  before_warning_count:0,after_warning_count:0,introduced:[],resolved:[],recited:[],date_effect_counts:{}};
+  before_warning_count:0,after_warning_count:0,introduced:[],resolved:[],recited:[],date_effect_count:0,date_effect_counts:{}};
 const source={id:'source',revision:2,year:2026},fp='b'.repeat(64);
 async function attempt(kind,entries=[entry],comparison={}){
   const edit=kind==='catalogue.update',copy=kind==='date_set.copy_next_year';
@@ -65,6 +65,8 @@ for(const kind of ['date_set.copy_next_year','catalogue.create','catalogue.updat
     cancelledInvalidYear:await run([{...annual,overrides:[{...cancellation,year:0}]}]),
     cancelledTwice:await run([{...annual,overrides:[cancellation,cancellation]}]),
     movedOnce:await run([{...entry,overrides:[{year:2027,first_day:entry.first_day,last_day:entry.last_day}]}]),
+    lostEffects:await run(undefined,{date_effect_count:1}),
+    aggregate:await run(undefined,{date_effect_count:1,date_effect_counts:{suspend:1}}),
     lostErrors:await run(undefined,{after_error_count:2}),
     impossible:await run(undefined,{after_error_count:2,introduced_count:0,resolved_count:0}),
     contradictory:await run(undefined,{introduced:[error]}),
@@ -92,7 +94,7 @@ console.log(JSON.stringify(out));
                               'cancelledInvalidYear', 'cancelledTwice',
                               'impossible', 'contradictory', 'mismatchedReport',
                               'wrongSeverity', 'lostResolution', 'truncated'), blocked)
-    expected.update(healthy=saved, empty=saved, recited=saved, grouped=reviewed, derived=reviewed,
+    expected.update(lostEffects=blocked, aggregate=reviewed, healthy=saved, empty=saved, recited=saved, grouped=reviewed, derived=reviewed,
                     duplicate=reviewed, replacement=reviewed)
     assert json.loads(result.stdout) == {
         'date_set.copy_next_year': {**expected, 'recurring': blocked, 'cancelled': blocked, 'movedOnce': blocked},

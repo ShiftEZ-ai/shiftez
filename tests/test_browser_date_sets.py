@@ -818,3 +818,73 @@ def test_cancel_hijri_year_and_restore_from_saved_set(browser, live_server, h):
         assert [o['name'] for o in resolved(h, record, '2026-01-01', '2026-12-31')] == ['Founding Day', 'Eid al-Fitr']
     finally:
         context.close()
+
+
+def test_calendar_preview_shows_draft_sources_and_holds_before_saving(browser, live_server, h):
+    from packages.contracts.schemas import DateSetRecord
+
+    from .test_date_set_calendars import date_set as single_day
+    from .test_series_date_effects import pattern
+    from .test_series_reconciliation import materialise
+
+    dates = single_day(h, '2026-10-30', '2026-10-30')
+    series = pattern(h, usual_assignees_fixed=True, excluded_date_set_ids=[dates['id']])
+    draft = materialise(h, series)
+    original = h.detail(draft)
+    context, page = sign_in(browser, live_server, 'admin')
+    try:
+        open_config(page, SECTION)
+        row = page.locator('[data-row]').filter(has_text=dates['name'])
+        row.hover()
+        row.get_by_role('button', name='Edit', exact=True).click()
+        dialog = page.get_by_role('dialog')
+        for label in ('First day', 'Last day'):
+            dialog.locator('.ds-entry').first.get_by_label(label, exact=True).fill('2026-10-04')
+        dialog.get_by_label('Change reason', exact=True).fill('Review recurring staff')
+
+        cases = ('counts', 'date', 'rows', 'participants')
+        pending, seen = list(cases), []
+
+        def incomplete(route):
+            if not pending:
+                route.continue_()
+                return
+            missing = pending.pop(0)
+            seen.append(missing)
+            result = route_fetch(route).json()
+            impact, = result['impacts']
+            if missing == 'counts':
+                # Simulate a held-only, aggregate response with its sole counts field lost.
+                del impact['date_effects'], impact['date_people']
+            elif missing == 'date':
+                impact['date_effects'][0]['occurrence_on'] = '2026-02-30'
+            elif missing == 'rows':
+                impact['date_effects'] = []
+            else:
+                del impact['date_effects'][0]['before_participants']
+            route.fulfill(json=result)
+
+        pattern_url = '**/api/catalogue/preview'
+        # One persistent route avoids Playwright's times=1 teardown racing the next page.route()
+        # in setNetworkInterceptionPatterns.
+        page.route(pattern_url, incomplete)
+        save = dialog.get_by_role('button', name='Save version', exact=True)
+        for expected in cases:
+            with page.expect_response(lambda r: r.url.endswith('/api/catalogue/preview')):
+                save.click()
+            assert seen[-1:] == [expected]
+            expect(dialog.get_by_text('The date check was incomplete.', exact=False)).to_be_visible()
+        page.unroute(pattern_url, incomplete)
+        assert not pending and seen == list(cases)
+        save.click()
+        summary = dialog.locator('.configuration-impact-comparison summary')
+        expect(summary).to_contain_text('1 held for review')
+        summary.press('Enter')
+        details = dialog.locator('.configuration-impact-comparison details')
+        for value in ('4 Oct 2026', series['name'], 'Fixed assignment', 'recurring'):
+            expect(details).to_contain_text(value)
+        assert h.detail(draft) == original
+        saved = next(r for r in h.get('admin', '/api/date-sets')['date_sets'] if r['id'] == dates['id'])
+        assert DateSetRecord.model_validate(saved) == DateSetRecord.model_validate(dates)
+    finally:
+        context.close()

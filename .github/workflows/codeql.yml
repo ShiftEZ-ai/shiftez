@@ -1,0 +1,146 @@
+name: CodeQL
+
+on:
+  push:
+    branches: [main, 'release/*']
+  pull_request:
+    branches: [main, 'release/*']
+  schedule:
+    # Weekly scan on Monday at 04:23 UTC (off-peak, non-zero minute).
+    - cron: '23 4 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Collapse burst pushes on main/release/* without cancelling an in-progress scan;
+# cancel superseded PR runs immediately so force-pushes do not waste runner slots.
+concurrency:
+  group: codeql-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  analyze:
+    name: Analyze (${{ matrix.language }})
+    # Guarded by CODEQL_ADVANCED_SETUP so this workflow stays dormant while GitHub's
+    # CodeQL Default Setup is still enabled (GitHub rejects Advanced Setup SARIF uploads
+    # when Default Setup is active). Switchover: disable Default Setup, set
+    # CODEQL_ADVANCED_SETUP=true, and verify with a workflow_dispatch run on main.
+    if: vars.CODEQL_ADVANCED_SETUP == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      security-events: write
+      actions: read
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - language: actions
+            build-mode: none
+          - language: javascript-typescript
+            build-mode: none
+          - language: python
+            build-mode: none
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - name: Initialize CodeQL
+        uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          languages: ${{ matrix.language }}
+          build-mode: ${{ matrix.build-mode }}
+
+      - name: Perform CodeQL Analysis
+        uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          category: "/language:${{ matrix.language }}"
+
+  prune-overlay-caches:
+    name: Prune CodeQL overlay caches
+    needs: analyze
+    if: >-
+      !cancelled() &&
+      vars.CODEQL_ADVANCED_SETUP == 'true' &&
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - name: Prune stale CodeQL overlay-base caches
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          KEEP_PER_LANGUAGE: "2"
+          TARGET_REF: refs/heads/main
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import re
+          import subprocess
+          import sys
+          from collections import defaultdict
+
+          repo = os.environ["GITHUB_REPOSITORY"]
+          keep = max(1, int(os.environ.get("KEEP_PER_LANGUAGE", "2")))
+          target_ref = os.environ.get("TARGET_REF", "refs/heads/main")
+          prefix = "codeql-overlay-base-database-"
+          lang_re = re.compile(r"^codeql-overlay-base-database-\d+-[0-9a-f]+-([a-z0-9_-]+)-\d")
+
+          raw = subprocess.check_output(
+              [
+                  "gh",
+                  "api",
+                  "--paginate",
+                  f"repos/{repo}/actions/caches?per_page=100&key={prefix}&ref={target_ref}",
+                  "--jq",
+                  ".actions_caches[] | {id, key, ref, created_at, size_in_bytes}",
+              ],
+              text=True,
+              timeout=30,
+          )
+          caches = [json.loads(line) for line in raw.splitlines() if line.strip()]
+          by_lang = defaultdict(list)
+          for cache in caches:
+              key = cache.get("key", "")
+              if not key.startswith(prefix) or cache.get("ref") != target_ref:
+                  continue
+              match = lang_re.match(key)
+              lang = match.group(1) if match else "other"
+              by_lang[lang].append(cache)
+
+          deleted = 0
+          reclaimed = 0
+          for lang, items in sorted(by_lang.items()):
+              items.sort(key=lambda c: (c.get("created_at", ""), c.get("id", 0)), reverse=True)
+              for stale in items[keep:]:
+                  cid = stale["id"]
+                  result = subprocess.run(
+                      ["gh", "api", "--method", "DELETE", f"repos/{repo}/actions/caches/{cid}"],
+                      capture_output=True,
+                      text=True,
+                      timeout=20,
+                      check=False,
+                  )
+                  if result.returncode == 0:
+                      deleted += 1
+                      reclaimed += int(stale.get("size_in_bytes") or 0)
+                  else:
+                      print(
+                          f"::warning::Failed to delete cache {cid} ({stale.get('key')}): {result.stderr.strip()}",
+                          file=sys.stderr,
+                      )
+
+          print(
+              f"Pruned {deleted} stale CodeQL overlay caches "
+              f"({reclaimed / 1_000_000:.1f} MB reclaimed); kept up to {keep}/language."
+          )
+          PY

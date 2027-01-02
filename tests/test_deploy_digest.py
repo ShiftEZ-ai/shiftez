@@ -977,7 +977,8 @@ esac
 
 def test_release_workflow_contracts_and_security_hygiene():
     workflow_files = sorted(p.name for p in WORKFLOWS_DIR.glob("*.yml"))
-    assert workflow_files == ["ci.yml", "dependency-review.yml", "release-trigger.yml", "release.yml", "review-gate.yml"]
+    assert workflow_files == [
+        "ci.yml", "codeql.yml", "dependency-review.yml", "release-trigger.yml", "release.yml", "review-gate.yml"]
 
     raw_release = RELEASE_WORKFLOW.read_bytes()
     assert b"\r" not in raw_release, "release.yml must use LF line endings"

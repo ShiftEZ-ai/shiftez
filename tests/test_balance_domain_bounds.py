@@ -132,10 +132,6 @@ def _capture(generator, data, feasibility=False):
     return {**captured[0], 'result': result, 'workloads': workloads}
 
 
-def _domains(model, name):
-    return [tuple(var.domain) for var in model.proto.variables if var.name == name]
-
-
 @pytest.mark.parametrize('balance_measure,load_upper', [('reserved_hours', 3), ('duties', 2)])
 @pytest.mark.parametrize('scenario,count', [('zero', 0), ('single', 1), ('sparse', 2)])
 def test_sparse_zero_and_single_load_bounds(h, scenario, count, balance_measure, load_upper):

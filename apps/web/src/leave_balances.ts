@@ -66,6 +66,12 @@ export async function leaveAllowanceSettings(ctx:Context){
       const days=field('Calendar days per year','number',line?.days??0,{required:true,min:0,max:366,step:1});
       const closed=!!(line&&!line.person_id&&defaultMin&&(!line.starts_on||line.starts_on<defaultMin));
       const group=el('fieldset',{class:'form-grid',disabled:closed});
+      // Settings can be newer than the pickers. Keep missing IDs on this row only:
+      // an empty Person value would turn an individual allowance into Everyone.
+      if(line?.person_id&&person.input.value!==line.person_id)
+        person.input.append(el('option',{value:line.person_id,selected:true,disabled:true},'Unavailable person'));
+      if(line&&type.input.value!==line.leave_type_id)
+        type.input.append(el('option',{value:line.leave_type_id,selected:true,disabled:true},'Unavailable leave type'));
       const sync=()=>{
         from.input.required=!!person.input.value||configuredDefaults.has(type.input.value);
         from.input.min=person.input.value?'':defaultMin;

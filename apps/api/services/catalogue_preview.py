@@ -26,7 +26,7 @@ from packages.domain.rule_evaluator.adapters import evaluate_workspace_impact
 from packages.domain.time import aware, local_midnight
 from packages.domain.validation import evaluate
 from packages.domain.finding_causes import COVERAGE_CODES
-from packages.domain.finding_identity import finding_index, recited_findings
+from packages.domain.finding_identity import finding_key, finding_index, recited_findings
 from .common import CATALOGUES, PROGRAMME_CATALOGUES, neutral_rota_names, scoped
 from .catalogue import CatalogueWrite, enrolment_access, programme_write_access, with_code, write_catalogue
 from .credential_impact import coverage, eligibility_losses
@@ -322,6 +322,15 @@ def _date_window(data, row):
     return bool(occurrences)
 
 
+def _require_within_period(data, changes):
+    """Linked reads match a draft's duties by its own period, so a projected duty outside it cannot be placed."""
+    zone = data['organisation']['timezone']
+    for draft in context_drafts(data):
+        start, end = (local_midnight(draft[key], zone) for key in ('starts_on', 'ends_on'))
+        require(all(row is None or start <= aware(row['start']) < end for row in changes.get(draft['id'], {}).values()),
+                'PREVIEW_INPUTS_INCOMPLETE', 'Review the linked draft periods before checking these dates.', 409)
+
+
 def _date_workspaces(db, actor, rows, before, proposed, captured_at):
     if not rows:
         return
@@ -349,6 +358,7 @@ def _date_workspaces(db, actor, rows, before, proposed, captured_at):
         previous = domain_snapshot(db, w, shared_inputs=current, preview_date_set_id=ident if before else None, **options)
         after = domain_snapshot(db, w, shared_inputs=changed, preview_date_set_id=ident,
                                 preview_changes=changes, **options)
+        _require_within_period(after, changes)
         was_in_scope = before is not None and _date_window(previous, before)
         # Rolling rules read linked duties from well before this period. A projected one can break them
         # even when the set has no dates of its own here.

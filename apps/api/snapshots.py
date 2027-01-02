@@ -2269,10 +2269,6 @@ def external_schedule(db, workspace, department_ids, lo, hi, zone, *, context_dr
             own = and_(m.Shift.workspace_id == draft_id, days)
             delta = (projected or {}).get(draft_id)
             if delta:
-                from .errors import require
-                require(all(row is None or (row['workspace_id'] == draft_id and row['id'] == sid
-                                            and start <= aware(row['start']) < end) for sid, row in delta.items()),
-                        'PREVIEW_INPUTS_INCOMPLETE', 'Review the linked draft periods before checking these dates.', 409)
                 own &= m.Shift.id.not_in(delta.keys())
             clauses[draft_id] = (own if draft is context_draft else
                                  and_(own, m.Shift.end > aware(since)))

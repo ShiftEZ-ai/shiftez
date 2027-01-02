@@ -1,5 +1,5 @@
 import {openChange,sheetCode,stagedNotice} from './openers.js';
-import {bidi,readFailed,shownName,ownDefault,phoneQuery,el,checkTarget,icon,popover,adoptPopover,closeOrphanPopover,multiPick,menuItem,menu,menuSource,opens,badge,empty,field,select,check,button,iconButton,formDialog,notify,note,couldntLoad,unavailableNote,departmentToday,plural,alive,whenPageMounts,syncContainedLayout,toggleClass,pressing,whenPressEnds,PAGE_WHY,type Child,type Choice,type IconName,CAPABILITY} from './dom.js';
+import {bidi,readFailed,shownName,ownDefault,phoneQuery,el,checkTarget,icon,popover,adoptPopover,closeOrphanPopover,multiPick,menuItem,menu,menuSource,opens,badge,empty,field,select,check,button,iconButton,formDialog,notify,note,couldntLoad,unavailableNote,departmentToday,plural,alive,whenPageMounts,syncContainedLayout,toggleClass,pressing,whenPressEnds,type Child,type Choice,type IconName,CAPABILITY} from './dom.js';
 import {dateInput,dateValue,setDateValue,showDay} from './date_picker.js';
 import {treeMatches,conditionBuilder,conditionsText,negativeOp,type BuilderOptions,exclusiveLastDay,shownLastDay,lineMatches,relativeLines,relativeSummary,resolveOperands,resolvedNow,resolvable,resolveFailure,retryResolve,operandText,type ConditionField,type ResolveScope,type ValueKind} from './conditions.js';
 import type {Condition,Conditions,TableViewDefaults} from './generated.js';
@@ -15,6 +15,8 @@ import {skeleton,observeSize,delayed,say,unsay,WAIT_WORDS} from './loading.js';
 import {filteredWords,findReferences,kindLabel,normalSearch,ownKind,recordMatcher,searchCollection,searchWords,serverCapability,type SearchCapability,type SearchEntityKind,type SearchOptions,type SearchScope} from './search.js';
 import {SEARCH_MODES,SEARCH_SCOPES,WEB_KEPT_READS} from './generated.js';
 import {openPicker} from './picker.js';
+import {renderPager,renderMorePager} from './pager.js';
+export {renderPager,renderMorePager};
 import {timelineSettings,type Layer,type Zoom} from './timeline.js';
 import {timelineWindow,plusMonths} from './timeline_dates.js';
 import type {TimelineViewSettings} from './generated.js';
@@ -238,59 +240,6 @@ export interface TableSpec<T>{
    *  and the list reads its rows again for that day. `true`: the page reads them and draws the list anew; otherwise the
    *  list draws now. */
   asOf?:(day:string)=>boolean|void;
-}
-export interface PagerSpec{
-  /** Show the pager (omit to show whenever hasPrevious || hasNext). */
-  show?:boolean;
-  /** Range or page label shown between controls (e.g. "Page 2 of 5", "1–100 of 107", "1–50"). */
-  status:string;
-  hasPrevious:boolean;
-  hasNext:boolean;
-  onPrevious:()=>unknown;
-  onNext:()=>unknown;
-  /** Chevron icon buttons (default) or worded secondary buttons. */
-  style?:'icon'|'button';
-  /** Button variant class when style is 'button' (default 'secondary small'). */
-  buttonClass?:string;
-  prevLabel?:string;
-  nextLabel?:string;
-  /** Announce the status label as role="status" when true. */
-  statusRole?:boolean;
-  /** Disable both controls while a page read is in flight. */
-  loading?:boolean;
-}
-/** Shared collection pager: renders one `.dt-pager` control bar for both client-paged and server-paged lists. */
-export function renderPager(host:HTMLElement,spec:PagerSpec):HTMLElement{
-  host.classList.add('dt-pager');
-  const visible=spec.show??(spec.hasPrevious||spec.hasNext);
-  if(!visible){host.replaceChildren();return host;}
-  const prevLabel=spec.prevLabel||'Previous page',nextLabel=spec.nextLabel||'Next page';
-  const prevDisabled=!!spec.loading||!spec.hasPrevious,nextDisabled=!!spec.loading||!spec.hasNext;
-  const prev=spec.style==='button'
-    ?button(prevLabel,spec.onPrevious,spec.buttonClass??'secondary small',{disabled:prevDisabled,why:PAGE_WHY.first})
-    :iconButton(prevLabel,'chevronLeft',spec.onPrevious,{disabled:prevDisabled});
-  const next=spec.style==='button'
-    ?button(nextLabel,spec.onNext,spec.buttonClass??'secondary small',{disabled:nextDisabled,why:PAGE_WHY.last})
-    :iconButton(nextLabel,'chevronRight',spec.onNext,{disabled:nextDisabled});
-  const label=spec.status?el('span',{class:'muted',...(spec.statusRole?{role:'status'}:{})},spec.status):null;
-  host.replaceChildren(prev,...(label?[label]:[]),next);
-  return host;
-}
-export interface MorePagerSpec{
-  show:boolean;
-  /** Optional summary text before the button (e.g. "Showing 50 of 120"). */
-  status?:string;
-  label:string;
-  onMore:()=>unknown;
-  buttonClass?:string;
-}
-/** Shared progressive ("Show more") collection pager on the same `.dt-pager` container. */
-export function renderMorePager(host:HTMLElement,spec:MorePagerSpec):HTMLElement{
-  host.classList.add('dt-pager');
-  if(!spec.show){host.hidden=true;host.replaceChildren();return host;}
-  host.hidden=false;
-  host.replaceChildren(...(spec.status?[el('span',{class:'muted'},spec.status)]:[]),button(spec.label,spec.onMore,spec.buttonClass??'secondary small'));
-  return host;
 }
 type Layout='table'|'cards'|'board'|'calendar'|'sheet'|'timeline';
 /** What a list gives its Timeline layout on each draw. */

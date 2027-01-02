@@ -569,3 +569,20 @@ def test_every_review_reason_for_one_session_is_kept(sid):
     row, = _effects([], {}, {}, {}, [], [{**item, 'reasons': ['OTHER_CLOSURE']},
                                          {**item, 'reasons': ['REOPEN_UNSAFE'], 'skipped': ['UNAVAILABLE']}], False)
     assert row['reasons'] == ['OTHER_CLOSURE', 'REOPEN_UNSAFE'] and row['skipped'] == ['UNAVAILABLE']
+
+
+@pytest.mark.parametrize(('start', 'refused'), [('2026-10-03T23:59:00+02:00', True), ('2026-10-04T00:00:00+02:00', False),
+                                                ('2026-10-10T23:59:00+02:00', False), ('2026-10-11T00:00:00+02:00', True)])
+def test_projected_duty_outside_its_own_draft_is_refused_before_a_later_draft_counts_it(start, refused):
+    from apps.api.errors import Problem
+    from apps.api.services.catalogue_preview import _require_within_period
+
+    data = {'organisation': {'timezone': 'Etc/GMT-2'}, 'context_draft': {
+        'id': 'middle', 'starts_on': '2026-10-11', 'ends_on': '2026-10-18',
+        'history': [{'id': 'early', 'starts_on': '2026-10-04', 'ends_on': '2026-10-11'}]}}
+    changes = {'early': {'moved': {'start': start}, 'omitted': None}, 'unrelated': {'other': {'start': '2020-01-01T00:00:00Z'}}}
+    if not refused:
+        return _require_within_period(data, changes)
+    with pytest.raises(Problem) as error:
+        _require_within_period(data, changes)
+    assert error.value.code == 'PREVIEW_INPUTS_INCOMPLETE'

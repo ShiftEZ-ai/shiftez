@@ -3,7 +3,7 @@ import {bidi,el,formatDate,plural,table} from './dom.js';
 import {parseDay} from './date_picker.js';
 import type {OpeningImpact,OpeningParticipant} from './generated.js';
 import {openingActions,openingReasons} from './opening_labels.js';
-import {renderPager} from './table_view.js';
+import {renderPager} from './pager.js';
 
 const actions={...openingActions,omit:'Omit session',suspend:'Release usual staff',restore:'Restore'};
 type Action=keyof typeof actions;

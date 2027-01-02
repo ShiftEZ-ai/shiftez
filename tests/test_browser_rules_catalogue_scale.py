@@ -35,6 +35,8 @@ def test_a_keep_change_on_a_thousand_line_rule_is_worked_out_once_and_checked_on
         first.locator('td[data-col="who"]').click()
         panel = page.locator('.rc-line-panel')
         expect(panel).to_be_visible()
+        # Once the opening check is answered, the page asks only for what a change alters; the panel still asks for it all.
+        expect(panel.get_by_role('img', name='No duplicate or overlap')).to_be_visible()
         note = 'Agreed at the rota meeting'
         panel.get_by_label('Note', exact=True).fill(note)
         checked_notes = []
@@ -53,7 +55,6 @@ def test_a_keep_change_on_a_thousand_line_rule_is_worked_out_once_and_checked_on
         page.clock.run_for(2000)  # past the page's 300 ms check and the panel's own reach and counting reads
         expect(page.locator('.app-footer')).to_contain_text('1 change not yet proposed')
         page.clock.run_for(1000)
-        # The opening check can arrive after the listener is attached, with the preceding note.
         assert checked_notes.count(note) == 1, checked_notes
     finally:
         context.close()

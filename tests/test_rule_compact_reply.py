@@ -5,6 +5,7 @@ from collections import Counter
 from datetime import date, timedelta
 from uuid import uuid4
 
+import pytest
 from sqlalchemy import select
 
 from apps.api import models as m
@@ -337,17 +338,49 @@ const patch={...compact({ids:['p1','p2'],lines:[
   incremental:{applied:true,changed_line_ids:['b'],reason:null},
   incremental_patch:{lines:{changed:[],cleared:[]},maps:{reach_details:{
     changed:[{line_id:'b',people:[{matched_paths:['who.1'],count:'all',at:[1]}],clinics:[],places:[]}],cleared:[],ids:['p1','p2']}}}};
-let mode='full';globalThis.fetch=async()=>json(mode==='held'?heldCheck:mode==='full'?fresh:patch);
+let mode='full',asked=0;globalThis.fetch=async()=>{asked++;return json(mode==='held'?heldCheck:mode==='full'?fresh:patch);};
+// An answer is shared for a second: each of these asks comes later.
+let now=Date.now();Date.now=()=>now+=2000;
 const freshFullCheck=await checkLines(entry,{on:true,lines,settings:{},reach_preview:true});
 mode='held';const heldClient=await checkLines(entry,{on:true,lines,settings:{},reach_preview:true});
 mode='incremental';const mergedClient=await checkLines(entry,{on:true,lines,settings:{},reach_preview:true,
   incremental:{baseLines:lines,changedLineIds:['b']},incrementalBase:{...heldClient,lines,checked_lines:heldClient.lines,
     check_revision:{department_revision:1},check_fingerprint:'same',check_inputs:{}}});
+assert.equal(asked,3);
 const reachOf=check=>check.reach_details.lines.map(row=>[row.line_id,...row.people.map(x=>[
   x.person_id,x.matched_paths,x.count])]);
 assert.deepEqual(reachOf(mergedClient),reachOf(freshFullCheck));
 assert.ok(reachOf(mergedClient).every(row=>row.every(value=>value!==undefined)));
 assert.ok(!JSON.stringify(mergedClient.reach_details).includes('"at"'));
+""")
+
+
+@pytest.mark.parametrize('first', ['incremental', 'compact'])
+def test_client_shares_one_check_of_the_same_lines_whatever_reply_each_asks_for(client_modules, first):
+    """A kept change is checked once: the page asks for an incremental reply, the open line's panel for a compact one."""
+    run(client_modules, f"const first={json.dumps(first)};" + r"""
+const {checkLines}=await mod('rule_catalogue.js');
+const entry={id:'duties_per_week',catalogue_version:1,default_settings:{},rule:null};
+const before=[{id:'a'},{id:'b'}],lines=[{id:'a'},{id:'b',note:'Agreed'}];
+const findings={duplicates:[],overlaps:[],warnings:[],issues:[]};
+const earlier={...findings,lines:before,reach:{a:1,b:1},check_revision:{},check_fingerprint:'same',check_inputs:{}};
+const whole={...findings,lines,reach:{a:1,b:2}};
+const patch={...findings,lines:[],incremental:{applied:true,changed_line_ids:['b'],reason:null},
+  incremental_patch:{lines:{changed:[lines[1]],cleared:[]},maps:{reach:{changed:{b:2},cleared:[]}}}};
+const sent=[];let gate=hold();
+globalThis.fetch=async(_,options)=>{const body=JSON.parse(options.body);sent.push(body.reply);await gate.promise;
+  return json(body.reply==='incremental'?patch:whole);};
+const asks={compact:fresh=>checkLines(entry,{on:true,lines,settings:{},reach_preview:false},undefined,fresh),
+  incremental:()=>checkLines(entry,{on:true,lines,settings:{},reach_preview:false,
+    incremental:{baseLines:before,changedLineIds:['b']},incrementalBase:earlier})};
+const second=first==='compact'?'incremental':'compact',answers=[asks[first](),asks[second]()];
+await settle();assert.deepEqual(sent,[first]);
+// What gates a proposal joins a whole check on its way, never one built on an earlier check.
+const gating=asks.compact(true);
+await settle();assert.deepEqual(sent,first==='compact'?['compact']:['incremental','compact']);
+gate.send();
+for(const answer of await Promise.all([...answers,gating])){
+  assert.deepEqual(answer.lines,lines);assert.deepEqual(answer.reach,{a:1,b:2});}
 """)
 
 

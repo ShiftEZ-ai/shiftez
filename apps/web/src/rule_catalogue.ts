@@ -2402,36 +2402,28 @@ export async function quotaAdjustmentIssues(value:Settings,current:Settings,inhe
   return [{field:'block_quota.prorate_department_days',message:`${reason} Turn off the adjustment or review the target and counting period.`}];
 }
 // A check asked while the same one is on its way, or just answered (1 s), shares it; later ones ask again.
-type CheckedEntry={settled:number;waiters:number;stop:AbortController;answer:Promise<Check>};
+type CheckedEntry={settled:number;waiters:number;stop:AbortController;incremental:boolean;answer:Promise<Check>};
 const checked=new Map<string,CheckedEntry>();
 onSessionReset(()=>{for(const v of checked.values())if(!v.settled)v.stop.abort();checked.clear();});
 /** The server's check of a rule's lines. The same lines asked together share one request (a Keep change used to send
- *  three at once: the page, the line's reach and its counting); a failed check is not kept. `signal`: an aborted caller
+ *  three at once: the page, the line's reach and its counting), also when the page asks for an incremental reply: merged
+ *  into its base, that is the same complete check. A failed check is not kept. `signal`: an aborted caller
  *  rejects cleanly, and the underlying fetch is aborted once no waiting caller remains. */
 export const checkLines=(e:Entry,body:Body,signal?:AbortSignal,fresh=false)=>{
   if(signal?.aborted)return Promise.reject(new ApiError('PAGE_LEFT','The page that asked for this was left.',0));
-  const sent=checkBody(e,body),key=e.id+' '+sent,now=Date.now();
+  const whole=checkBody(e,{...body,incremental:undefined}),key=e.id+' '+whole,now=Date.now();
   for(const [k,v] of checked)if(v.settled&&now-v.settled>1000)checked.delete(k);
-  // `fresh`: a check that gates a proposal never takes a settled answer (another rule may have changed meanwhile).
-  let hit=checked.get(key);if(fresh&&hit?.settled)hit=undefined;
+  // `fresh`: a check that gates a proposal never takes a settled answer (another rule may have changed meanwhile), nor one
+  // built on an earlier check.
+  let hit=checked.get(key);if(fresh&&(hit?.settled||hit?.incremental))hit=undefined;
   if(!hit){const stop=new AbortController();
-    const mine:CheckedEntry={settled:0,waiters:0,stop,answer:request<Check&{reach_details?:RuleCompactReach}>(`/api/rules/catalogue/${e.id}/check`,{method:'POST',question:true,signal:stop.signal,body:sent})
-      .then(r=>r.reach_details?.ids?{...r,reach_details:reachRows(r.reach_details)}:r)};
+    const mine:CheckedEntry={settled:0,waiters:0,stop,incremental:!!body.incremental,answer:request<Check&{reach_details?:RuleCompactReach}>(`/api/rules/catalogue/${e.id}/check`,{method:'POST',question:true,signal:stop.signal,body:body.incremental?checkBody(e,body):whole})
+      .then(r=>completeCheck(r.reach_details?.ids?{...r,reach_details:reachRows(r.reach_details)}:r,body.incrementalBase))};
     checked.set(key,mine);hit=mine;
     mine.answer.then(()=>{mine.settled=Date.now();},()=>{if(checked.get(key)===mine)checked.delete(key);});}
   const entry=hit;
   if(!entry.settled)entry.waiters++;
-  const raw=entry.answer.then(r=>{
-    const patch=r.incremental_patch?.maps?.reach_details;
-    const normalizedPatch:Check=patch&&Array.isArray(patch.changed)?{
-      ...r,
-      incremental_patch:{...r.incremental_patch!,maps:{...r.incremental_patch!.maps,reach_details:{...patch,
-        changed:patch.changed.flatMap(row=>reachRows({ids:patch.ids||[],lines:[row as unknown as RuleCompactReach['lines'][number]]}).lines)}}},
-    } as Check:r;
-    const normalized:Check=normalizedPatch;
-    const merged=body.incrementalBase?mergeIncrementalCheck(body.incrementalBase,normalized):normalized;
-    learn(body.lines,merged.line_specificity);learnDates(body.lines,merged.dated);return merged;
-  });
+  const raw=entry.answer.then(r=>{learn(body.lines,r.line_specificity);learnDates(body.lines,r.dated);return r;});
   if(!signal)return raw;
   return new Promise<Check>((resolve,reject)=>{
     let done=false;
@@ -2447,6 +2439,16 @@ export const checkLines=(e:Entry,body:Body,signal?:AbortSignal,fresh=false)=>{
     );
   });
 };
+/** An incremental reply merged into the check it was asked against (`base`); any other reply as it is. */
+function completeCheck(r:Check,base?:Check):Check{
+  if(!base)return r;
+  const patch=r.incremental_patch?.maps?.reach_details;
+  return mergeIncrementalCheck(base,patch&&Array.isArray(patch.changed)?{
+    ...r,
+    incremental_patch:{...r.incremental_patch!,maps:{...r.incremental_patch!.maps,reach_details:{...patch,
+      changed:patch.changed.flatMap(row=>reachRows({ids:patch.ids||[],lines:[row as unknown as RuleCompactReach['lines'][number]]}).lines)}}},
+  }:r);
+}
 const checkBody=(e:Entry,body:Body)=>JSON.stringify({catalogue_version:e.catalogue_version,day:body.day,reply:body.incremental?'incremental':'compact',on:body.on,lines:wire(body.lines,linesOf(e)),settings:body.settings??settingsOf(e),balance_between_people:body.balance??balanceOf(e),...(body.reach_preview===false?{reach_preview:false}:{}),...(body.reach_line_id?{reach_line_id:body.reach_line_id}:{}),...(body.incremental?{incremental_base:{...body.incrementalBase,lines:wire(body.incremental.baseLines,linesOf(e)),changed_line_ids:body.incremental.changedLineIds,checked_lines:body.incrementalBase?.lines,check_revision:body.incrementalBase?.check_revision,check_fingerprint:body.incrementalBase?.check_fingerprint,check_inputs:body.incrementalBase?.check_inputs}}:{})});
 /** Withdraw or decline one proposal, with Undo (it comes back waiting for approval). A catalogue rule's Undo is the
  *  shared one (api.ts); a legacy rule's is offered here, so the legacy page's own declines (inside its corrections and

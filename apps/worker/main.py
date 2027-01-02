@@ -3122,7 +3122,9 @@ PUBLISHED_LIMIT_NOTICE_SECONDS = 600  # wait until no process of an earlier rele
 PUBLISHED_LIMIT_NOTICE_BATCH = 20  # max pre-#4592 candidate publications evaluated per housekeeping tick
 PUBLISHED_LIMIT_NOTICE_PASS_SECONDS = 2  # stop scanning after this much time; resume on the next tick
 _published_limit_notices_due = WeakKeyDictionary()  # when to look, or None once done
-_published_limit_notices_progress = WeakKeyDictionary()  # engine -> [organisations_deque, after_publication_id]
+# engine -> [organisations_deque, after_publication_id, {organisation: publications whose check failed, None for all}, the
+# same of the scan before, when this one checks only those]
+_published_limit_notices_progress = WeakKeyDictionary()
 
 
 def tell_swaps_ended_earlier(engine):
@@ -3157,7 +3159,9 @@ def tell_published_limit_notices(engine, *, limit=PUBLISHED_LIMIT_NOTICE_BATCH,
     later list change, once per publication (#4619). Never alters the rota or its stored evidence.
 
     Bounded per housekeeping tick by `limit` candidate publications and `budget_seconds` wall time; unfinished
-    scans keep a per-engine cursor and resume on the next tick until every organisation finishes."""
+    scans keep a per-engine cursor and resume on the next tick until every organisation finishes. A publication or
+    organisation whose check ends in an error holds up no other, and is checked again after
+    PUBLISHED_LIMIT_NOTICE_SECONDS until it has its answer."""
     from apps.api.services import published_limit_notices
 
     started = time.monotonic()
@@ -3169,9 +3173,9 @@ def tell_published_limit_notices(engine, *, limit=PUBLISHED_LIMIT_NOTICE_BATCH,
     if progress is None:
         with transaction(engine) as db:
             organisations = deque(published_limit_notices.organisations_to_check(db))
-        progress = [organisations, None]
+        progress = [organisations, None, {}, None]
         _published_limit_notices_progress[engine] = progress
-    organisations, after_publication_id = progress
+    organisations, after_publication_id, failures, again = progress
     deadline = started + budget_seconds
     remaining = max(1, limit)
     orgs_checked = 0
@@ -3183,19 +3187,31 @@ def tell_published_limit_notices(engine, *, limit=PUBLISHED_LIMIT_NOTICE_BATCH,
         organisation_id = organisations[0]
         bound = organisation_engine(engine, organisation_id)
         _touch_alive_file()
-        with transaction(bound) as db:
-            found, next_cursor, evaluated = published_limit_notices.missed_limits_slice(
-                db, organisation_id, now, after_publication_id=after_publication_id,
-                limit=remaining, deadline=deadline)
-        if found:
-            def tell(db, batch=found):
-                require_current_schema(db)
-                return published_limit_notices.tell_missed_batch(db, batch)
-            try:
+        try:
+            with transaction(bound) as db:
+                found, next_cursor, evaluated, failed = published_limit_notices.missed_limits_slice(
+                    db, organisation_id, now, after_publication_id=after_publication_id,
+                    limit=remaining, deadline=deadline, only=again and again[organisation_id])
+            if found:
+                def tell(db, batch=found):
+                    require_current_schema(db)
+                    return published_limit_notices.tell_missed_batch(db, batch)
                 told += retry_write(bound, tell)
-            except DatabaseWriteDeferred:
-                _published_limit_notices_due[engine] = 0
+        except DatabaseWriteDeferred:
+            _published_limit_notices_due[engine] = 0
+            raise
+        except Exception as exc:
+            if organisation_faults.everyones(exc):
                 raise
+            log.warning('published_limit_notice_failed', extra={
+                'organisation_id': organisation_id, 'error_code': failure_code(exc)})
+            failures[organisation_id] = None
+            orgs_checked += 1
+            organisations.popleft()
+            progress[1] = after_publication_id = None
+            continue
+        if failed is not None:
+            failures.setdefault(organisation_id, set()).add(failed)
         orgs_checked += 1
         remaining -= evaluated
         if next_cursor is not None:
@@ -3203,7 +3219,9 @@ def tell_published_limit_notices(engine, *, limit=PUBLISHED_LIMIT_NOTICE_BATCH,
             break
         organisations.popleft()
         progress[1] = after_publication_id = None
-    if not organisations:
+    if not organisations and failures:
+        _published_limit_notices_progress[engine] = [deque(failures), None, {}, failures]  # due as set above
+    elif not organisations:
         _published_limit_notices_progress.pop(engine, None)
         _published_limit_notices_due[engine] = None
     else:
@@ -4800,6 +4818,7 @@ def notification_loop(engine, settings, stopped, wake=None, *, dispatch=True):
                 listener = None
     try:
         while not stopped.is_set():
+            timeout = settings.worker_notification_poll_seconds
             if dispatch:
                 try:
                     worked = process_push_one(engine, settings, record_worker_heartbeat=False)
@@ -4810,8 +4829,10 @@ def notification_loop(engine, settings, stopped, wake=None, *, dispatch=True):
                     log.warning('notification_dispatch_failed', extra={'error_code': type(exc).__name__})
                     worked = False
                 if worked:
-                    continue
-            timeout = settings.worker_notification_poll_seconds
+                    if listener is None or stopped.is_set():
+                        continue
+                    # Give job wakes a turn without delaying the next outbox batch.
+                    timeout = 0
             if listener is None:
                 stopped.wait(timeout)
                 continue

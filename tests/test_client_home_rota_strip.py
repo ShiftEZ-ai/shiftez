@@ -91,6 +91,7 @@ N.prototype.getAttribute = function(k) {
 };
 N.prototype.hasAttribute = function(k) { return this.getAttribute(k) !== null; };
 N.prototype.focus = function() {};
+N.prototype.contains = function(node) { return node === this || this.all().includes(node); };
 N.prototype.getRootNode = function() { let p = this; while (p.parentElement) p = p.parentElement; return p === document.body ? document : p; };
 N.prototype.cloneNode = function() {
   const c = _wrap(this.tag);

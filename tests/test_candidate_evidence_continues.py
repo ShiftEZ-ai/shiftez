@@ -254,9 +254,9 @@ def test_a_sign_that_cannot_be_written_takes_little_time_from_the_finish(run, mo
     assert_delivered(run.h, run.job_id, run.rows())
 
 
-def _whole_second_clock_start(now=None):
-    """Start a frozen clock on a whole second >= `now` so adding integer budgets never loses a float64 ULP across 2**k."""
-    return ceil(monotonic() if now is None else now)
+def _whole_second(value):
+    """Round `value` up to a whole second so adding integer budgets never loses a float64 ULP across 2**k."""
+    return ceil(value)
 
 
 @pytest.mark.parametrize('h', [pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
@@ -264,7 +264,7 @@ def test_a_finish_that_waits_for_the_lock_of_all_saves_again_and_again_shows_a_l
     """Each try gives up after its time. The sign needs no shared lock, and the lease is not renewed by waiting."""
     # Only the simulated waits advance time, from a whole second so adding 2 s never loses a float64 ULP across 2**k
     # (which made database._remaining truncate 1999.9999999999432 ms to 1999 ms and stop 1 ms early).
-    start = _whole_second_clock_start()
+    start = _whole_second(monotonic())
     monkeypatch.setattr(run.clock, 'monotonic', lambda: start + run.offset[0])
     settings = replace(run.h.settings, command_write_budget_ms=2000)
     engine = run.engine.execution_options(rota_write_settings=settings)
@@ -306,7 +306,7 @@ def test_frozen_finish_clock_stays_exact_across_power_of_two_boundaries(monkeypa
         monkeypatch.setattr(database, 'time', SimpleNamespace(monotonic=lambda: reading))
         assert database._remaining(reading + budget_s) == 1999
 
-    start, offset = _whole_second_clock_start(reading), [0.0]
+    start, offset = _whole_second(reading), [0.0]
     assert start >= reading
     monkeypatch.setattr(database, 'time', SimpleNamespace(monotonic=lambda: start + offset[0]))
     for _ in range(4):

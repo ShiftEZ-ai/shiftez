@@ -2,7 +2,7 @@ import {abortSlot, latestSignal, request} from './api.js';
 import {byLabel, distinct, el, readFailed, select, type Choice} from './dom.js';
 import {skeleton} from './loading.js';
 import {showDay} from './date_picker.js';
-import {selectSearch} from './picker.js';
+import {selectKeywords, selectSearch} from './picker.js';
 import type {PeoplePickerPage} from './generated.js';
 
 type SharedPick = {id: string; name: string};
@@ -211,6 +211,8 @@ export function peoplePickerScope(workspace?: string, localChoices?: (day?: stri
       warning.hidden = !warning.textContent;
     };
     const searchSlot = 'people-picker:' + field.input.id;
+    // Controlled supervisors may reuse the same ID for a masked option.
+    selectKeywords(field.input, option => !controlled && state === 'ready' ? choiceById.get(option.value)?.keywords : undefined);
     const closePicker = selectSearch(field.input, () => {
       if (controlled || state !== 'ready') return undefined;
       const kept = activeSavedNonmember();

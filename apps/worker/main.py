@@ -2266,6 +2266,8 @@ def generation_finish_context(db, job, claim, *, snapshot=..., check_policies=Fa
 
 
 def prepare_generation_result(db, job, claim, result, error, context, *, progress, error_detail, recover_checkpoint):
+    from functools import cache
+
     from apps.api.workspace_baselines import (bind_generation_baseline_reference,
                                               retain_terminal_generation_manifest, verify_generation_snapshot)
     from .generation_evidence import prepare_completed_candidate_evidence
@@ -2282,17 +2284,22 @@ def prepare_generation_result(db, job, claim, result, error, context, *, progres
     can_recover = (current and claim.get('input_fingerprint', job.input_fingerprint) == job.input_fingerprint
                    and error not in {'ACCESS_REVOKED', 'STALE_INPUTS', 'STALE_SCHEDULER'})
     discard = error in {'ACCESS_REVOKED', 'STALE_SCHEDULER'}
-    has_saved_proposal = not discard and validated_saved_proposal(job)
+
+    @cache
+    def has_saved_proposal():
+        # Binding a saved candidate hashes the whole snapshot. Only recovery needs it, once per fresh row.
+        return not discard and validated_saved_proposal(job)
+
     if can_recover and (result or {}).get('status') != 'cancelled':
         saved = job.result or {}
         incoming = (result or {}).get('status')
         if (staged_generation_result(saved) and (not error or incoming == saved.get('status'))
                 or saved.get(GENERATION_RECOVERY_MARKER) is not None and saved[GENERATION_RECOVERY_MARKER] == incoming
-                and has_saved_proposal):
+                and has_saved_proposal()):
             result = saved
     if not error and not can_recover:
         if (not any(key in job.input_snapshot for key in ('generation_scope', 'generation_role_bindings'))
-                and has_saved_proposal):
+                and has_saved_proposal()):
             result = job.result
         else:
             result, error = None, 'STALE_INPUTS'
@@ -2305,7 +2312,7 @@ def prepare_generation_result(db, job, claim, result, error, context, *, progres
         recover_current = can_recover and terminal.get('status') != 'cancelled'
         if recover_current and not error and not validated_proposal(result, job.input_fingerprint):
             saved = job.result or {}
-            if has_saved_proposal and terminal.get('status') in RESUMABLE_GENERATION_RESULTS | {None}:
+            if terminal.get('status') in RESUMABLE_GENERATION_RESULTS | {None} and has_saved_proposal():
                 result = saved
             elif recover_checkpoint:
                 # Finish the current attempt with its confirmed checkpoint before clearing expired preparation.
@@ -2315,7 +2322,7 @@ def prepare_generation_result(db, job, claim, result, error, context, *, progres
             if not recover_current:
                 result = None
             elif (result is saved and not unvalidated_checkpoint(saved)
-                  or has_saved_proposal and terminal.get('status') not in GENERATION_RUN_ERROR_RESULTS):
+                  or terminal.get('status') not in GENERATION_RUN_ERROR_RESULTS and has_saved_proposal()):
                 result = saved
             else:
                 result = failed_generation_receipt(terminal)

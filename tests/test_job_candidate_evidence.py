@@ -642,6 +642,60 @@ def test_job_list_reports_stored_candidate_evidence_count(h):
     assert listed['result']['candidate_evidence_count'] == stored_count == len(rows)
 
 
+@pytest.mark.parametrize('recover_checkpoint', [True, False], ids=['prepared', 'direct'])
+def test_generation_finish_checks_saved_binding_only_for_recovery(monkeypatch, recover_checkpoint):
+    from apps.api import workspace_baselines
+    from apps.worker import generation_evidence
+    from packages.domain.solver_rules import COMPILER_VERSION
+
+    snapshot = {'generation_engine': 'cp_sat', 'compiler_version': COMPILER_VERSION,
+                'fingerprint': 'frozen', 'generation_session_ids': ['one']}
+    preparation_key = worker.generation_preparation_key
+    key = preparation_key(snapshot)
+    assert key is not None
+    claim = {'input_fingerprint': 'frozen', 'generation_preparation_key': key, 'resume_days': 1}
+    saved = {'status': 'candidate_feasible', 'input_fingerprint': 'frozen', 'score_completed': False}
+    checked = []
+
+    def counted(inputs):
+        checked.append(inputs)
+        return preparation_key(inputs)
+
+    monkeypatch.setattr(worker, 'generation_preparation_key', counted)
+    monkeypatch.setattr(workspace_baselines, 'verify_generation_snapshot', lambda *_: object())
+    monkeypatch.setattr(generation_evidence, 'generation_manifest', lambda *args, **kwargs: {})
+    db = SimpleNamespace(get=lambda *_: None)
+
+    def finish(incoming, *, inputs=snapshot, prior=saved):
+        job = m.Job(kind='generation', input_fingerprint='frozen', input_snapshot=inputs,
+                    result=prior, read_metadata={'_candidate_preparation_key': key})
+        values, _, _, _ = worker.prepare_generation_result(
+            db, job, claim, incoming, None, (None, True, False), progress=None,
+            error_detail=None, recover_checkpoint=recover_checkpoint)
+        assert values['status'] == 'succeeded'
+        return values['result']
+
+    incoming = {**saved, 'score_completed': True}
+    assert finish(incoming) == incoming
+    assert checked == []
+    assert finish({'status': 'cancelled'}) == {'status': 'cancelled'}
+    assert checked == []
+
+    # A translation failure can use the staged recovery only through its matching marker.
+    failure = {'status': 'translation_error'}
+    assert finish(failure, prior={**saved, worker.GENERATION_RECOVERY_MARKER: failure['status']}) == saved
+    assert checked == [snapshot]
+    terminal = {'status': 'unknown_time_limit'}
+    assert finish(terminal) == saved
+    assert checked == [snapshot, snapshot]
+
+    # A changed selection must fail both marker and timeout recovery with a single fresh check.
+    marked = {**saved, worker.GENERATION_RECOVERY_MARKER: terminal['status']}
+    changed = {**snapshot, 'generation_session_ids': ['two']}
+    assert finish(terminal, prior=marked, inputs=changed) == terminal
+    assert checked == [snapshot, snapshot, changed]
+
+
 @pytest.fixture
 def department_generation_finish(scale_harness, monkeypatch):
     from apps.api import serialization
@@ -851,9 +905,9 @@ def test_department_generation_finish_prepares_before_the_writer(department_gene
     assert writer_work == []
     assert all(count > 0 for count in prepared_work.values()), prepared_work
     for name in ('prepare_evidence_rows', 'review_allocation_quality', 'generation_manifest',
-                 'refresh_job_result_projection', 'encoded_job_json',
-                 'generation_preparation_key'):
+                 'refresh_job_result_projection', 'encoded_job_json'):
         assert finish_prepared_work[name] > 0, (name, finish_prepared_work)
+    assert finish_prepared_work['generation_preparation_key'] == 0
     assert len(saves) == 3
     # The lease heartbeat commits independently of the explicit flush.
     assert {(phase, shared) for phase, shared, _ in timings} - {('checkpoint', True)} == {

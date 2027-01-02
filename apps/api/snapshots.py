@@ -8,6 +8,7 @@ from collections.abc import Mapping
 from packages.contracts.schemas import GENERATION_RUNTIME_OPTIONS
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone, UTC
+from functools import cache
 from operator import itemgetter
 from threading import Lock
 from typing import Literal, NamedTuple
@@ -535,6 +536,53 @@ def shift_records(db, rows, *, include_participants=True) -> list[dict]:
             if rows := closed.get(shift['id']):
                 shift['capacity_slot_closures'] = rows
     return result
+
+
+def day_shift_records(db, query):
+    """The sessions `query` selects, as `shift_records` gives them but with only what a day total reads: no clinics, of the
+    type its name, short code and colour, and of each person when they are there and the written reason. Times are
+    instants. The number of statements does not depend on how many sessions or rotas there are."""
+    S, A, C = m.Shift, m.Assignment, m.CapacitySlotAbsenceClosure
+    sqlite = db.get_bind().dialect.name == 'sqlite'
+
+    def instant(column):  # Text avoids SQLAlchemy's regex DateTime parser; `aware` reads either.
+        return cast(column, Text) if sqlite else column
+
+    parsed = cache(aware)  # So do a few thousand instants.
+
+    @cache
+    def document(raw):  # Thousands of sessions repeat a few snapshots: read each text once.
+        return json.loads(raw)
+
+    @cache
+    def shown_type(raw):
+        found = document(raw) or {}
+        return {'name': found.get('name'), 'short_code': found.get('short_code'),
+                'definition': {'colour': (found.get('definition') or {}).get('colour')}}
+
+    rows = db.execute(query.with_only_columns(
+        S.id, S.workspace_id, instant(S.start), instant(S.end), S.cancelled, S.assignment_type_id,
+        cast(S.type_snapshot, Text), cast(S.series_snapshot, Text))).all()
+    if not rows:
+        return []
+    workspaces = {row[1] for row in rows}
+    options = {'shift_workspace_id': next(iter(workspaces))} if len(workspaces) == 1 else {}
+    people = defaultdict(list)
+    linked = query.order_by(None).execution_options(**options)
+    for ident, shift_id, person_id, start, end, segments, reason in db.execute(linked.join(A, A.shift_id == S.id).with_only_columns(
+            A.id, A.shift_id, A.person_id, instant(A.start), instant(A.end), cast(A.segments, Text), A.override_reason)):
+        people[shift_id].append({'id': ident, 'person_id': person_id, 'start': parsed(start), 'end': parsed(end),
+                                 'segments': [] if segments == '[]' else document(segments), 'override_reason': reason})
+    by_person = itemgetter('person_id')
+    for assigned in people.values():
+        assigned.sort(key=by_person)
+    closing = set(db.scalars(linked.join(C, active_closure_links(C.shift_id == S.id)).with_only_columns(S.id)))
+    closed = capacity_slot_closures(db, closing) if closing else {}
+    return [{'id': ident, 'workspace_id': workspace_id, 'start': parsed(start), 'end': parsed(end), 'cancelled': cancelled,
+             'assignment_type_id': type_id, 'type_snapshot': shown_type(typ),
+             'series_snapshot': None if series is None else document(series), 'participants': people[ident],
+             **({'capacity_slot_closures': closed[ident]} if ident in closed else {})}
+            for ident, workspace_id, start, end, cancelled, type_id, typ, series in rows]
 
 
 # Beside the sessions of an edit's stored pre-state, for Undo only: {closure id: its written reason}.

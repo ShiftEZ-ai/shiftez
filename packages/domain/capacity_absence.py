@@ -131,7 +131,7 @@ def project_capacity_slot_absence(shift: Mapping, *, absent_person_ids: Iterable
 def has_capacity_evidence(shift: Mapping) -> bool:
     """Whether this session uses capacity slots at all; every other session keeps its existing states."""
     definition = (shift.get("series_snapshot") or {}).get("definition") or {}
-    return bool(shift.get("capacity_slots") or closures_in_force(shift)
+    return bool(shift.get("capacity_slots") or shift.get("capacity_slot_closures") and closures_in_force(shift)
                 or definition.get("capacity_slot_absence_closure"))
 
 

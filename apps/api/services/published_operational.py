@@ -48,13 +48,14 @@ def project(db, actor, publications, shifts, zone, start, end, *, flagged=False)
     """One warning task per issued participant, with merged exact future absence/presence intersections."""
     from .schedule_view import session_overlap_flags
     team = actor.permits(*s.PERMISSIONS['schedule.read_team'])
+    coordinator = actor.permits('coordinator')
     now = m.now()
     current = {p.id: p for p in publications if p.current and p.department_id == actor.department_id}
     shifts = [row for row in shifts if row.get('publication_id') in current and not inactive(row)]
     if not flagged:
         shifts = session_overlap_flags(db, actor, shifts, zone, team=team)
     amendments = {}
-    if actor.permits('coordinator') and current:
+    if coordinator and current:
         W = m.Workspace
         for base, wid in db.execute(select(W.base_publication_id, W.id).where(
                 W.department_id == actor.department_id, W.base_publication_id.in_(current),
@@ -62,6 +63,8 @@ def project(db, actor, publications, shifts, zone, start, end, *, flagged=False)
             amendments.setdefault(base, wid)
     warnings = {p.id: [] for p in publications}
     for shift in shifts:
+        if not shift.get('double_booking_conflicts'):
+            continue
         pub = current[shift['publication_id']]
         if aware(shift['start']) >= local_midnight(schedule.until(pub), zone):
             continue
@@ -85,7 +88,7 @@ def project(db, actor, publications, shifts, zone, start, end, *, flagged=False)
                           'amendment_workspace_id': amendments.get(pub.id), 'shift_id': shift['id'],
                           'amendment_shift_id': None,
                           'amendment_shift_state': 'changed_or_missing' if pub.id in amendments else 'not_created',
-                          'date': aware(shift['start']).astimezone(ZoneInfo(zone)).date().isoformat()} if actor.permits('coordinator') else None
+                          'date': aware(shift['start']).astimezone(ZoneInfo(zone)).date().isoformat()} if coordinator else None
                 warnings[pub.id].append({'key': snapshot_hash([pub.id, shift['id'], pid]),
                     'publication_id': pub.id, 'workspace_id': pub.workspace_id, 'shift_id': shift['id'],
                     'assignment_id': participant['id'], 'person_id': pid,

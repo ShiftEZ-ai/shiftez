@@ -10,6 +10,7 @@ from packages.domain.recurrence import (inactive, occurrence_participants, occur
                                         template_bookings, usual_assignee_fixed, with_series_state)
 from packages.domain.time import aware
 from packages.domain.validation import index_person_rows
+from .opening_dates import project_opening_dates as project_opening_dates
 from .series_protection import participant_exceptions, participant_holds
 
 
@@ -109,7 +110,7 @@ def project_series_dates(data, previous_date_sets, set_id, *, can_restore=None):
     current = {'date_sets': data['date_sets'], 'workspace': workspace}
     for calendar in (old, current):
         calendar['_date_set_cache'] = prepare_date_sets(calendar)
-    omitted, proposed, conflicts, plans = set(), [], [], []
+    conflicts, plans = [], []
     exceptions = participant_exceptions(data)
     for series in data['recurring_series']:
         if (not series['active'] or set_id not in series_date_sets(series['definition'])
@@ -144,8 +145,15 @@ def project_series_dates(data, previous_date_sets, set_id, *, can_restore=None):
         conflicts.extend(held)
         if changed:
             plans.append((series, saved, changed))
+    return project_date_plans(data, plans), conflicts
+
+
+def project_date_plans(data, plans):
+    """Place all proposed sessions together with deterministic preview-only identities."""
     if not plans:
-        return data, conflicts
+        return data
+    workspace = data['workspace']
+    omitted, proposed = set(), []
     by_series = date_placements(data, plans)
     for series, saved, changed in plans:
         placements = by_series[series['id']]
@@ -171,4 +179,4 @@ def project_series_dates(data, previous_date_sets, set_id, *, can_restore=None):
                                   'shift_id': sid, 'source': 'recurring'} for p in people]})
     rows = [r for r in data['shifts'] if r['id'] not in omitted] + proposed
     return with_series_state({**data, 'shifts': sorted(rows, key=lambda r: (r['start'], r['id'])),
-        'focus_ids': [sid for sid in data['focus_ids'] if sid not in omitted] + [r['id'] for r in proposed]}), conflicts
+        'focus_ids': [sid for sid in data['focus_ids'] if sid not in omitted] + [r['id'] for r in proposed]})

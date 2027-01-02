@@ -9878,6 +9878,57 @@ class ProgrammeEligibilityInput(Schema):
         return self
 
 
+class OpeningReconcile(Schema):
+    """One shared calendar rule across the draft, in local occurrence dates [from_on, until_on)."""
+    workspace_id: ID
+    calendar_id: ID
+    date_set_id: ID
+    from_on: date
+    until_on: date
+    reason: Reason
+
+
+class OpeningParticipant(Schema):
+    person_id: ID
+    source: str | None
+    fixed: bool
+
+
+class OpeningImpact(Schema):
+    shift_id: ID | None
+    series_id: ID | None
+    occurrence_on: date | None
+    calendar_id: ID
+    date_set_id: ID
+    start: datetime
+    end: datetime
+    action: Literal['close', 'reopen', 'review', 'unchanged']
+    reasons: list[Literal['ASSIGNMENT_FIXED', 'ASSIGNMENT_LOCKED', 'SERIES_MODIFIED', 'SERIES_LINEAGE_UNKNOWN',
+                          'SERIES_CHANGED', 'OTHER_CLOSURE', 'APPROVAL', 'EXCEPTION', 'CLOSURE_DISALLOWED_BY_POLICY',
+                          'REOPEN_UNSAFE', 'CALENDAR_CLOSED']]
+    participants: list[OpeningParticipant]
+
+
+class OpeningCounts(Schema):
+    closed_count: int
+    reopened_count: int
+    review_count: int
+
+
+class OpeningPreview(Schema):
+    preview: Literal[True]
+    committed: Literal[False]
+    source_revision: int
+    source_fingerprint: str
+    opening_impact: list[OpeningImpact]
+    counts: OpeningCounts
+    validation: dict[str, Any]
+
+
+class OpeningResult(OpeningCounts):
+    opening_impact: list[OpeningImpact]
+
+
 class SeriesReconcile(Schema):
     workspace_id: ID
     series_id: ID

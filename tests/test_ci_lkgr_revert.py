@@ -1065,6 +1065,22 @@ def test_red_main_cli_flake_execute_revert_and_bad_idempotency_json(tmp_path: Pa
 
 FAKE_GH = """#!/usr/bin/env bash
 echo "$*" >> "$RUNNER_TEMP/gh.log"
+fail_times() {
+  local key="$1" limit="${2:-0}"
+  [[ "$limit" =~ ^[0-9]+$ ]] && (( limit > 0 )) || return 1
+  local counter="$RUNNER_TEMP/fail.$key"
+  local seen=$(cat "$counter" 2>/dev/null || echo 0)
+  seen=$((seen + 1))
+  echo "$seen" > "$counter"
+  (( seen <= limit ))
+}
+emit_jsonl() {
+  local payload="$1"
+  if [[ -z "$payload" ]]; then
+    return 1
+  fi
+  jq -c '.[]' <<< "$payload"
+}
 case "$1 $2" in
   "pr list") echo "$OPEN_PRS" ;;
   "issue list") echo "$OPEN_ISSUES" ;;
@@ -1072,11 +1088,23 @@ case "$1 $2" in
   "issue create") echo https://example.test/issues/1 ;;
   "issue close") [[ "$3" != "$CLOSE_FAILS" ]] ;;
   "api "*)
-    if [[ "$2 $3" == "--paginate --slurp" ]]; then
-      [[ -z "$JOBS_FAIL" ]] && echo "$JOBS_JSON"
-    else
-      [[ -z "$API_FAILS" ]] && echo "$API_ANSWER"
-    fi ;;
+    endpoint="${!#}"
+    case "$endpoint" in
+      *"/jobs?"*)
+        fail_times jobs "${JOBS_FAIL_COUNT:-0}" && exit 1
+        [[ -z "$JOBS_FAIL" ]] && echo "$JOBS_JSON" ;;
+      *"/pulls?"*)
+        fail_times pulls "${PRS_FAIL_COUNT:-0}" && { echo '{"partial":true'; exit 1; }
+        [[ -z "$PRS_FAIL" ]] && emit_jsonl "$OPEN_PRS" ;;
+      *"/issues?"*creator=*)
+        [[ -z "$API_FAILS" ]] && echo "$API_ANSWER" ;;
+      *"/issues?"*)
+        fail_times issues "${ISSUES_FAIL_COUNT:-0}" && { echo '{"partial":true'; exit 1; }
+        [[ -z "$ISSUES_FAIL" ]] && emit_jsonl "$OPEN_ISSUES" ;;
+      *)
+        fail_times runs "${RUNS_FAIL_COUNT:-0}" && exit 1
+        [[ -z "$API_FAILS" ]] && echo "$API_ANSWER" ;;
+    esac ;;
 esac
 """
 
@@ -1129,7 +1157,7 @@ class GuardRun:
             "GITHUB_SHA": self.sha, "GITHUB_SERVER_URL": "https://example.test", "GITHUB_REPOSITORY": "synthetic/repo",
             "GITHUB_RUN_ID": "7", "GITHUB_STEP_SUMMARY": str(self.temp / "summary.md"),
             "OPEN_PRS": "[]", "OPEN_ISSUES": "[]", "PR_CREATE_FAILS": "",
-            "API_FAILS": "", "CLOSE_FAILS": "",
+            "API_FAILS": "", "CLOSE_FAILS": "", "GH_RETRY_BASE_SECONDS": "0",
             "DOWNLOAD_OUTCOME": "success", "PLAN_RESULT": "success", "STATIC_RESULT": "success",
             "TESTS_RESULT": "failure", "BROWSER_RESULT": "success", "GITHUB_RUN_ATTEMPT": "1",
         }
@@ -1357,6 +1385,72 @@ def test_guard_fails_loudly_when_it_cannot_check_for_duplicates(tmp_path: Path):
     guard.shard("tests-1", "tests/test_a.py::test_x")
     assert guard.finish("1", OPEN_PRS="") == (1, "blocked_idempotency_check_failed")
     assert guard.created == [] and set(guard.branches) == {"main"}
+
+
+def test_guard_paginates_more_than_100_open_prs_and_issues_without_truncation(tmp_path: Path):
+    guard = GuardRun(tmp_path, "apps/sample.py")
+    guard.shard("tests-1", "tests/test_a.py::test_x")
+    step_script = guard.scripts["List open pull requests and issues"]
+    assert "--limit 100" not in step_script
+    assert "pulls?state=open&per_page=100" in step_script and "--paginate" in step_script
+    assert "issues?state=open&per_page=100" in step_script
+    prs = [
+        {"number": i, "title": f"PR {i}", "headRefName": f"feat/other-{i}", "body": "", "url": f"https://example.test/pull/{i}"}
+        for i in range(1, 150)
+    ] + [{
+        "number": 150,
+        "title": f"Revert {guard.sha[:12]}",
+        "headRefName": f"revert/auto-{guard.sha[:12]}",
+        "body": "",
+        "url": "https://example.test/pull/150",
+    }]
+    assert guard.finish("1", OPEN_PRS=json.dumps(prs)) == (0, "noop_duplicate_pr"), guard.log
+    assert "pull/150" in guard.summary
+
+    issues = [
+        {"number": i, "title": f"Issue {i}", "body": "unrelated", "url": f"https://example.test/issues/{i}"}
+        for i in range(1, 150)
+    ] + [{
+        "number": 150,
+        "title": f"[Roll-Forward Alert] Red main on {guard.sha[:12]}",
+        "body": ci_lkgr_revert.rollforward_issue_marker(guard.sha),
+        "url": "https://example.test/issues/150",
+    }]
+    assert guard.finish("", OPEN_ISSUES=json.dumps(issues)) == (0, "noop_duplicate_issue"), guard.log
+    assert "issues/150" in guard.summary
+
+
+def test_guard_retries_transient_gh_api_failures_and_recovers_without_partial_json(tmp_path: Path):
+    guard = GuardRun(tmp_path, "apps/sample.py")
+    guard.shard("tests-1", "tests/test_a.py::test_x")
+    prs = [{"number": 9, "title": "dup", "headRefName": f"revert/auto-{guard.sha[:12]}", "body": "",
+            "url": "https://example.test/pull/9"}]
+    # Two transient 503s (with partial stdout corruption on pulls/issues) recover cleanly on the third try.
+    code, outputs = guard.step("Collect failed tests", JOBS_FAIL_COUNT="2")
+    assert (code, outputs["retry"]) == (0, "true"), guard.log
+    code, _ = guard.step("List open pull requests and issues", OPEN_PRS=json.dumps(prs),
+                         PRS_FAIL_COUNT="2", ISSUES_FAIL_COUNT="2", RUNS_FAIL_COUNT="2")
+    assert code == 0, guard.log
+    assert json.loads((guard.temp / "existing_prs.json").read_text(encoding="utf-8")) == prs
+    assert json.loads((guard.temp / "existing_issues.json").read_text(encoding="utf-8")) == []
+    # Three consecutive failures on pulls fail closed and leave no existing_prs.json behind.
+    code, _ = guard.step("List open pull requests and issues", PRS_FAIL="yes")
+    assert code == 1 and not (guard.temp / "existing_prs.json").exists()
+
+
+def test_guard_restores_npm_and_chromium_caches_before_retrying():
+    steps = _workflow("ci.yml")["jobs"]["red-main-guard"]["steps"]
+    npm_restore = next(step for step in steps if step.get("with", {}).get("path") == "~/.npm")
+    build = next(step for step in steps if step.get("name") == "Build web assets for tests")
+    assert npm_restore["if"] == "steps.failed.outputs.retry == 'true'"
+    assert steps.index(npm_restore) < steps.index(build)
+
+    pw_ver = next(step for step in steps if step.get("id") == "playwright")
+    cr_restore = next(step for step in steps if step.get("id") == "chromium_cache")
+    cr_install = next(step for step in steps if step.get("name") == "Install Chromium")
+    assert pw_ver["if"] == cr_restore["if"] == cr_install["if"] == "steps.failed.outputs.browser == 'true'"
+    assert steps.index(pw_ver) < steps.index(cr_restore) < steps.index(cr_install)
+    assert cr_install["env"]["CHROMIUM_CACHE_MATCHED_KEY"] == "${{ steps.chromium_cache.outputs.cache-matched-key }}"
 
 
 def _shards(name: str, total: int, failed: int = 0) -> dict[str, str]:
@@ -1831,17 +1925,23 @@ def test_release_jobs_use_free_runners_pinned_actions_and_no_inline_expressions(
 
 
 @pytest.mark.parametrize(
-    "missing,matched,downloads",
+    "missing,matched,has_debs,downloads,runs_dpkg,save_cache",
     [
-        (None, "synthetic-key", False),
-        (None, "", True),
-        ("chromium-1255/chrome-linux64/chrome", "synthetic-key", True),
-        ("chromium-1255/INSTALLATION_COMPLETE", "synthetic-key", True),
-        ("chromium_headless_shell-1255/chrome-headless-shell-linux64/chrome-headless-shell", "synthetic-key", True),
-        ("ffmpeg-1013/ffmpeg-linux", "synthetic-key", True),
+        # Clean v3 cache hit: skips dpkg and playwright install, does not re-save.
+        (None, "synthetic-key", False, False, False, False),
+        # Stale v1/v2 cache hit with unneeded .deb bloat: skips dpkg, drops .debs, re-saves clean v3 once.
+        (None, "synthetic-key", True, False, False, True),
+        # Cache miss with cached .debs: runs dpkg then downloads Chromium.
+        (None, "", True, True, True, True),
+        ("chromium-1255/chrome-linux64/chrome", "synthetic-key", True, True, True, True),
+        ("chromium-1255/INSTALLATION_COMPLETE", "synthetic-key", True, True, True, True),
+        ("chromium_headless_shell-1255/chrome-headless-shell-linux64/chrome-headless-shell", "synthetic-key", True, True, True, True),
+        ("ffmpeg-1013/ffmpeg-linux", "synthetic-key", True, True, True, True),
     ],
 )
-def test_a_complete_cached_browser_is_not_downloaded_again(tmp_path: Path, missing, matched, downloads):
+def test_a_complete_cached_browser_is_not_downloaded_again(
+    tmp_path: Path, missing, matched, has_debs, downloads, runs_dpkg, save_cache
+):
     job = _workflow("ci.yml")["jobs"]["browser"]
     cache = next(step for step in job["steps"] if step.get("id") == "chromium_cache")
     assert "~/.cache/ms-playwright" in cache["with"]["path"]
@@ -1857,8 +1957,9 @@ def test_a_complete_cached_browser_is_not_downloaded_again(tmp_path: Path, missi
             (browsers / name).parent.mkdir(parents=True, exist_ok=True)
             (browsers / name).touch(mode=0o755)
     debs = tmp_path / ".cache/playwright-debs"
-    debs.mkdir()
-    (debs / "synthetic.deb").touch()
+    if has_debs:
+        debs.mkdir()
+        (debs / "synthetic.deb").touch()
     tools.mkdir()
     for name in ("sudo", "python", "ldd"):
         body = 'echo "linux-vdso.so.1 =>  (0x00007fff00000000)"\n' if name == "ldd" else f'echo "{name} $*" >> "{log}"\n'
@@ -1869,10 +1970,48 @@ def test_a_complete_cached_browser_is_not_downloaded_again(tmp_path: Path, missi
     assert result.returncode == 0, result.stderr
     ran = log.read_text(encoding="utf-8").splitlines()
     assert ran[0] == "sudo tee /etc/apt/apt.conf.d/99ci-timeouts"
-    assert ran[1].startswith("sudo dpkg -i --auto-deconfigure --refuse-downgrade --skip-same-version ")
-    assert ran[2:] == (["python -m playwright install chromium"] if downloads else [])
+    if runs_dpkg:
+        assert ran[1].startswith("sudo dpkg -i --auto-deconfigure --refuse-downgrade --skip-same-version ")
+        assert ran[2:] == (["python -m playwright install chromium"] if downloads else [])
+    else:
+        assert ran[1:] == []
+        assert not list(debs.glob("*.deb"))
     assert ("Chromium is already in the cache, so nothing is downloaded" in result.stdout) == (not downloads)
-    assert output.read_text(encoding="utf-8") == f"save_cache={str(downloads).lower()}\n"
+    assert output.read_text(encoding="utf-8") == f"save_cache={str(save_cache).lower()}\n"
+
+
+def test_chromium_installs_cached_debs_when_ldd_reports_missing_library(tmp_path: Path):
+    job = _workflow("ci.yml")["jobs"]["browser"]
+    browsers, tools, log = tmp_path / ".cache/ms-playwright", tmp_path / "bin", tmp_path / "log"
+    output, installed = tmp_path / "output", tmp_path / "dpkg-installed"
+    for name in ("chromium-1255/chrome-linux64/chrome", "chromium-1255/INSTALLATION_COMPLETE",
+                 "chromium_headless_shell-1255/chrome-headless-shell-linux64/chrome-headless-shell",
+                 "chromium_headless_shell-1255/INSTALLATION_COMPLETE",
+                 "ffmpeg-1013/ffmpeg-linux", "ffmpeg-1013/INSTALLATION_COMPLETE"):
+        (browsers / name).parent.mkdir(parents=True, exist_ok=True)
+        (browsers / name).touch(mode=0o755)
+    debs = tmp_path / ".cache/playwright-debs"
+    debs.mkdir()
+    (debs / "libmissing_1_amd64.deb").touch()
+    tools.mkdir()
+    (tools / "sudo").write_text(
+        f'#!/bin/bash\necho "sudo $*" >> "{log}"\n[[ "$1 $2" == "dpkg -i" ]] && touch "{installed}"\nexit 0\n',
+        encoding="utf-8",
+    )
+    (tools / "ldd").write_text(
+        f'#!/bin/bash\nif [[ -f "{installed}" ]]; then echo "ok"; else echo "libmissing.so => not found"; fi\n',
+        encoding="utf-8",
+    )
+    (tools / "python").write_text(f'#!/bin/bash\necho "python $*" >> "{log}"\n', encoding="utf-8")
+    for tool in (tools / "sudo", tools / "ldd", tools / "python"):
+        tool.chmod(0o755)
+    result = _run_step(job, "Install Chromium", tmp_path, HOME=str(tmp_path), CHROMIUM_CACHE_MATCHED_KEY="synthetic-key",
+                       GITHUB_OUTPUT=str(output), PATH=f"{tools}{os.pathsep}{os.environ['PATH']}")
+    assert result.returncode == 0, result.stderr
+    ran = log.read_text(encoding="utf-8").splitlines()
+    assert ran[1].startswith("sudo dpkg -i --auto-deconfigure --refuse-downgrade --skip-same-version ")
+    assert ran[2:] == []
+    assert output.read_text(encoding="utf-8") == "save_cache=false\n"
 
 
 @pytest.mark.parametrize("job_name,cached,downloads", [("red-main-guard", False, 1), ("browser", True, 3)])

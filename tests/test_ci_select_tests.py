@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 from types import SimpleNamespace
@@ -1504,7 +1505,9 @@ def test_the_workflow_fetches_the_web_client_only_where_needed_and_reads_jobs_on
     for job in ("tests", "browser", "first"):
         assert [step.get("name") or step["uses"].partition("@")[0] for step in jobs[job]["steps"]
                 if step.get("if") == "matrix.needs_web"] == [
-            "actions/setup-node", "actions/cache/restore", "actions/download-artifact", "Check the shared web client"]
+            "Use preinstalled Node", "actions/download-artifact", "Check the shared web client"]
+        node_fallback, = [step for step in jobs[job]["steps"] if step.get("uses", "").startswith("actions/setup-node@")]
+        assert node_fallback["if"] == "matrix.needs_web && steps.preinstalled_node.outputs.found != 'true'"
     assert "github.event.pull_request.body" not in str(jobs["static"]["steps"])
     # The runner always starts. Only cache publication is conditional in the workflow.
     assert [step["if"] for step in jobs["static"]["steps"] if "if" in step] == [
@@ -1536,10 +1539,13 @@ def test_the_workflow_fetches_the_web_client_only_where_needed_and_reads_jobs_on
 def test_postgres_service_options_never_contain_server_c_flags():
     """PostgreSQL server settings belong in the image/config boundary, never service options."""
     workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
-    for job in workflow["jobs"].values():
+    for name, job in workflow["jobs"].items():
         options = ((job.get("services") or {}).get("postgres") or {}).get("options", "")
+        if not options:
+            continue
         assert not re.search(r"(?:^|\s)-c(?:[\w=]|\s|$)", options), (
             "Do not put PostgreSQL -c flags in services.postgres.options")
+        assert "--health-interval=1s" in options and "--health-retries=30" in options, name
 
 
 def test_postgres_service_images_use_gcr_mirror():
@@ -1664,14 +1670,14 @@ def test_a_rebuilt_chromium_cache_replaces_the_restored_one():
     prefix = ("${{ runner.os }}-${{ runner.arch }}-${{ steps.playwright.outputs.version }}"
               "-${{ steps.playwright.outputs.image }}")
     users = {name for name, job in jobs.items() for step in job.get("steps", []) if "playwright-debs" in str(step.get("with"))}
-    assert users == {"tests", "browser", "first", "quality", "quality-screens", "quality-walk", "quality-two-api"}
-    for name in users:
+    assert users == {"tests", "browser", "first", "red-main-guard", "quality", "quality-screens", "quality-walk", "quality-two-api"}
+    for name in users - {"red-main-guard"}:
         restore, install, save = [step for step in jobs[name]["steps"] if step.get("name") == "Install Chromium"
                                   or "playwright-debs" in str(step.get("with"))]
         assert restore["uses"].startswith("actions/cache/restore@") and restore["id"] == "chromium_cache"
-        assert restore["with"]["key"] == f"playwright-chromium-v2-{prefix}-${{{{ github.run_id }}}}-${{{{ github.run_attempt }}}}"
+        assert restore["with"]["key"] == f"playwright-chromium-v3-{prefix}-${{{{ github.run_id }}}}-${{{{ github.run_attempt }}}}"
         assert restore["with"]["restore-keys"].splitlines() == [
-            f"playwright-chromium-v2-{prefix}-", f"playwright-chromium-{prefix}"]
+            f"playwright-chromium-v3-{prefix}-", f"playwright-chromium-v2-{prefix}-", f"playwright-chromium-{prefix}"]
         assert install["id"] == "install_chromium"
         only = "github.job == 'browser' && " if name in ("tests", "browser", "first") else ""
         branch = "github.ref == 'refs/heads/main' && matrix.shard == 1 && "
@@ -1680,10 +1686,15 @@ def test_a_rebuilt_chromium_cache_replaces_the_restored_one():
         assert save["if"] == expected_save
         assert save["uses"].startswith("actions/cache/save@") and save["continue-on-error"] is True
         assert save["with"] == {key: restore["with"][key] for key in ("path", "key")}
-    # The retry on a red main uses the same bounded downloads, and stops early enough for its alert.
-    retry, = [step for step in jobs["red-main-guard"]["steps"] if step.get("name") == "Install Chromium"]
+    # The retry on a red main restores the shared cache read-only, uses the same bounded downloads, and stops early.
+    guard_steps = jobs["red-main-guard"]["steps"]
+    guard_restore, = [step for step in guard_steps if step.get("id") == "chromium_cache"]
+    assert guard_restore["uses"].startswith("actions/cache/restore@")
+    assert not [step for step in guard_steps if step.get("uses", "").startswith("actions/cache/save@")]
+    retry, = [step for step in guard_steps if step.get("name") == "Install Chromium"]
     shard, = [step for step in jobs["browser"]["steps"] if step.get("name") == "Install Chromium"]
     assert retry["run"] == shard["run"] and retry["timeout-minutes"] <= 5
+    assert retry["env"]["CHROMIUM_CACHE_MATCHED_KEY"] == "${{ steps.chromium_cache.outputs.cache-matched-key }}"
 
 
 def git(root, *arguments):
@@ -1993,9 +2004,9 @@ def test_every_web_shard_uses_the_one_client_that_the_web_build_job_built():
     # Nothing else runs here, because every shard waits for it. The build needs no Python package, so none is installed.
     assert [step.get("name") or step["uses"].partition("@")[0] for step in steps] == [
         "actions/checkout", "actions/setup-python", "actions/setup-node", "actions/cache/restore",
-        "Build the web client", "actions/upload-artifact"]
-    assert not [step for step in steps if {"if", "continue-on-error"} & step.keys()]
-    checkout, python, node, npm_cache, build, upload = steps
+        "Build the web client", "Save shared npm cache", "Pack node_modules for shards", "actions/upload-artifact"]
+    assert [step.get("name") for step in steps if {"if", "continue-on-error"} & step.keys()] == ["Save shared npm cache"]
+    checkout, python, node, npm_cache, build, save_npm, pack, upload = steps
     assert checkout["with"] == {"persist-credentials": False} and "cache" not in python["with"]
     assert "cache" not in node["with"]
     assert npm_cache["with"] == {
@@ -2003,13 +2014,18 @@ def test_every_web_shard_uses_the_one_client_that_the_web_build_job_built():
         "key": "npm-${{ runner.os }}-${{ hashFiles('package-lock.json') }}",
         "restore-keys": "npm-${{ runner.os }}-",
     }
+    assert save_npm["if"] == "github.ref == 'refs/heads/main' && steps.npm_cache.outputs.cache-hit != 'true'"
+    assert save_npm["continue-on-error"] is True
     # The stamp is written straight after the build it describes, and checked before the upload.
-    assert build["run"].splitlines() == [
-        "npm ci --ignore-scripts", "python scripts/build_web.py --skip-contracts",
+    assert build["run"].splitlines()[-4:] == [
+        "retry npm ci --ignore-scripts", "python scripts/build_web.py --skip-contracts",
         "python scripts/compiled_client.py stamp", "python scripts/compiled_client.py"]
-    # Without the hidden .run folder the artifact would hold no compiled modules.
-    assert upload["with"] == {"name": "web-client", "path": f"apps/web/dist\n{COMPILED}\n", "include-hidden-files": True,
-                              "if-no-files-found": "error", "retention-days": 1, "overwrite": True}
+    assert pack["run"] == "tar -cf .run/web-build/node_modules.tar node_modules"
+    # Without the hidden .run folder the artifact would hold no compiled modules or bundled node_modules tarball.
+    assert upload["with"] == {
+        "name": "web-client", "path": f"apps/web/dist\n{COMPILED}\n.run/web-build/node_modules.tar\n",
+        "include-hidden-files": True, "if-no-files-found": "error", "retention-days": 1, "overwrite": True,
+    }
     assert [name for name, job in jobs.items() for step in job.get("steps", [])
             if step.get("uses", "").startswith("actions/upload-artifact@") and step["with"]["name"] == "web-client"] == ["web-build"]
     for bucket in ("tests", "browser"):
@@ -2019,13 +2035,165 @@ def test_every_web_shard_uses_the_one_client_that_the_web_build_job_built():
         run, = [step for step in steps if step.get("name") == "Run shard"]
         # No path: the files go back to where they were built. Neither step may fail quietly.
         assert download["uses"].startswith("actions/download-artifact@") and download["with"] == {"name": "web-client"}
-        assert check["run"].splitlines() == ["npm ci --ignore-scripts", "python scripts/compiled_client.py"]
+        assert "tar -xf .run/web-build/node_modules.tar" in check["run"]
+        assert "retry npm ci --ignore-scripts" in check["run"]
+        assert check["run"].splitlines()[-1] == "python scripts/compiled_client.py"
         assert steps.index(download) < steps.index(check) < steps.index(run)
         assert not {"continue-on-error"} & (download.keys() | check.keys())
         assert not [step for step in steps if "build_web.py" in step.get("run", "")]
     # The red main guard also tests another commit, and the quality lane runs beside this job: both build their own.
     own = {name for name, job in jobs.items() for step in job.get("steps", []) if "build_web.py" in step.get("run", "")}
     assert own == {"web-build", "red-main-guard", *(name for name in jobs if name.startswith("quality"))} - {"quality-plan", "quality-report"}
+
+
+def test_ci_artifact_retention_respects_repo_cap_and_trims_plan():
+    jobs = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))["jobs"]
+    uploads = {
+        step["with"]["name"]: step["with"]["retention-days"]
+        for job in jobs.values()
+        for step in job.get("steps", [])
+        if step.get("uses", "").startswith("actions/upload-artifact@")
+    }
+    assert uploads["ci-plan"] == 1
+    assert max(uploads.values()) <= 14
+
+
+def test_shard_python_install_uses_offline_cache_and_retries_pypi_failures(tmp_path):
+    steps = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))["jobs"]["tests"]["steps"]
+    uv_cache = next(step for step in steps if step.get("id") == "uv_shards_cache")
+    assert "uv-shards-v2-" in uv_cache["with"]["key"] and "~/.cache/pip-uv" in uv_cache["with"]["path"]
+    install, = [step for step in steps if step.get("name") == "Install Python dependencies"]
+    tools, log = tmp_path / "bin", tmp_path / "log"
+    tools.mkdir()
+    (tools / "python").write_text(f"""#!/bin/bash
+echo "python NO_INDEX=${{PIP_NO_INDEX:-0}} $*" >> "{log}"
+if [[ "$*" == *"pip install"* ]]; then
+  [[ -f "$HOME/.cache/pip-uv/uv.whl" ]] && exit 0
+  exit 1
+fi
+if [[ "$*" == *"pip download"* ]]; then
+  n=$(cat "{tmp_path}/pip_tries" 2>/dev/null || echo 0); n=$((n + 1)); echo "$n" > "{tmp_path}/pip_tries"
+  (( n < ${{PIP_FAILS:-0}} + 1 )) && exit 1
+  touch "$HOME/.cache/pip-uv/uv.whl"
+  exit 0
+fi
+""", encoding="utf-8")
+    (tools / "uv").write_text(f"""#!/bin/bash
+echo "uv $*" >> "{log}"
+if [[ "$*" == *"--offline"* ]]; then
+  [[ -f "$HOME/.cache/uv/warm" ]] && exit 0
+  exit 1
+fi
+n=$(cat "{tmp_path}/uv_tries" 2>/dev/null || echo 0); n=$((n + 1)); echo "$n" > "{tmp_path}/uv_tries"
+(( n < ${{UV_FAILS:-0}} + 1 )) && exit 1
+touch "$HOME/.cache/uv/warm"
+""", encoding="utf-8")
+    for tool in (tools / "python", tools / "uv"):
+        tool.chmod(0o755)
+    env = {"HOME": str(tmp_path), "PATH": f"{tools}:/usr/bin:/bin", "CI_RETRY_BASE_SECONDS": "0"}
+    # 1. Warm cache hit: zero online calls (offline pip + offline uv).
+    (tmp_path / ".cache/pip-uv").mkdir(parents=True)
+    (tmp_path / ".cache/uv").mkdir(parents=True)
+    (tmp_path / ".cache/pip-uv/uv.whl").touch()
+    (tmp_path / ".cache/uv/warm").touch()
+    res = subprocess.run(["bash", "-e", "-c", install["run"]], env=env, capture_output=True, text=True, check=False)
+    assert res.returncode == 0, res.stderr
+    ran = log.read_text(encoding="utf-8").splitlines()
+    assert len(ran) == 2 and "NO_INDEX=1" in ran[0] and "--offline" in ran[1]
+
+    # 2. Cold cache miss + two transient PyPI 503s on both pip download and uv pip install: retries and succeeds.
+    log.unlink()
+    (tmp_path / ".cache/pip-uv/uv.whl").unlink()
+    (tmp_path / ".cache/uv/warm").unlink()
+    res = subprocess.run(["bash", "-e", "-c", install["run"]], env={**env, "PIP_FAILS": "2", "UV_FAILS": "2"},
+                         capture_output=True, text=True, check=False)
+    assert res.returncode == 0, res.stderr
+    ran = log.read_text(encoding="utf-8").splitlines()
+    assert sum("pip download" in line for line in ran) == 3
+    assert sum(line.startswith("uv ") and "--offline" not in line for line in ran) == 3
+
+    # 3. Persistent PyPI outage (3 failures): fails loudly after 3 bounded attempts.
+    log.unlink()
+    (tmp_path / "pip_tries").unlink()
+    (tmp_path / ".cache/pip-uv/uv.whl").unlink()
+    res = subprocess.run(["bash", "-e", "-c", install["run"]], env={**env, "PIP_FAILS": "3"},
+                         capture_output=True, text=True, check=False)
+    assert res.returncode != 0
+    assert sum("pip download" in line for line in log.read_text(encoding="utf-8").splitlines()) == 3
+
+
+def test_shard_web_check_extracts_bundled_node_modules_and_falls_back_with_retry(tmp_path):
+    steps = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))["jobs"]["tests"]["steps"]
+    check, = [step for step in steps if step.get("name") == "Check the shared web client"]
+    tools, log = tmp_path / "bin", tmp_path / "log"
+    tools.mkdir()
+    (tools / "python").write_text(f'#!/bin/bash\necho "python $*" >> "{log}"\n', encoding="utf-8")
+    (tools / "npm").write_text(f"""#!/bin/bash
+echo "npm $*" >> "{log}"
+n=$(cat "{tmp_path}/npm_tries" 2>/dev/null || echo 0); n=$((n + 1)); echo "$n" > "{tmp_path}/npm_tries"
+(( n < ${{NPM_FAILS:-0}} + 1 )) && exit 1
+exit 0
+""", encoding="utf-8")
+    for tool in (tools / "python", tools / "npm"):
+        tool.chmod(0o755)
+    work = tmp_path / "work"
+    (work / "node_modules/pkg").mkdir(parents=True)
+    (work / "node_modules/pkg/index.js").write_text("ok", encoding="utf-8")
+    (work / ".run/web-build").mkdir(parents=True)
+    subprocess.run(["tar", "-cf", ".run/web-build/node_modules.tar", "node_modules"], cwd=work, check=True)
+    shutil.rmtree(work / "node_modules")
+    env = {"PATH": f"{tools}:/usr/bin:/bin", "CI_RETRY_BASE_SECONDS": "0"}
+    # 1. Bundled tarball present: extracts node_modules, removes tarball, skips npm ci.
+    res = subprocess.run(["bash", "-e", "-c", check["run"]], cwd=work, env=env, capture_output=True, text=True, check=False)
+    assert res.returncode == 0, res.stderr
+    assert (work / "node_modules/pkg/index.js").read_text(encoding="utf-8") == "ok"
+    assert not (work / ".run/web-build/node_modules.tar").exists()
+    assert log.read_text(encoding="utf-8").splitlines() == ["python scripts/compiled_client.py"]
+    # 2. Tarball absent: falls back to bounded 3x retry on npm ci --ignore-scripts.
+    log.unlink()
+    res = subprocess.run(["bash", "-e", "-c", check["run"]], cwd=work, env={**env, "NPM_FAILS": "2"},
+                         capture_output=True, text=True, check=False)
+    assert res.returncode == 0, res.stderr
+    ran = log.read_text(encoding="utf-8").splitlines()
+    assert ran == ["npm ci --ignore-scripts"] * 3 + ["python scripts/compiled_client.py"]
+
+
+def test_shard_preinstalled_node_probe_sets_found_and_falls_back_cleanly(tmp_path):
+    steps = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))["jobs"]["tests"]["steps"]
+    probe, = [step for step in steps if step.get("id") == "preinstalled_node"]
+    # Point /opt/hostedtoolcache to a clean temp dir so host runner state cannot leak into the unit test.
+    script = probe["run"].replace("/opt/hostedtoolcache", str(tmp_path / "toolcache"))
+    out, gh_path = tmp_path / "output", tmp_path / "gh_path"
+    # 1. Toolcache has matching Node 22 binary -> writes GITHUB_PATH and found=true.
+    arch = "x64" if os.uname().machine == "x86_64" else ("arm64" if os.uname().machine == "aarch64" else os.uname().machine)
+    tc_bin = tmp_path / f"toolcache/node/22.23.5/{arch}/bin"
+    tc_bin.mkdir(parents=True)
+    (tc_bin / "node").write_text("#!/bin/sh\necho v22.23.5\n", encoding="utf-8")
+    (tc_bin / "node").chmod(0o755)
+    res = subprocess.run(
+        ["bash", "-e", "-c", script],
+        env={"NODE_MAJOR": "22", "GITHUB_OUTPUT": str(out), "GITHUB_PATH": str(gh_path), "PATH": "/usr/bin:/bin"},
+        capture_output=True, text=True, check=False,
+    )
+    assert res.returncode == 0, res.stderr
+    assert out.read_text(encoding="utf-8") == "found=true\n"
+    assert gh_path.read_text(encoding="utf-8") == f"{tc_bin}\n"
+    # 2. Missing toolcache and no matching Node 22 on PATH -> found=false (triggers actions/setup-node fallback).
+    shutil.rmtree(tmp_path / "toolcache")
+    out.unlink()
+    gh_path.unlink()
+    empty_bin = tmp_path / "empty_bin"
+    empty_bin.mkdir()
+    for tool in ("uname",):
+        (empty_bin / tool).symlink_to(shutil.which(tool))
+    res = subprocess.run(
+        [shutil.which("bash"), "-e", "-c", script],
+        env={"NODE_MAJOR": "22", "GITHUB_OUTPUT": str(out), "GITHUB_PATH": str(gh_path), "PATH": str(empty_bin)},
+        capture_output=True, text=True, check=False,
+    )
+    assert res.returncode == 0, res.stderr
+    assert out.read_text(encoding="utf-8") == "found=false\n"
+    assert not gh_path.exists()
 
 
 @pytest.mark.parametrize("name", ["test_web_tdz_guard.py", "test_build_web_incremental.py", "test_compiled_client.py"])

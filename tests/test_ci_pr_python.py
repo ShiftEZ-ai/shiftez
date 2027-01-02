@@ -90,26 +90,86 @@ def test_pr_activates_only_an_extracted_and_probed_interpreter(runner, result, m
 
 
 @pytest.mark.parametrize("result", ["ok", "corrupt", "timeout", "http failure"])
-def test_only_a_verified_main_download_is_published_and_main_never_switches(runner, result, monkeypatch):
+def test_only_a_verified_main_download_is_published_and_activated(runner, result, monkeypatch, capsys):
     monkeypatch.setenv("GITHUB_EVENT_NAME", "push")
     monkeypatch.setenv("GITHUB_REF", "refs/heads/main")
+    monkeypatch.setenv("CI_PR_PYTHON_SEED", "true")
+    calls = []
 
-    def download(args, *, check, timeout):
-        assert check and timeout > 0 and args[0] == "curl" and args[-1] == runtime.URL
-        runner.write_bytes(b"corrupt" if result == "corrupt" else b"verified")
-        if result == "timeout":
-            raise subprocess.TimeoutExpired(args, timeout)
-        if result == "http failure":
-            raise subprocess.CalledProcessError(22, args)
+    def run(args, *, check, timeout, **kwargs):
+        assert check and timeout > 0
+        calls.append(args)
+        if args[0] == "curl":
+            assert args[-1] == runtime.URL and "--retry" in args
+            runner.write_bytes(b"corrupt" if result == "corrupt" else b"verified")
+            if result == "timeout":
+                raise subprocess.TimeoutExpired(args, timeout)
+            if result == "http failure":
+                raise subprocess.CalledProcessError(22, args)
+            return
+        if args[0] == "tar":
+            return
+        if len(calls) == 3:
+            return subprocess.CompletedProcess(args, 0, stdout=f"{runtime.VERSION} 3.55.0 OpenSSL test\n")
+        return
 
-    monkeypatch.setattr(subprocess, "run", download)
-    runtime.main()
+    monkeypatch.setattr(subprocess, "run", run)
+    try:
+        runtime.main()
+    finally:
+        if len(calls) >= 2 and calls[1][0] == "tar":
+            calls[1][-1].rmdir()
     output = runner.parent / "output"
+    path = runner.parent / "path"
     if result == "ok":
         assert output.read_text() == "verified=true\n"
+        assert path.read_text().splitlines() == [str(calls[2][0].parent)]
     else:
         assert not output.exists()
-    assert not (runner.parent / "path").exists()
+        assert not path.exists()
+        assert "Using setup-python" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("event,ref", [("push", "refs/heads/main"), ("merge_group", "refs/heads/gh-readonly-queue/main/pr-1")])
+def test_main_and_merge_group_activate_cached_archive_without_downloading(runner, event, ref, monkeypatch, capsys):
+    monkeypatch.setenv("GITHUB_EVENT_NAME", event)
+    monkeypatch.setenv("GITHUB_REF", ref)
+    runner.write_bytes(b"verified")
+    calls = []
+
+    def run(args, *, check, timeout, **kwargs):
+        assert args[0] != "curl"
+        calls.append(args)
+        if args[0] == "tar":
+            return
+        if len(calls) == 2:
+            return subprocess.CompletedProcess(args, 0, stdout=f"{runtime.VERSION} 3.55.0 OpenSSL test\n")
+        return
+
+    monkeypatch.setattr(subprocess, "run", run)
+    try:
+        runtime.main()
+    finally:
+        calls[0][-1].rmdir()
+    assert not (runner.parent / "output").exists()
+    assert (runner.parent / "path").read_text().splitlines() == [str(calls[1][0].parent)]
+    assert "Using python-build-standalone" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("event,ref,seed", [
+    ("push", "refs/heads/main", ""),  # Non-seeder main shard on cold cache miss never downloads.
+    ("pull_request", "refs/pull/1/merge", "true"),  # Fork/PR never downloads even if env is set.
+    ("schedule", "refs/heads/main", "true"),  # Nightly keeps Ubuntu system Python / SQLite parity.
+    ("push", "refs/heads/release/v0.2", "true"),  # Hotfix branch keeps setup-python.
+])
+def test_non_seeders_and_system_parity_events_never_download(runner, event, ref, seed, monkeypatch, capsys):
+    monkeypatch.setenv("GITHUB_EVENT_NAME", event)
+    monkeypatch.setenv("GITHUB_REF", ref)
+    monkeypatch.setenv("CI_PR_PYTHON_SEED", seed)
+    monkeypatch.setattr(subprocess, "run", lambda *args, **kwargs: pytest.fail("unexpected download or probe"))
+    runtime.main()
+    assert not (runner.parent / "path").exists() and not (runner.parent / "output").exists()
+    assert "Using setup-python" in capsys.readouterr().out
 
 
 def test_patch_drift_keeps_the_runner_interpreter(runner, monkeypatch, capsys):
@@ -134,5 +194,12 @@ def test_only_shards_opt_in_and_only_main_can_save_the_archive():
         assert restore["continue-on-error"] and save["continue-on-error"]
         for step in (restore, prepare):
             assert step["if"].startswith("vars.CI_PR_STANDALONE_PYTHON == 'true' &&")
-        assert save["if"] == "github.ref == 'refs/heads/main' && steps.pr_python.outputs.verified == 'true'"
+            assert "github.event_name == 'pull_request'" in step["if"]
+            assert "github.event_name == 'merge_group'" in step["if"]
+            assert "(github.event_name == 'push' && github.ref == 'refs/heads/main')" in step["if"]
+            assert "schedule" not in step["if"]
+        assert "github.job == 'tests' && matrix.shard == 1" in prepare["env"]["CI_PR_PYTHON_SEED"]
+        assert save["if"] == (
+            "github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.pr_python.outputs.verified == 'true'"
+        )
         assert steps.index(prepare) < next(i for i, step in enumerate(steps) if "uv pip install" in step.get("run", ""))

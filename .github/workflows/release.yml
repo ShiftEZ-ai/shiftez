@@ -117,18 +117,14 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
+          # Keep commit and tree history for scope and ancestry without downloading every file version.
+          ref: ${{ inputs.ci_head_sha }}
           fetch-depth: 0
+          sparse-checkout-cone-mode: false
+          sparse-checkout: &release-helpers |
+            /scripts/ci_change_scope.py
+            /scripts/ci_lkgr_revert.py
           persist-credentials: false
-
-      - name: Check out the verified CI commit
-        if: inputs.ci_run_id != ''
-        env:
-          CI_HEAD_SHA: ${{ inputs.ci_head_sha }}
-        run: |
-          set -euo pipefail
-          [[ "${CI_HEAD_SHA}" =~ ^[0-9a-f]{40}$ ]] || { echo "Invalid ci_head_sha." >&2; exit 1; }
-          git fetch --no-tags origin "${CI_HEAD_SHA}"
-          git checkout --detach "${CI_HEAD_SHA}"
 
       - name: Validate rollback inputs
         if: github.event_name == 'workflow_dispatch' && inputs.rollback_digest != ''
@@ -423,6 +419,12 @@ jobs:
               run_dev="false"
               run_stg="false"
               run_prod="false"
+            elif [[ "${lkgr_prior_valid}" == "true" ]] && git merge-base --is-ancestor "${commit_sha}" "${lkgr_prior_sha}"; then
+              # A newer push alone proves nothing. Only a verified descendant (or this very commit) supersedes it.
+              mode="already_verified"
+              deployable_changed="false"
+              change_reason="covered_by_lkgr"
+              echo "Skipping main revision already covered by verified LKGR ${lkgr_prior_sha}." >> "${GITHUB_STEP_SUMMARY}"
             elif [[ "${lkgr_prior_valid}" == "true" ]]; then
               python3 scripts/ci_change_scope.py \
                 --base-sha "${lkgr_prior_sha}" \
@@ -573,6 +575,8 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
+          # workflow_run's default branch may already be ahead of the green revision.
+          ref: ${{ inputs.ci_head_sha }}
           persist-credentials: false
 
       - name: Check out the verified CI commit
@@ -582,8 +586,7 @@ jobs:
         run: |
           set -euo pipefail
           [[ "${CI_HEAD_SHA}" =~ ^[0-9a-f]{40}$ ]] || { echo "Invalid ci_head_sha." >&2; exit 1; }
-          git fetch --no-tags origin "${CI_HEAD_SHA}"
-          git checkout --detach "${CI_HEAD_SHA}"
+          [[ "$(git rev-parse HEAD)" == "${CI_HEAD_SHA}" ]] || { echo "Verified CI checkout mismatch." >&2; exit 1; }
 
       - name: Verify tag matches app version
         if: startsWith(github.ref, 'refs/tags/v')
@@ -1149,6 +1152,8 @@ jobs:
         with:
           ref: ${{ needs.plan-release.outputs.checkout_sha }}
           fetch-depth: 0
+          sparse-checkout-cone-mode: false
+          sparse-checkout: *release-helpers
           persist-credentials: false
 
       - name: Compute verified LKGR record
@@ -1311,30 +1316,29 @@ jobs:
               print("")
           PY
           )"
-            if [[ -n "${live_sha}" ]] && ! git merge-base --is-ancestor "${live_sha}" "${COMMIT_SHA}"; then
-              echo "Skipping SHIFTEZ_LKGR_STATE update: live LKGR commit (${live_sha}) is not an ancestor of ${COMMIT_SHA}."
+            if [[ -z "${live_sha}" ]] || ! git merge-base --is-ancestor "${live_sha}" "${COMMIT_SHA}"; then
+              echo "::warning::Preserving LKGR because live commit ancestry could not be verified."
               exit 0
             fi
+            method=PATCH
+            path=variables/SHIFTEZ_LKGR_STATE
+          elif [[ "${live_status}" == "404" ]]; then
+            # Create only. A missing read must never authorize overwriting an existing pointer.
+            method=POST
+            path=variables
+          else
+            echo "::warning::Preserving LKGR because its live record could not be read."
+            exit 0
           fi
 
           payload="$(python3 -c 'import json, pathlib; print(json.dumps({"name": "SHIFTEZ_LKGR_STATE", "value": pathlib.Path("lkgr-state.json").read_text(encoding="utf-8").strip()}))')"
           status="$(curl -sS -o /dev/null -w '%{http_code}' \
-            -X PATCH \
+            -X "${method}" \
             -H "Accept: application/vnd.github+json" \
             -H "Authorization: Bearer ${LKGR_VAR_TOKEN}" \
             -H "X-GitHub-Api-Version: 2022-11-28" \
             -d "${payload}" \
-            "https://api.github.com/repos/${GH_REPO}/actions/variables/SHIFTEZ_LKGR_STATE" || true)"
-          if [[ "${status}" == "404" ]]; then
-            status="$(curl -sS -o /dev/null -w '%{http_code}' \
-              -X POST \
-              -H "Accept: application/vnd.github+json" \
-              -H "Authorization: Bearer ${LKGR_VAR_TOKEN}" \
-              -H "X-GitHub-Api-Version: 2022-11-28" \
-              -d "${payload}" \
-              "https://api.github.com/repos/${GH_REPO}/actions/variables" || true)"
-          fi
-
+            "https://api.github.com/repos/${GH_REPO}/actions/${path}" || true)"
           if [[ "${status}" == "201" || "${status}" == "204" ]]; then
             echo "Updated repository variable SHIFTEZ_LKGR_STATE (HTTP ${status})."
           else

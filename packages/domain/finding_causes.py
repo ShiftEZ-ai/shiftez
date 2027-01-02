@@ -1168,6 +1168,7 @@ class FindingCauses:
         from .conditions import counting_views, has_session_lines, reported_rule_id
         from .date_sets import prepare_date_sets
         from .quotas import applicable_policies
+        from .ranked_turns import asks_for_ranked_turns
         from .validation import (
             SetupPolicies,
             _effective_type_definition_view,
@@ -1495,6 +1496,7 @@ class FindingCauses:
             fast_dict['_trial_boundary_inputs'] = coverage_boundary_inputs(fast_dict)
             fast_dict['_date_set_cache'] = fast_dict.get('_date_set_cache') or prepare_date_sets(fast_dict)
             fast_dict['_rotation_leave_findings'] = rotation_leave_findings(fast_dict)
+            fast_dict['_has_ranked_turns'] = (active_policies, any(map(asks_for_ranked_turns, active_policies)))
             if not (is_snap and '_leadership_policies' in fast_dict and '_leadership_cache' in fast_dict):
                 leadership.prepare(fast_dict)
             if '_resolver_clock_cache' in fast_dict:
@@ -1516,8 +1518,10 @@ class FindingCauses:
                     _quota_participant_count=sum(len(row['participants']) for row in all_shifts),
                 )
             trial_cache = {}
-            if is_snap and isinstance(fast, EvaluationSnapshot) and isinstance(fast_dict.get('_qualification_failures_cache'), dict):
-                trial_cache['qualification_failures'] = (fast.fact_token, fast_dict['_qualification_failures_cache'])
+            if is_snap and isinstance(fast, EvaluationSnapshot):
+                trial_cache['policy_setup_token'] = fast.fact_token
+                if isinstance(fast_dict.get('_qualification_failures_cache'), dict):
+                    trial_cache['qualification_failures'] = (fast.fact_token, fast_dict['_qualification_failures_cache'])
             trial_state = {
                 'quotas': quotas,
                 'trial_cache': trial_cache,

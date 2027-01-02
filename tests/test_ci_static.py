@@ -15,6 +15,8 @@ def test_all_checks_are_required_and_all_failures_reported(capsys):
     commands = ci_static.checks("pull_request")
     assert set(commands) == {"Tenancy", "TypeScript", "Contracts", "Python lint", "Web permissions",
                              "Web save base", "Migration head", "Changed Python lines"}
+    # Slowest checks must be scheduled first (LPT) so they start immediately on a 4-core runner.
+    assert list(commands)[:3] == ["TypeScript", "Contracts", "Tenancy"]
     assert not ci_static.run({})
     assert not ci_static.run({
         "failure": [sys.executable, "-c", "raise SystemExit(1)"],
@@ -48,7 +50,7 @@ def test_exact_comparison_never_rewrites_even_json_whitespace(path, monkeypatch,
     monkeypatch.setattr(generate_contracts, "ROOT", tmp_path)
     monkeypatch.setattr(generate_contracts, "render", lambda: ("contract", {}))
     monkeypatch.setattr(generate_contracts, "render_tables", lambda: "table")
-    monkeypatch.setattr(subprocess, "check_output", lambda *args, **kw: b"{}")
+    monkeypatch.setattr(generate_contracts, "render_agent_tools", lambda: {})
     monkeypatch.setattr(sys, "argv", ["generate_contracts.py"])
     (tmp_path / "apps/web/src").mkdir(parents=True)
     (tmp_path / "packages/contracts").mkdir(parents=True)
@@ -61,6 +63,17 @@ def test_exact_comparison_never_rewrites_even_json_whitespace(path, monkeypatch,
     with pytest.raises(SystemExit, match=path):
         generate_contracts.main()
     assert file.read_bytes() == stale
+
+
+def test_render_agent_tools_runs_in_process_and_matches_committed_contract(monkeypatch):
+    def fail_subprocess(*args, **kwargs):
+        raise AssertionError("render_agent_tools must not spawn a second interpreter")
+
+    monkeypatch.setattr(subprocess, "check_output", fail_subprocess)
+    monkeypatch.setattr(subprocess, "run", fail_subprocess)
+    tools = generate_contracts.render_agent_tools()
+    committed = json.loads((generate_contracts.ROOT / "packages/contracts/agent-tools.json").read_text(encoding="utf-8"))
+    assert tools == committed
 
 
 @pytest.fixture

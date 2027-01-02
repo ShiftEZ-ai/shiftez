@@ -3,7 +3,7 @@
  *  itself only where that module is needed anyway. */
 import {el,unavailableNote} from './dom.js';
 import {stagedRows} from './bulk.js';
-import {lazy} from './lazy.js';
+import {lazy,loadStyle} from './lazy.js';
 import type {BulkRun} from './bulk_change.js';
 import type {Context} from './forms.js';
 
@@ -34,7 +34,7 @@ export const emailPanel=email.opens('emailPanel');
 const orgBlueprints=lazy(()=>import('./org_blueprints.js'));
 export const blueprintsPanel=orgBlueprints.opens('blueprintsPanel');
 
-export const bulkChanges=lazy(()=>import('./bulk_change.js'));
+export const bulkChanges=lazy(async()=>{const [m]=await Promise.all([import('./bulk_change.js'),loadStyle('bulk_sheet.css')]);return m;});
 export const openChange=bulkChanges.opens('openChange');
 export const openStaged=bulkChanges.opens('openStaged');
 export const previewBulk=bulkChanges.call('previewBulk');
@@ -42,7 +42,7 @@ export const runBulk=bulkChanges.call('runBulk');
 let sheetContext:(()=>Context)|undefined;
 /** What the Sheet names records by, given once by app.ts. */
 export const provideSheet=(ctx:()=>Context)=>{sheetContext=ctx;};
-export const sheetCode=lazy(()=>import('./sheet.js').then(m=>{if(sheetContext)m.setSheetContext(sheetContext());return m;}));
+export const sheetCode=lazy(async()=>{const [m]=await Promise.all([import('./sheet.js'),loadStyle('bulk_sheet.css')]);if(sheetContext)m.setSheetContext(sheetContext());return m;});
 /** A list's notice of its kept rows. The bulk code loads only for someone who has some. */
 export function stagedNotice(run:Omit<BulkRun,'body'>){
   const box=el('div',{class:'bulk-staged-note',role:'status',hidden:true}),{kept,review}=stagedRows();

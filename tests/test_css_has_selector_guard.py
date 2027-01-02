@@ -75,7 +75,6 @@ ALLOWED_HAS_BEFORE_SUBJECT = {
         '.dt-toolbar:not(.planner-toolbar):has(>.dt-saved):has(>.request-wishes)>.dt-saved',
         '.panel .dt-toolbar:not(.planner-toolbar):has(>.dt-saved ~ .dt-tool ~ .dt-tool ~ .dt-tool ~ .dt-tool)>.dt-saved',
         '.topbar:has(.page-actions .field) .page-actions',
-        '.fx-section:not(.folded):has(>.empty-state)>.fx-head .fx-answer',
         '.home-grid:has(.home-today,>.home-weeks) .home-side',
         '.home-grid:has(>.home-weeks)>.home-side',
         '.home-grid:has(>.home-weeks):not(:has(>.home-main>.panel:not([hidden])))>.home-weeks',
@@ -93,14 +92,6 @@ ALLOWED_HAS_BEFORE_SUBJECT = {
         '.request-kinds:has(input:checked):not(.choosing)>.request-kind-change',
         '.page-planner:not(:has(.wk-scroller,.wk-content .table-scroll,:is(.wk,.wk-content)>:is(.tl,.ppl))) .view-legend',
         '.page-planner.has-selection-bar:not(:has(.wk-scroller,.wk-content .table-scroll,:is(.wk,.wk-content)>:is(.tl,.ppl))) .view-legend',
-        '.export-preview>.export-doc:has(>.export-page:nth-child(9))>.export-page',
-        '.export-left:has(>.export-set-box:not([hidden]))>.export-preview',
-        '.export-foot:not(:has(>.export-key))>.export-foot-right',
-        '.dialog:has(.export-studio)>.dialog-head',
-        '.dialog:has(.export-studio) #toast-tray',
-        '.export-left:has(>.export-group-pick:not([hidden]))>.export-set-box',
-        '.export-left:has(>.export-group-pick:not([hidden]))>.export-preview',
-        '.export-studio .export-left:not(:has(>.export-set-box:not([hidden])))>.export-preview',
         '[data-table=rule-line-db] .dt-table th:has(>.dt-resize)>.dt-sort',
         '[data-table=rule-line-db] .dt-table th:has(>.dt-resize)>.dt-sort>.dt-col-caret',
         '.wk-day:has(>.dt-resize)>.wk-more',
@@ -126,6 +117,19 @@ ALLOWED_HAS_BEFORE_SUBJECT = {
     },
     'workbench.css': {
         '.wb-pair:has(>.wb-chips)>:is(.wb-pair-name,.wb-ib)',
+    },
+    'export_print.css': {
+        '.export-preview>.export-doc:has(>.export-page:nth-child(9))>.export-page',
+        '.export-left:has(>.export-set-box:not([hidden]))>.export-preview',
+        '.export-foot:not(:has(>.export-key))>.export-foot-right',
+        '.dialog:has(.export-studio)>.dialog-head',
+        '.dialog:has(.export-studio) #toast-tray',
+        '.export-left:has(>.export-group-pick:not([hidden]))>.export-set-box',
+        '.export-left:has(>.export-group-pick:not([hidden]))>.export-preview',
+        '.export-studio .export-left:not(:has(>.export-set-box:not([hidden])))>.export-preview',
+    },
+    'fairness.css': {
+        '.fx-section:not(.folded):has(>.empty-state)>.fx-head .fx-answer',
     },
 }
 

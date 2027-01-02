@@ -29,7 +29,7 @@ def _serve_export_assets(page, client_modules):
         name = route.request.url.removeprefix('http://export.test/')
         path = client_modules / name if name.endswith('.js') else ASSETS / name  # its font too: the buttons are as wide as in the app
         if not name:
-            route.fulfill(content_type='text/html', body='<!doctype html><html lang="en"><link rel="stylesheet" href="/app.css"><body><button>Export</button></body></html>')
+            route.fulfill(content_type='text/html', body='<!doctype html><html lang="en"><link rel="stylesheet" href="/app.css"><link rel="stylesheet" href="/export_print.css"><body><button>Export</button></body></html>')
         elif path.is_file():
             route.fulfill(path=path)
         else:

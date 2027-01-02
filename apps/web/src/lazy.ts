@@ -74,6 +74,23 @@ export function lazy<M extends object>(ask:()=>Promise<M>){
     here:<K extends keyof Fns<M>>(name:K)=>((...a:unknown[])=>here?(here[name] as Fn)(...a):load().then(m=>(m[name] as Fn)(...a),reportError)) as Later<M[K]>};
 }
 
+const sheets=new Map<string,Promise<void>>();
+/** Loads a lazy stylesheet once, before its page or dialog draws. Fails as a module does (lazy.ts missing): a deploy may have taken it away. */
+export function loadStyle(file:string):Promise<void>{
+  if(typeof document==='undefined'||typeof document.head?.append!=='function')return Promise.resolve();
+  let hit=sheets.get(file);
+  if(!hit){
+    hit=new Promise<void>((done,failed)=>{
+      const link=document.createElement('link');link.rel='stylesheet';link.href=new URL(file,import.meta.url).href;
+      link.addEventListener('load',()=>done());
+      link.addEventListener('error',()=>{link.remove();sheets.delete(file);failed(new TypeError('Part of this page is missing. Try again.'));});
+      document.head.append(link);
+    });
+    sheets.set(file,hit);
+  }
+  return hit;
+}
+
 const saving=()=>{const net=(navigator as Navigator&{connection?:{saveData?:boolean;effectiveType?:string}}).connection;
   return !!net?.saveData||/2g/.test(net?.effectiveType||'');};
 /** Fetches the files the page's meta `name` lists (scripts/preload_web.py) after everything the page asks for, and runs

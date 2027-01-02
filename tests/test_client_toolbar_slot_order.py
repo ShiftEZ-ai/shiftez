@@ -360,7 +360,8 @@ def test_css_has_zero_toolbar_order_overrides_and_sources_use_named_slots():
         '.dt-toolbar', '.planner-toolbar', '.fx-toolbar', '.dt-saved', '.dt-search-wrap',
         '.dt-tool', '.dt-filtered', '.request-wishes', '.wk-nav', '.dt-period', '.pv-range',
     )
-    rules = _collect_rules(APP_CSS_PATH.read_text(encoding='utf-8'))
+    css_text = APP_CSS_PATH.read_text(encoding='utf-8') + '\n' + (APP_CSS_PATH.parent / 'fairness.css').read_text(encoding='utf-8')
+    rules = _collect_rules(css_text)
     reordered = [
         (layer, ats, sel, decls['order'])
         for layer, ats, sel, decls in rules
@@ -369,7 +370,6 @@ def test_css_has_zero_toolbar_order_overrides_and_sources_use_named_slots():
     assert not reordered, f'CSS order overrides break WCAG 2.2 SC 2.4.3 visual vs Tab toolbar order: {reordered}'
 
     # No toolbar layout switcher (.pv-range) or toolbar .add-session rules remain in app.css.
-    css_text = APP_CSS_PATH.read_text(encoding='utf-8')
     assert '.pv-range' not in css_text
     assert '.planner-toolbar .add-session' not in css_text
     assert '.planner-toolbar>.add-session' not in css_text

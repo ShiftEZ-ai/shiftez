@@ -5,12 +5,13 @@ import json
 import subprocess
 
 STUB = """
-const sheets=i.sheets,asked=[];let fail=i.fail;
+const sheets=i.sheets,asked=[];let fail=i.fail,failStatus=i.failStatus||0;
 globalThis.location={href:'https://rota.test/schedule',origin:'https://rota.test'};
 globalThis.document={querySelectorAll:q=>q==='link[rel=stylesheet]'?Object.keys(sheets).map(h=>({href:'https://rota.test'+h})):[]};
 globalThis.FileReader=class{readAsDataURL(b){b.text().then(t=>{this.result='data:font;'+t;this.onload();});}};
 globalThis.fetch=async(url,o)=>{const u=String(url);asked.push([u,o?.credentials]);if(fail){fail=false;throw new Error('offline');}
-  const path=new URL(u).pathname;return {text:async()=>sheets[path],blob:async()=>new Blob(['bytes of '+path])};};
+  if(failStatus){const status=failStatus;failStatus=0;return {ok:false,status,text:async()=>'<html>error</html>',blob:async()=>new Blob(['err'])};}
+  const path=new URL(u).pathname;return {ok:true,status:200,text:async()=>sheets[path],blob:async()=>new Blob(['bytes of '+path])};};
 """
 
 
@@ -46,6 +47,16 @@ def test_a_failed_read_is_said_and_the_next_capture_reads_again(client_modules):
     assert '.pchip-team{flex-wrap:wrap}' in got['css'] and '.pchip-name{flex:1 1 0}' in got['css']
 
 
+def test_non_2xx_stylesheet_response_rejects_and_evicts_cache(client_modules):
+    got = run(client_modules, {'sheets': SHEETS, 'fail': False, 'failStatus': 503},
+              "(async()=>{let error='';try{await m.appStyles();}catch(e){error=e.message;}"
+              "const css=await m.appStyles();return {error,css,asked};})()")
+    assert '503' in got['error']
+    assert '<html>error</html>' not in got['css']
+    assert '.pchip-team{flex-wrap:wrap}' in got['css'] and '.pchip-name{flex:1 1 0}' in got['css']
+    assert got['asked'].count(['https://rota.test/assets/schedule_teams.css', 'same-origin']) == 2
+
+
 def test_capture_resolves_versioned_stylesheet_relative_font_urls(client_modules):
     version = 'a' * 64
     sheets = {f'/assets/{version}/app.css': '@font-face{src:url(fonts/Geist.woff2)}'}
@@ -53,3 +64,20 @@ def test_capture_resolves_versioned_stylesheet_relative_font_urls(client_modules
     assert got['asked'] == [[f'https://rota.test/assets/{version}/app.css', 'same-origin'],
                             [f'https://rota.test/assets/{version}/fonts/Geist.woff2', 'same-origin']]
     assert f'url(data:font;bytes of /assets/{version}/fonts/Geist.woff2)' in got['css']
+
+
+def test_capture_picks_up_lazy_stylesheets_without_refetching_cached_ones(client_modules):
+    got = run(client_modules, {'sheets': SHEETS, 'fail': False},
+              "(async()=>{const a=await m.appStyles();"
+              "sheets['/assets/export_print.css']='.export-body{display:block}';"
+              "const b=await m.appStyles(),c=await m.appStyles();"
+              "return {a,b,sameAfter:b===c,asked};})()")
+    assert '.export-body{display:block}' not in got['a']
+    assert 0 <= got['b'].index('.pchip-name{flex:1 1 0}') < got['b'].index('.export-body{display:block}')
+    assert got['sameAfter'] is True
+    assert got['asked'] == [
+        ['https://rota.test/assets/schedule_teams.css', 'same-origin'],
+        ['https://rota.test/assets/app.css', 'same-origin'],
+        ['https://rota.test/assets/fonts/Geist.woff2', 'same-origin'],
+        ['https://rota.test/assets/export_print.css', 'same-origin'],
+    ]

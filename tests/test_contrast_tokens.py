@@ -14,10 +14,15 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 APP_CSS_PATH = ROOT / 'apps/web/public/assets/app.css'
 TEAMS_CSS_PATH = ROOT / 'apps/web/public/assets/schedule_teams.css'
+LAZY_SCREEN_CSS_PATHS = tuple(
+    ROOT / 'apps/web/public/assets' / name
+    for name in ('bulk_sheet.css', 'export_print.css', 'fairness.css', 'feedback.css', 'score_check_audit.css')
+)
 
 APP_CSS = APP_CSS_PATH.read_text(encoding='utf-8')
 TEAMS_CSS = TEAMS_CSS_PATH.read_text(encoding='utf-8')
-ALL_CSS = APP_CSS + '\n' + TEAMS_CSS
+LAZY_SCREEN_CSS = tuple((p.name, p.read_text(encoding='utf-8')) for p in LAZY_SCREEN_CSS_PATHS)
+ALL_CSS = '\n'.join([APP_CSS, TEAMS_CSS, *(text for _, text in LAZY_SCREEN_CSS)])
 
 NEUTRAL_SURFACES = ('--bg', '--surface', '--subtle', '--sub', '--hover', '--wkend')
 ALL_HUES = tuple(sorted({
@@ -443,7 +448,11 @@ def test_no_meaningful_rule_uses_faint_token():
     """The faint token is below 3:1 in light mode and must never paint icons, dots, borders, or text."""
     tokens_end = APP_CSS.index('/* ---------- Base ---------- */')
     offenders: list[str] = []
-    for name, text, start in (('app.css', APP_CSS, tokens_end), ('schedule_teams.css', TEAMS_CSS, 0)):
+    for name, text, start in (
+        ('app.css', APP_CSS, tokens_end),
+        ('schedule_teams.css', TEAMS_CSS, 0),
+        *((n, t, 0) for n, t in LAZY_SCREEN_CSS),
+    ):
         clean = _strip_comments(text[start:])
         for line_no, line in enumerate(clean.splitlines(), text[:start].count('\n') + 1):
             if 'var(--faint)' in line:

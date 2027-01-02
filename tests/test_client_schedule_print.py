@@ -317,7 +317,10 @@ def test_schedule_export_offscreen_host_sets_paper_vars_and_guards_fit_page(clie
 
 
 def test_print_css_and_views_prevent_name_clipping_and_share_paper_labels():
-    css = APP_CSS.read_text(encoding='utf-8')
+    css = '\n'.join(
+        (APP_CSS.parent / name).read_text(encoding='utf-8')
+        for name in ('app.css', 'export_print.css')
+    )
     # Month paper grid must use minmax(min-content,1fr) so long unbroken names never clip across day columns.
     assert '.sp-month{grid-template-columns:repeat(var(--days),minmax(min-content,1fr));min-width:min-content;' in css
     # Week paper grid must allow ultra-long single-word names to widen a column instead of clipping while keeping --wk-col.
@@ -364,7 +367,7 @@ def test_paper_counts_everyone_as_the_screen_does_and_breaks_only_words_no_day_c
     assert got['heads'] == [['4/3', 'over'], ['4/3', 'short'], ['1/1', ''], ['—', '']]
     assert got['sums'] == ['2/1 over', '3/1 over', '1/1 filled', '—', '2/2 filled', '1/2 short', '—', '—']
     assert got['name'] == f'{long_word} {kept}' and got['breaks'] == 3
-    assert '.export-body .sp-week :is(.wk-rowhead-in,.sp-group-title) :is(.clamp-2,small){overflow-wrap:anywhere;min-width:0}' in APP_CSS.read_text(encoding='utf-8')
+    assert '.export-body .sp-week :is(.wk-rowhead-in,.sp-group-title) :is(.clamp-2,small){overflow-wrap:anywhere;min-width:0}' in (APP_CSS.parent / 'export_print.css').read_text(encoding='utf-8')
 
 
 def test_the_schedules_own_published_paper_points_at_nobody(client_modules):

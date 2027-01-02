@@ -24,6 +24,7 @@ import {pagePartsOf,type PageChoice,BUILT_INS,INCLUDES,normalise,samePrint,sameP
 import {TERMS} from './terms.js';
 import {renderSchedulePrint,type PrintData} from './schedule_print.js';
 import {elapsed,observeSize} from './loading.js';
+import {loadStyle} from './lazy.js';
 import {HOUR_BAR_DAYS,LAYOUTS,axesFit,axisName,buildLayout,changeLayout,chosenFields,csvForm,fieldName,fieldsOf,flagsOf,isPersonDim,isTimeAxis,layoutRows,layoutTitle,leftOut,sameLayout,sheetFacts,usefulFields,type FieldKey,type Layout,type LayoutModel} from './export_layout.js';
 import {DRAFT,drain,drawLayout,evenColumns,headingWidth,htmlFile,lettersFit,longCodes,markWords,masthead,onlyShown,runningHead,settleBars,standing,usedCss,webPage} from './export_render.js';
 import {filteredLine,filteredSessions,filteredWords,type LeftOut} from './export_filtered.js';
@@ -917,11 +918,12 @@ function* prepareSlices(src:ExportSource,owner:number,s:Print,box:ReturnType<typ
 /** Where pages are laid out unseen. A chosen layout, drawn by `.xl-*` and `.export-*` rules alone, has a style scope of its
  *  `own` (the app's rules, in a shadow root): in the page itself the browser works out every element on screen again at each
  *  step, because of the app's `:has()` rules. A copy of the screen stays in the page, whose rules it needs. */
-let scope:CSSStyleSheet|null=null;
+let scope:CSSStyleSheet|null=null,scopeKey='';
 function offscreen(cls:string,own:boolean):{host:HTMLElement;done:()=>void}{
   if(!own){const host=el('div',{class:'export-offscreen '+cls,'aria-hidden':'true'});document.body.append(host);return {host,done:()=>host.remove()};}
-  if(!scope){scope=new CSSStyleSheet();
-    scope.replaceSync([...document.styleSheets].map(x=>{try{return [...x.cssRules].filter(r=>!(r instanceof CSSFontFaceRule||r instanceof CSSImportRule)).map(r=>r.cssText).join('\n');}catch{return '';}}).join('\n'));}
+  const sheets=[...document.styleSheets],key=sheets.map(x=>x.href||'').join('\n');
+  if(!scope||key!==scopeKey){scope=new CSSStyleSheet();scopeKey=key;
+    scope.replaceSync(sheets.map(x=>{try{return [...x.cssRules].filter(r=>!(r instanceof CSSFontFaceRule||r instanceof CSSImportRule)).map(r=>r.cssText).join('\n');}catch{return '';}}).join('\n'));}
   const outer=el('div',{class:'export-offscreen','aria-hidden':'true'}),host=el('div',{class:cls}),root=outer.attachShadow({mode:'open'});
   root.adoptedStyleSheets=[scope];root.append(host);document.body.append(outer);
   return {host,done:()=>outer.remove()};
@@ -1404,6 +1406,7 @@ export function pngSaveCopy(pages:number,pick:number|'all',px:{width:number;heig
 }
 
 export function exportDialog(host:ExportHost){
+  const styleReady=typeof document!=='undefined'&&typeof document.head?.append==='function'&&!document.querySelector?.('link[href$="export_print.css"]')?loadStyle('export_print.css').catch(()=>{}):null;
   // A host drawing its own pages (Rules) brings its built-in presets and session; it has no saved presets, and it is
   // always one set: one view, never the Schedule's chosen views or dates.
   const paged=host.paged,builtIns=paged?.presets||BUILT_INS,kept=paged?.session||session;
@@ -1970,6 +1973,7 @@ export function exportDialog(host:ExportHost){
       summary.replaceChildren(...nodes);
     };
     async function draw(){
+      if(styleReady)await styleReady;
       if(closed||bundling)return;waitSays();
       if(serverMode()){serial++;stage.removeAttribute('aria-busy');ready=!!serverCtx?.rota;renderServerPreview();sync();return;}
       // Reusing the host's data still repaginates it. The old preview can stay visible, but its Save

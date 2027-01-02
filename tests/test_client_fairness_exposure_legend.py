@@ -182,6 +182,9 @@ def test_capped_staff_exposure_heatmap_offers_only_the_columns_picker(client_mod
 
 
 def test_dead_fx_legend_css_rule_is_removed():
-    css = (ROOT / 'apps/web/public/assets/app.css').read_text(encoding='utf-8')
+    css = '\n'.join(
+        (ROOT / 'apps/web/public/assets' / name).read_text(encoding='utf-8')
+        for name in ('app.css', 'fairness.css')
+    )
     assert '.fx-legend' not in css
     assert '.fx-title{' in css

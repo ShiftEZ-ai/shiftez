@@ -290,7 +290,7 @@ def test_callers_and_css_keep_waiting_states_informational_with_clock():
     profile = (WEB_SRC / 'person_profile.ts').read_text(encoding='utf-8')
     score_rev = (WEB_SRC / 'score_review.ts').read_text(encoding='utf-8')
     gen_opts = (WEB_SRC / 'generation_options.ts').read_text(encoding='utf-8')
-    css = APP_CSS.read_text(encoding='utf-8')
+    css = APP_CSS.read_text(encoding='utf-8') + '\n' + (APP_CSS.parent / 'bulk_sheet.css').read_text(encoding='utf-8')
 
     # Rule catalogue proposed line marks use info + clock (not warn).
     assert "proposed:[()=>badge('Proposed','info','lg-mark',{icon:'clock'})" in catalogue

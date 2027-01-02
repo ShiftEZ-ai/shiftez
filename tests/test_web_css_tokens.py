@@ -17,6 +17,8 @@ ROOT = Path(__file__).resolve().parents[1]
 PUBLIC = ROOT / 'apps/web/public'
 SHEETS = {href: (PUBLIC / href.lstrip('/')).read_text(encoding='utf-8')
           for href in re.findall(r'<link\b[^>]*href="(/assets/[^"?]+\.css)"', (PUBLIC / 'index.html').read_text(encoding='utf-8'))}
+for _lazy in ('bulk_sheet.css', 'export_print.css', 'fairness.css', 'feedback.css', 'score_check_audit.css'):
+    SHEETS[f'/assets/{_lazy}'] = (PUBLIC / 'assets' / _lazy).read_text(encoding='utf-8')
 CSS = SHEETS['/assets/app.css']
 ALL_CSS = '\n'.join(SHEETS.values())
 DOM = (ROOT / 'apps/web/src/dom.ts').read_text(encoding='utf-8')

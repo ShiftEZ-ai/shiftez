@@ -1,0 +1,64 @@
+/* Bulk changes panel & Bulk editor Sheet (bulk_change.ts, sheet.ts): loaded on demand with bulkChanges / sheetCode. */
+@layer reset, base, components, screens, states, utilities;
+@layer screens {
+/* The panel: stepper, result tiles that filter, before → after in mono, the footer with one primary. */
+.bulk-panel .dock-body{display:flex;flex-direction:column;gap:var(--space-3)}
+.bulk-panel .bulk-steps{flex:none}
+.bulk-stage{display:flex;flex-direction:column;gap:var(--space-3);min-height:0}
+.bulk-stage h3{margin:0;font-size:var(--text-md)}
+.bulk-stage h3:focus{outline:none}
+.bulk-form{display:flex;flex-direction:column;gap:var(--space-2-5)}
+.bulk-changes .cond-line{grid-template-columns:minmax(160px,1.2fr) minmax(110px,.8fr) minmax(160px,1.4fr) auto}
+.bulk-how:empty{display:none}
+.bulk-value{display:flex;flex-wrap:wrap;align-items:flex-start;gap:var(--space-1-5);min-width:0}
+.bulk-value>*,.bulk-value>.field{flex:1 1 140px;min-width:0}
+/* A date input fills its box, so the calendar button sits inside the input's right edge. */
+.bulk-value .date-box>input{flex:1;width:100%;min-width:0}
+.bulk-keep{margin:0;font-size:calc((var(--text-xs) + var(--text-sm)) / 2)}
+.bulk-sum{margin:0;font-size:var(--text-xs);font-variant-numeric:tabular-nums}
+.bulk-clear{display:flex;align-items:center;gap:var(--space-1-5);margin:0;color:var(--ok-text);font-weight:500}
+.bulk-clear .icon{width:16px;height:16px}
+.bulk-stale{display:flex;align-items:center;gap:var(--space-2)}
+.bulk-progress{display:grid;gap:var(--space-1-5);font-size:calc((var(--text-xs) + var(--text-sm)) / 2);color:var(--ink-2)}
+.bulk-progress-bar{height:4px;border-radius:var(--radius-2xs);background:linear-gradient(90deg,var(--accent-soft) 0 30%,var(--accent) 30% 60%,var(--accent-soft) 60%) 0 0/200% 100%;animation:bulk-progress 1.2s linear infinite}
+.bulk-determinate progress{display:block;width:100%;height:8px;accent-color:var(--accent)}
+@keyframes bulk-progress{to{background-position:-200% 0}}
+@media (prefers-reduced-motion:reduce){.bulk-progress-bar{animation:none;background:var(--accent)}}
+.ba{font-family:var(--mono);font-size:var(--text-xs)}
+.ba-before{color:var(--muted);text-decoration:line-through;text-decoration-color:var(--muted)}
+.ba-after{color:var(--ink);font-weight:500}
+.ba-arrow{color:var(--muted)}
+.bulk-group-fix{display:inline-flex;align-items:center;gap:var(--space-1-5);margin-left:auto}
+.bulk-split{display:inline-flex}
+/* ---- Bulk editor · Sheet (sheet.ts) ---- */
+.sheet{display:flex;flex-direction:column;gap:var(--space-2);min-width:0}
+.cellbar{display:flex;align-items:center;gap:var(--space-2-5);flex-wrap:wrap;min-height:40px;padding:var(--space-1) var(--space-2-5);border:1px solid var(--line);border-radius:var(--r);background:var(--surface);font-size:var(--text-sm)}
+.cellbar .ref{font-weight:600;white-space:nowrap}
+.cellbar .cellbar-value{font-family:var(--mono);color:var(--ink-2);max-width:40ch;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.cellbar .field{margin:0;min-width:220px}
+.cellbar .grow,.stage-bar .grow{flex:1}
+.cellbar .button[aria-pressed=true]{background:var(--accent-soft);color:var(--accent-text);border-color:var(--accent)}
+.sheet-grid th.rel,.sheet-grid td.rel{color:var(--muted);background:var(--subtle)}
+.sheet-grid td.cell{position:relative;cursor:cell;user-select:none;white-space:nowrap;outline:none}
+.sheet-grid tbody tr.sheet-before-cont>td:first-child{border-bottom-color:transparent}
+.sheet-grid tbody tr.sheet-before-start>td{border-bottom-color:var(--line-2)}
+.sheet-grid td.cell.sel-range{background:var(--accent-soft)}
+.sheet-grid td.cell.sel{box-shadow:inset 0 0 0 2px var(--accent)}
+.sheet-grid td.cell:focus-visible{box-shadow:inset 0 0 0 2px var(--accent),0 0 0 2px var(--accent-ring)}
+.sheet-grid td.cell.is-staged{background:var(--warn-soft);color:var(--warn-text)}
+.sheet-grid td.cell.is-staged::after{content:'';position:absolute;top:0;right:0;border-style:solid;border-width:0 8px 8px 0;border-color:transparent var(--warn) transparent transparent}
+.sheet-grid td.cell .was{text-decoration:line-through;color:var(--muted);margin-right:var(--space-1-5)}
+.sheet-grid td.cell.is-changed::after{content:'';position:absolute;top:0;left:0;border-style:solid;border-width:8px 8px 0 0;border-color:var(--ok) transparent transparent transparent}
+.sheet-grid tr.row-staged>td{background:var(--warn-soft)}
+.sheet-grid .fill-handle{position:absolute;right:-4px;bottom:-4px;width:9px;height:9px;background:var(--accent);border:1px solid var(--surface);cursor:crosshair;z-index:1}
+.stage-bar{position:sticky;bottom:var(--status-footer-height,0px);z-index:2;display:flex;align-items:center;gap:var(--space-2-5);padding:var(--space-2) var(--space-3);border:1px solid var(--warn-line);border-radius:var(--r);background:var(--warn-soft);color:var(--warn-text);font-size:var(--text-sm)}
+.stage-bar[hidden]{display:none}
+.sheet .dt-more-row{padding:var(--space-1-5) var(--space-1)}
+.now-values{flex-basis:100%;display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-1-5);font-size:var(--text-xs)}
+.now-values[hidden]{display:none}
+.now-chip{display:inline-flex;align-items:center;gap:var(--space-1-5);padding:var(--space-px) var(--space-2);border:1px solid var(--line);border-radius:var(--r-full);background:var(--subtle);font-family:var(--mono)}
+.now-chip b{font-family:var(--font);font-weight:600;color:var(--muted);padding-left:var(--space-1-5);border-left:1px solid var(--line)}
+/* After a bulk change: Undo last change + History beside the list's count (lifted into the footer). */
+.dt-pager.bulk-more{padding:var(--space-1) var(--space-1)}
+.sheet-scroll{padding:calc(var(--space-1) - var(--space-px))}
+}

@@ -126,24 +126,42 @@ export function snapshot(): Snapshot{
 }
 
 // Every stylesheet the page links, in the page's own order (the cascade depends on it: schedule_teams.css comes before
-// app.css), each with its fonts inlined (an SVG image may not load anything), read once per page.
-let styles:Promise<string>|null=null;
+// app.css, and lazy page/dialog stylesheets append after them), each with its fonts inlined (an SVG image may not load
+// anything), read once per stylesheet.
+const sheetCache=new Map<string,Promise<string>>();
+let stylesKey='',styles:Promise<string>|null=null;
 const dataUrl=(blob:Blob)=>new Promise<string>((ok,fail)=>{const r=new FileReader();r.onload=()=>ok(String(r.result));r.onerror=()=>fail(r.error);r.readAsDataURL(blob);});
 /** Each @font-face in `css` with its family and whether every source is inlined (a data URL). */
 export const fontFaces=(css:string)=>(css.match(/@font-face\s*\{[^}]*\}/g)||[]).map(face=>({
   family:(face.match(/font-family:\s*(["']?)([^;"'}]+)\1/)||[])[2]||'',inlined:!/url\(\s*(?!["']?data:)/.test(face)}));
 async function inlined(sheet:string):Promise<string>{
-  let css=await (await fetch(sheet,{credentials:'same-origin'})).text();
+  const res=await fetch(sheet,{credentials:'same-origin'});
+  if(!res.ok)throw new Error(`Could not load stylesheet (${res.status}).`);
+  let css=await res.text();
   for(const url of new Set(css.match(/url\(([^)]+)\)/g)||[])){
     const href=url.slice(4,-1).replace(/^["']|["']$/g,'');if(href.startsWith('data:'))continue;
-    try{css=css.replaceAll(url,`url(${await dataUrl(await (await fetch(new URL(href,sheet),{credentials:'same-origin'})).blob())})`);}catch{/* the fallback font draws it */}
+    try{
+      const fontRes=await fetch(new URL(href,sheet),{credentials:'same-origin'});
+      if(fontRes.ok)css=css.replaceAll(url,`url(${await dataUrl(await fontRes.blob())})`);
+    }catch{/* the fallback font draws it */}
   }
   return css;
 }
+function cachedSheet(sheet:string):Promise<string>{
+  let hit=sheetCache.get(sheet);
+  if(!hit){
+    hit=inlined(sheet).catch(e=>{sheetCache.delete(sheet);throw e;});
+    sheetCache.set(sheet,hit);
+  }
+  return hit;
+}
 export function appStyles():Promise<string>{
-  return styles??=(async()=>{
-    const sheets=[...document.querySelectorAll<HTMLLinkElement>('link[rel=stylesheet]')].map(l=>l.href);
-    const css=(await Promise.all(sheets.map(inlined))).join('\n');
+  const sheets=[...document.querySelectorAll<HTMLLinkElement>('link[rel=stylesheet]')].map(l=>l.href);
+  const key=sheets.join('\n');
+  if(styles&&key===stylesKey)return styles;
+  stylesKey=key;
+  return styles=(async()=>{
+    const css=(await Promise.all(sheets.map(cachedSheet))).join('\n');
     // Still and as shown: no animation is caught half-way; masked fields are hatched; a modal's backdrop is drawn.
     return css.replaceAll(']]>','')+`
 *,*::before,*::after{animation:none!important;transition:none!important;caret-color:transparent!important}
@@ -151,7 +169,7 @@ export function appStyles():Promise<string>{
 [data-fb-mask]{color:transparent!important;background:repeating-linear-gradient(135deg,var(--sub) 0 5px,var(--line-2) 5px 10px)!important;border-radius:4px}
 [data-fb-mask] *{color:transparent!important;background:transparent!important;border-color:transparent!important}
 .fb-backdrop{position:fixed;inset:0;background:var(--overlay);z-index:2147482999}`;
-  })().catch(e=>{styles=null;throw e;});
+  })().catch(e=>{if(stylesKey===key)styles=null;throw e;});
 }
 
 /** Reads the stylesheet and fonts ahead (once, when the browser is idle after sign-in), so the first capture is quick. */

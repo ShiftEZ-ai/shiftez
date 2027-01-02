@@ -13,7 +13,10 @@ import subprocess
 from tests.test_client_toast_save import FAKE_DOM
 
 ROOT = Path(__file__).resolve().parents[1]
-CSS = (ROOT / 'apps/web/public/assets/app.css').read_text(encoding='utf-8')
+CSS = '\n'.join(
+    (ROOT / 'apps/web/public/assets' / name).read_text(encoding='utf-8')
+    for name in ('app.css', 'bulk_sheet.css')
+)
 
 SHEET_DOM = FAKE_DOM + r"""
 for (const k of ['HTMLInputElement', 'HTMLSelectElement', 'HTMLTextAreaElement', 'HTMLButtonElement', 'HTMLTableElement', 'HTMLTableCellElement']) {

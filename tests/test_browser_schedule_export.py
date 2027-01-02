@@ -2001,7 +2001,7 @@ def test_footer_baseline_key_filters_per_page_and_keeps_marks_attached(browser, 
     try:
         settled(page)
         res = page.evaluate('''async () => {
-            const {pagesOf} = await window.importBundle('schedule_export.js');
+            const {pagesOf} = await (await window.importBundle('page_code.js')).exportCode.load();
             const {renderSchedulePrint} = await window.importBundle('schedule_print.js');
             const {STANDARD} = await window.importBundle('print_presets.js');
             const props = [

@@ -17,6 +17,8 @@ const navigation: readonly NavItem[] = [
   { label: 'Insights', path: '/insights', capability: 'planning.read' },
   { label: 'Configuration', path: '/configuration', capability: 'catalogue.read' },
   { label: 'Access', path: '/access', capability: 'access.system_roles' },
+  { label: 'Support access', path: '/access/support', capability: 'support.decide' },
+  { label: 'Organisations', path: '/console/organisations', capability: 'platform.organisations' },
   { label: 'System', path: '/system', capability: 'system.operations' },
   { label: 'Inbox', path: '/inbox', phone: true },
   { label: "What's new", path: '/releases', phone: true },

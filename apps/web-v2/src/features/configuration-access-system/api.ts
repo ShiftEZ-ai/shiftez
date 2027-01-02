@@ -35,13 +35,11 @@ const specialReads: Record<string, string> = {
   people: '/api/access',
   'review-routes': '/api/review-routes',
   'role-history': '/api/access',
-  'support-access': '/api/support-access',
   imports: '/api/staff-imports',
   operations: '/api/operations',
   delivery: '/api/system/status-files',
   audit: '/api/audit',
   feedback: '/api/feedback',
-  'platform-organisations': '/api/platform/organisations',
 };
 
 const settingsReads: Record<string, string> = {

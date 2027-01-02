@@ -8,7 +8,6 @@ import { Button, Input, StatusBadge } from '../../ui/primitives';
 import { CollectionPage } from '../../ui/shared/CollectionPage';
 import { DataTable } from '../../ui/shared/DataTable';
 import { DetailsPanel } from '../../ui/shared/RecordDetail';
-import { RecordForm } from '../../ui/shared/RecordForm';
 import { command, listRecords, type Row } from './api';
 
 function filterRows(rows: Row[], search: string) {
@@ -264,48 +263,4 @@ export function SystemFeedback({ session }: { session?: Session }) {
   );
 }
 
-export function ConsoleOrganisations({ session }: { session?: Session }) {
-  const [selected, setSelected] = useState<Row | null>(null);
-  const operator = can(session, 'platform.organisations');
-  return (
-    <>
-      <CollectionPage title="Organisations">
-        <SystemTable
-          title="organisations"
-          endpoint="platform-organisations"
-          session={session}
-        >
-          {(row) => (
-            <Button
-              disabled={!operator}
-              disabledWhy="You do not have platform operator permission"
-              onClick={() => setSelected(row)}
-            >
-              Manage
-            </Button>
-          )}
-        </SystemTable>
-      </CollectionPage>
-      <DetailsPanel
-        open={!!selected}
-        title="Organisation management"
-        onClose={() => setSelected(null)}
-      >
-        <RecordForm
-          key={selected?.id ?? 'organisation-new'}
-          fields={[
-            { name: 'name', label: 'Organisation name', required: true },
-            { name: 'billing_status', label: 'Billing status' },
-          ]}
-          onSubmit={async (values) => {
-            await command(
-              `/api/platform/organisations/${encodeURIComponent(String(selected?.id))}`,
-              values,
-            );
-            setSelected(null);
-          }}
-        />
-      </DetailsPanel>
-    </>
-  );
-}
+export { ConsoleOrganisations } from './organisations';

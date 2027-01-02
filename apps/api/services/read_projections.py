@@ -185,7 +185,8 @@ def department_audience(db, actor, audience_values=(), *, shared_body=False):
     return digest([actor.identity_id, actor.person_id, sorted(actor.roles), bool(actor.support_grant_id), shared_only, *audience_values])
 
 
-def cached_department(db, actor, kind, stamp, build, *, audience_values=(), anchor=None, audience=None):
+def cached_department(db, actor, kind, stamp, build, *, audience_values=(), anchor=None, audience=None,
+                      value_current=None):
     """Share an actor-scoped department read across API workers using the existing projection table.
 
     ``WorkspaceReadProjection`` predates department projections and intentionally
@@ -199,14 +200,15 @@ def cached_department(db, actor, kind, stamp, build, *, audience_values=(), anch
     if anchor is None:
         return build()
     audience = department_audience(db, actor, audience_values) if audience is None else audience
-    return cached(db, [anchor], kind, {anchor: stamp}, lambda _anchor: build(), audience=audience)[anchor]
+    return cached(db, [anchor], kind, {anchor: stamp}, lambda _anchor: build(), audience=audience,
+                  value_current=value_current)[anchor]
 
 
-def cached(db, workspaces, kind, stamps, build=None, *, build_many=None, audience=None, reuse=False):
+def cached(db, workspaces, kind, stamps, build=None, *, build_many=None, audience=None, reuse=False, value_current=None):
     """One batch read; misses compute without holding locks and are stored best-effort afterwards.
 
     With `reuse`, `build(wid, stale)` also gets this audience's outdated stored value (or None), to keep the parts it
-    proves still current."""
+    proves still current. A value that can expire without a stamp change must also pass `value_current` on each hit."""
     if not workspaces:
         return {}
     stale = {}
@@ -214,6 +216,19 @@ def cached(db, workspaces, kind, stamps, build=None, *, build_many=None, audienc
         if build_many:
             return build_many(ids)
         return {wid: build(wid, stale.get(wid)) if reuse else build(wid) for wid in ids}
+
+    def memo_hit(memo, key):
+        if key not in memo:
+            return False
+        if value_current is not None and not value_current(memo[key]):
+            del memo[key]
+            return False
+        return True
+
+    def stored_hit(rows, wid):
+        return wid in rows and rows[wid][0] == stamps[wid] and (
+            value_current is None or value_current(rows[wid][1]))
+
     # Activation preparation is a repeatable read.  Consume an already-warmed
     # canonical projection before rebuilding a full rota snapshot; the final
     # writer still rechecks its relational activation stamp.  Misses stay
@@ -231,8 +246,8 @@ def cached(db, workspaces, kind, stamps, build=None, *, build_many=None, audienc
             select(C.workspace_id, C.stamp, C.value).where(
                 C.workspace_id.in_(workspaces), C.audience == activation_audience, C.kind == kind))}
         missing = [wid for wid in workspaces
-                   if (kind, wid, stamps[wid]) not in memo
-                   and (wid not in rows or rows[wid][0] != stamps[wid] or rows[wid][1] is None)]
+                   if not memo_hit(memo, (kind, wid, stamps[wid]))
+                   and (not stored_hit(rows, wid) or rows[wid][1] is None)]
         memo.update({(kind, wid, stamps[wid]): value for wid, value in acquire(missing).items()})
         return {wid: memo[(kind, wid, stamps[wid])] if (kind, wid, stamps[wid]) in memo else rows[wid][1]
                 for wid in workspaces}
@@ -252,7 +267,7 @@ def cached(db, workspaces, kind, stamps, build=None, *, build_many=None, audienc
     projection_memo = db.info.setdefault('_read_projection_memo', {}) if memoize else None
     if projection_memo is not None:
         unmemoized = list(dict.fromkeys(
-            wid for wid in workspaces if (audience, kind, wid, stamps[wid]) not in projection_memo))
+            wid for wid in workspaces if not memo_hit(projection_memo, (audience, kind, wid, stamps[wid]))))
     else:
         unmemoized = list(dict.fromkeys(workspaces))
     if not unmemoized:
@@ -260,7 +275,7 @@ def cached(db, workspaces, kind, stamps, build=None, *, build_many=None, audienc
     C = m.WorkspaceReadProjection
     rows = {wid: (stamp, value) for wid, stamp, value in db.execute(select(C.workspace_id, C.stamp, C.value).where(
         C.workspace_id.in_(unmemoized), C.audience == audience, C.kind == kind))}
-    missing = sorted(wid for wid in unmemoized if wid not in rows or rows[wid][0] != stamps[wid])
+    missing = sorted(wid for wid in unmemoized if not stored_hit(rows, wid))
     if reuse:
         stale.update((wid, rows[wid][1]) for wid in missing if wid in rows)
     values = acquire(missing) if missing else {}

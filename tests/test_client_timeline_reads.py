@@ -5,7 +5,7 @@ rebuild; `worksIn` asks the line's window through the same read as a drawing."""
 import json
 import subprocess
 
-from .test_client_autoschedule_live import GLOBALS
+from .test_client_autoschedule_live import CLICKS, FAKE_DOM, GLOBALS, node
 
 LINE = {'people': [{'id': 'p1', 'areas': [{'label': 'FM'}]}], 'layers': [], 'timezone': 'UTC', 'offset': 0, 'has_more': False}
 
@@ -56,3 +56,47 @@ def test_works_in_redraws_only_when_its_answer_changes_what_the_list_says(client
     out = subprocess.run(['node', '--input-type=module', '-e', script], capture_output=True, text=True, timeout=30)
     assert out.returncode == 0, out.stderr
     assert json.loads(out.stdout.strip().splitlines()[-1]) == {'none': [0, []], 'named': [1, ['FM']]}
+
+
+def test_one_line_prepares_bar_cards_only_for_expanded_memberships(client_modules):
+    """Count clinic lists built for segment cards before layout, including a person in both ranks."""
+    got = node(client_modules, 'person_timeline.js', FAKE_DOM + CLICKS + """
+        globalThis.localStorage={getItem:()=>null,setItem(){},removeItem(){}};
+        globalThis.requestAnimationFrame=()=>0;
+        const today=Date.UTC(2026,10,12);
+        globalThis.Date=class extends Date{constructor(...args){super(...(args.length?args:[today]));}static now(){return today;}};
+        N.prototype.style={setProperty(){}};
+        const made=[];
+        document.createElement=tag=>{const n=new N(tag);made.push(n);return n;};
+        document.createTextNode=text=>{const n=new N('#text');n.textContent=text;return n;};
+        const a={id:'a',display_name:'Sample A'},b={id:'b',display_name:'Sample B'};
+        const groups=[{key:'first',name:'First',rows:[a,b]},{key:'second',name:'Second',rows:[a]},
+                      {key:'empty',name:'Empty',rows:[]}];
+        let start,end,reads=0;
+        globalThis.fetch=async path=>{
+          const query=new URL(path,'https://example.test').searchParams;
+          start=query.get('start');end=query.get('end');reads++;
+          const people=[a,b].map(p=>({...p,areas:[{label:'North'}],segments:[{
+            id:'work',kind:'work',source:'published',starts_on:start,ends_on:end,
+            label:'North',short_label:'N',clinics:[{label:p.id,count:1}]}]}));
+          return Response.json({people,layers:[],timezone:'UTC',has_more:false});
+        };
+        // Prime the same monthly window through Works in, as on a cached redraw.
+        const loaded=Promise.withResolvers();
+        const tl=m.peopleTimeline({areasChanged:loaded.resolve});
+        tl.worksIn(a.id);
+        await loaded.promise;
+        const draw=collapsed=>{
+          made.length=0;
+          const host=tl.draw(groups,{start,end,zoom:'year',collapsed,sub:()=>'',toggle(){},
+            settings:{one_line:true,hidden:['short'],bar_label:'short',density:'comfortable'}});
+          return [host.querySelector('.tl-corner').textContent,
+                  made.filter(n=>n.className==='tl-clinics').map(n=>n.textContent)];
+        };
+        const draws=[draw(['first','second','empty']),draw(['first']),draw([])];
+        console.log(JSON.stringify({draws,reads,areas:tl.worksIn(b.id)}));
+    """)
+    assert got == {
+        'draws': [['2 people', []], ['2 people', ['a · 1']], ['2 people', ['a · 1', 'b · 1', 'a · 1']]],
+        'reads': 1, 'areas': ['North'],
+    }

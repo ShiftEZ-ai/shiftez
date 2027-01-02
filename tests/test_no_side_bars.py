@@ -6,7 +6,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 SHEETS = [ROOT / 'apps/web/public/assets/app.css', ROOT / 'apps/web/public/assets/print.css',
-          ROOT / 'apps/web/public/assets/schedule_teams.css']
+          ROOT / 'apps/web/public/assets/schedule_teams.css', ROOT / 'apps/web/public/assets/wb_schedule.css']
 NEUTRAL = re.compile(r'^(transparent|none|0|var\(--(line|line-soft|line-2|control-line|surface|subtle|sub)\))$')
 # Not edges of a card, row or panel: a positioned "now" line inside the timeline.
 ALLOWED = {'.tl-line,.tl-today', '.tl-today'}

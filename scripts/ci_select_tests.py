@@ -34,7 +34,7 @@ from urllib.request import Request, urlopen
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
-from scripts import ci_test_history
+from scripts import ci_first_stage, ci_test_history  # noqa: E402 - needs the path above
 from scripts.ci_review_gate import CRITICAL_PATHS, names_on
 from scripts.ci_shard_tests import (
     MATRIX_LIMIT, STARTUP_SECONDS, WEB_BLAST_STARTUP_SECONDS, _make_postgres_audit_cache, durations, is_browser, matrix, plan_shards,
@@ -74,7 +74,7 @@ WEB_POSSIBLE = re.compile(r"\bh\b|\bpg\b|harness|TestClient|create_app|\bclient\
 FULL_RUNS = ("merge_group", "push", "schedule", "workflow_dispatch")
 # A pull request that changes one of these runs every test file, as with the full-ci label: the paths that need a
 # review, and the parts of the worker, the data model, the job queue and the rules whose faults show far from the change.
-# A name ending in "/" covers the whole directory. tests/test_ci_select_tests.py checks that every path exists.
+# A name ending in "/" covers the whole directory. tests/test_ci_guard_lists.py checks that every path exists.
 FULL_CI_EXTRA_PATHS = (
     "apps/worker/",
     "tests/conftest.py",
@@ -111,6 +111,8 @@ FULL_WORKERS, FULL_TARGET_SECONDS = 120, 90.0
 # The same for any other pull request: CI_PR_MAX_WORKERS and CI_PR_TARGET_SHARD_SECONDS.
 PR_WORKERS, PR_TARGET_SECONDS = 16, 60.0
 PR_FULL_WORKERS = 90  # Leave half of the organisation's runners for review-gate, release, and deploy.
+# Runner minutes of the first stage of a full pull request run, start-up included: CI_PR_FIRST_STAGE_MINUTES. 0 means none.
+FIRST_STAGE_MINUTES = 0
 DRAFT_WORKERS = 16  # The most shards of a draft pull request, whatever it changes. Lower limits still apply.
 MIN_TARGET_SECONDS = 1  # Far less, such as 1e-320, would ask for endless shards.
 MAX_TARGET_SECONDS = 20 * 60  # A longer shard could reach its 30-minute job limit.
@@ -137,7 +139,7 @@ COLD_AREAS = {
 # guarded subsystem changes: SQL query-count / N+1 / payload-byte caps, web cold-bundle isolation & work bounds, and
 # memory / listener-leak / O(1) DOM-patch ceilings. Wall-clock and CPU-seconds benchmarks remain strictly excluded by
 # ci_shard_tests.MARKS ("not (browser or cpu_budget or wall_benchmark)").
-# tests/test_ci_select_tests.py checks that every file and prefix exists, stays non-browser, and has core counter tests.
+# tests/test_ci_guard_lists.py checks that every file and prefix exists, stays non-browser, and has core counter tests.
 PERF_COUNTER_GUARDS = {
     # SQL query-count / N+1 / read-bound / payload-byte caps
     "tests/test_read_latency_guards.py": ("apps/api/", "packages/domain/"),
@@ -204,6 +206,16 @@ PERF_COUNTER_GUARDS = {
     "tests/test_client_event_stream_unwatch.py": ("apps/web/",),
     "tests/test_client_planner_bounds_and_coverage_index.py": ("apps/web/",),
     "tests/test_client_rules_workbench_perf.py": ("apps/web/",),
+}
+
+# Short guards that broke main because the run of the pull request left them out, with the paths they check; "" is any path.
+# They run on top of the time budget and are not ranked, so they never push out another test. Keep them short.
+EXTRA_GUARDS = {
+    "tests/test_ci_guard_lists.py": ("",),
+    "tests/test_css_has_selector_guard.py": (WEB_PUBLIC,),
+    "tests/test_web_has_selectors.py": (WEB_PUBLIC,),
+    # Runs the generator in a subprocess, so no recorded use connects it to a route or a schema.
+    "tests/v2/test_gate_0c_prep.py": ("apps/api/", "packages/contracts/", "apps/web-v2/", "scripts/generate_web_v2_contracts.py"),
 }
 
 
@@ -434,12 +446,12 @@ class Repository:
         return answer
 
 
-def perf_counter_tests(changed, repository):
-    """Deterministic performance-counter tests that run in full whenever any guarded path changes."""
+def guards_of(changed, repository, table):
+    """The tests of a table of guards that run in full, because this change touches one of them or a path it guards."""
     if not changed:
         return set()
     return {
-        path for path, prefixes in PERF_COUNTER_GUARDS.items()
+        path for path, prefixes in table.items()
         if path in repository.text and (path in changed or any(name.startswith(prefixes) for name in changed))
     }
 
@@ -534,7 +546,7 @@ def select(changed, repository, history, budget, edited="", python_budget=None, 
         elif not is_browser(path):  # A browser file has no unit layer, and an empty shard would start a browser.
             chosen[path] = "unit"
     chosen.update((path, "full") for path in changed if path in repository.tests)
-    chosen.update((path, "full") for path in perf_counter_tests(changed, repository))
+    chosen.update((path, "full") for path in guards_of(changed, repository, PERF_COUNTER_GUARDS))
 
     cost = durations(history)  # What plan_shards() packs, or a plan would take longer than its budget says.
     if force_test_importers:
@@ -549,7 +561,8 @@ def select(changed, repository, history, budget, edited="", python_budget=None, 
     users = {source: set(history["sources"].get(source, ())) for source in sources}
     edited = words(edited)
     distances = repository.distances([path for path in sources if path.endswith(".py")])
-    python_tests = [test for test in repository.tests if not is_browser(test)]
+    extra = guards_of(changed, repository, EXTRA_GUARDS)
+    python_tests = [test for test in repository.tests if not is_browser(test) and test not in extra]
     scores = relevance(python_tests, sources, edited, repository, users, cost)
     rank = {}
     for test in python_tests:
@@ -598,10 +611,32 @@ def select(changed, repository, history, budget, edited="", python_budget=None, 
                         chosen.setdefault(f"tests/test_{name}.py", "unit")
     # Whatever the budget, and last: they must neither be left out nor push out a test chosen above. plan_shards() gives
     # them their share of the workers.
-    chosen.update(dict.fromkeys(client_tests(changed, repository), "full"))
+    chosen.update(dict.fromkeys(client_tests(changed, repository) | extra, "full"))
     skipped = sum(test not in chosen for test in rank)
     print(f"{len(chosen)} test files for {len(changed)} changed files; {skipped} distant matches left to main")
     return chosen
+
+
+@cache
+def integration_module(source):
+    """Only an explicit module marker proves there is no unit layer, even with missing or stale history."""
+    if "pytest.mark.integration" not in source:
+        return False
+    for node in ast.parse(source).body:
+        if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "pytestmark" for t in node.targets):
+            marks = node.value.elts if isinstance(node.value, ast.List) else [node.value]
+            return any(ast.unparse(mark) == "pytest.mark.integration" for mark in marks)
+    return False
+
+
+def without_empty_unit_layers(selection, repository):
+    # Filter only after relevance ranking and escalation so an affected integration guard always runs in full.
+    omitted = {path for path, depth in selection.items()
+               if depth == "unit" and integration_module(repository.text[path])}
+    if not omitted:
+        return selection
+    print("No unit tests in these integration modules: " + ", ".join(sorted(omitted)))
+    return {path: depth for path, depth in selection.items() if path not in omitted}
 
 
 def git(*arguments, check=True):
@@ -832,6 +867,7 @@ def main():
     parser.add_argument("--history", type=Path, default=ROOT / "ci-history/history.json")
     parser.add_argument("--plan", type=Path, default=ROOT / "ci-plan.json")
     parser.add_argument("--changed", nargs="*", help="plan a pull request that changes these paths")
+    parser.add_argument("--failed-before", type=Path, help="a directory with lists of tests that failed earlier")
     parser.add_argument("--prepare-base", action="append", metavar="BRANCH", help="only make origin/BRANCH usable")
     options = parser.parse_args()
     if options.prepare_base:
@@ -912,8 +948,22 @@ def main():
         workers = full_web_worker_limit(full_web_workers)
         # Thousands of browser tests spend roughly 261s in collection before xdist starts.
         packed = max(target - WEB_BLAST_STARTUP_SECONDS, target / 4)
+    selection = without_empty_unit_layers(selection, repository)
     plan = plan_shards(selection, history, repository.needs(history), max_workers=workers, target=packed, cores=cores,
                        read=repository.text.__getitem__)
+    # The first stage only adds shards: nothing above knows of it, so the full suite is the same with and without it. Only
+    # a pull request that runs the full suite has changed paths and no selection. The full-ci label reads no paths.
+    first = []
+    if selected is None and changed:
+        minutes = setting("CI_PR_FIRST_STAGE_MINUTES", FIRST_STAGE_MINUTES, float, 0, 200)
+        first = ci_first_stage.plan(minutes, selection, set(changed), words(edited), options.failed_before, repository,
+                                    history, words, cores)
+    if first:
+        note = (f"First stage: {sum(len(shard['full']) for shard in first)} tests or files in {len(first)} shards. The full "
+                f"suite, {len(plan['tests'])} Python and {len(plan['browser'])} browser shards, starts only after they pass.")
+        print(note)
+        write_summary("First stage", note)
+    plan["first"] = first
     if selected is not None:  # Shards narrow their marker audit to these paths, which a full run must not.
         plan["changed"] = changed
     if draft:
@@ -988,7 +1038,8 @@ def main():
         }
         print(note)
         write_summary("Web blast-radius escalation", note)
-    options.plan.write_text(json.dumps(plan), encoding="utf-8")
+    encoded = json.dumps(plan).encode("utf-8")
+    options.plan.write_bytes(encoded)
     buckets = ("tests", "browser")
     total_browser_files = sum(is_browser(path) for path in repository.tests)
     for bucket in buckets:
@@ -1005,8 +1056,11 @@ def main():
     if output := os.environ.get("GITHUB_OUTPUT"):
         with open(output, "a", encoding="utf-8") as file:
             file.write(f"full_ci={json.dumps(selected is None)}\n")
+            file.write(f"plan_sha256={hashlib.sha256(encoded).hexdigest()}\n")
             for bucket in buckets:
                 file.write(f"{bucket}={json.dumps(matrix(plan[bucket]), separators=(',', ':'))}\n")
+            kinds = [{**row, "browser": shard["bucket"] == "browser"} for row, shard in zip(matrix(first), first, strict=True)]
+            file.write(f"first={json.dumps(kinds, separators=(',', ':'))}\n")
 
 
 if __name__ == "__main__":

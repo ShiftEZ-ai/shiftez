@@ -15680,15 +15680,23 @@ async function inboxPulse(unread:number,pushEnabled:boolean){
   showUnread(unread);
   const alerts=inboxAlerts,rise=beginInboxRise(alerts,unread);seenUnread=alerts.seen;
   if(!rise)return;
+  // Inbox can share the whole page. Elsewhere try its first row only for one outstanding arrival.
+  const single=view!=='inbox'&&rise.before===alerts.toasted&&unread===rise.before+1;
   // A rise never reuses an older notification read; a failed read leaves the rise unseen for the next pulse.
-  const reply=await freshBackground<{notifications:Row[];unread_total?:number}>('/api/notifications').catch(e=>{
+  const read=(one:boolean)=>freshBackground<NotificationList>(one?'/api/notifications?limit=1':'/api/notifications').catch(e=>{
     if(session===sessionKey()){failInboxRise(alerts,rise.seq,unread,rise.before);if(inboxAlerts===alerts)seenUnread=alerts.seen;}
     throw e;
   });
+  const reply=await read(single);
   if(inboxAlerts!==alerts||session!==sessionKey())return;
-  const arrivals=takeInboxArrivals(alerts,rise.seq,unread,reply);
+  let arrivals=takeInboxArrivals(alerts,rise.seq,unread,reply,single);
+  if(arrivals===null){
+    const page=await read(false);
+    if(inboxAlerts!==alerts||session!==sessionKey())return;
+    arrivals=takeInboxArrivals(alerts,rise.seq,unread,page);
+  }
   seenUnread=alerts.seen;
-  if(!arrivals.length)return;
+  if(!arrivals?.length)return;
   if(document.hidden&&tabAlertsOn(pushEnabled&&tabPushEnabled)){
     const worker=await navigator.serviceWorker?.getRegistration().catch(()=>undefined);
     for(const item of arrivals){

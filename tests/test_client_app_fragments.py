@@ -1947,7 +1947,7 @@ calls[1].resolve({notifications: [{id: '2', title: 'Second'}, {id: '1', title: '
 await Promise.all([p1, p2]);
 console.log(JSON.stringify({sentWhilePending, toasts, shownCounts, seenUnread}));""")
     assert got == {
-        'sentWhilePending': ['/api/notifications', '/api/notifications'],
+        'sentWhilePending': ['/api/notifications?limit=1', '/api/notifications'],
         'toasts': ['First', 'Second'],
         'shownCounts': [1, 2],
         'seenUnread': 2,

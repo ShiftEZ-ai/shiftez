@@ -2774,6 +2774,7 @@ export type FairnessExposure = {
   "total_rows": number;
   "total_cols": number;
   "row_totals": Array<number>;
+  "maximum": number;
 };
 
 export type FairnessExposurePerson = {

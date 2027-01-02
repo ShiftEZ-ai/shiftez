@@ -657,6 +657,7 @@ class FairnessExposure(Schema):
     total_rows: int
     total_cols: int
     row_totals: list[float]
+    maximum: float  # Largest pair count across both selected axes before limiting the displayed grid.
 
 
 class MeAccount(Schema):

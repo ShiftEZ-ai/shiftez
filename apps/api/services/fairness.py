@@ -229,7 +229,7 @@ def _goals_tag(actor, workspace_id, who, first, last, inputs):
 def exposure_etag(db, actor, rows=None, cols=None, pairing='present', type_ids=None, service_ids=None,
                   starts_on=None, ends_on=None, location_ids=None, within=True, limit=None):
     first, last = period(starts_on, ends_on)
-    return _dashboard_etag(db, actor, "fairness-exposure", rows, cols, pairing, type_ids, service_ids,
+    return _dashboard_etag(db, actor, "fairness-exposure-v2", rows, cols, pairing, type_ids, service_ids,
                            first, last, location_ids, within, limit)
 
 
@@ -1385,16 +1385,19 @@ def exposure(db, actor, rows=None, cols=None, pairing='present', type_ids=None, 
     ordered_rows, ordered_cols = order(row_ids), order(col_ids)
     row_ids, col_ids = set(row_ids), set(col_ids)
     row_totals, col_totals = defaultdict(float), defaultdict(float)
+    maximum = 0.0
     for (row, col), value in values.items():
         if row in row_ids and col in col_ids:
             row_totals[row] += value
             col_totals[col] += value
+            if value > maximum:
+                maximum = value
     if limit is not None and (len(row_ids) > limit or len(col_ids) > limit):
         # Rank against the complete opposite axis; stable sorting keeps the full matrix's name/id tie order.
         ordered_rows = sorted(ordered_rows, key=lambda pid: -row_totals[pid])[:limit]
         ordered_cols = sorted(ordered_cols, key=lambda pid: -col_totals[pid])[:limit]
     return {'starts_on': first.isoformat(), 'ends_on': last.isoformat(), 'pairing': pairing,
-            'total_rows': len(row_ids), 'total_cols': len(col_ids),
+            'total_rows': len(row_ids), 'total_cols': len(col_ids), 'maximum': maximum,
             'row_totals': [row_totals[p] for p in ordered_rows],
             'rows': [{'person_id': p, 'name': label[p]} for p in ordered_rows],
             'cols': [{'person_id': p, 'name': label[p]} for p in ordered_cols],

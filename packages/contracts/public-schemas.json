@@ -86748,6 +86748,10 @@
         },
         "title": "Row Totals",
         "type": "array"
+      },
+      "maximum": {
+        "title": "Maximum",
+        "type": "number"
       }
     },
     "required": [
@@ -86759,7 +86763,8 @@
       "cells",
       "total_rows",
       "total_cols",
-      "row_totals"
+      "row_totals",
+      "maximum"
     ],
     "title": "FairnessExposure",
     "type": "object"

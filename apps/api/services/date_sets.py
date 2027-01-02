@@ -14,7 +14,9 @@ from packages.domain.date_sets import copy_set_to_next_year, parse_import, resol
 from .common import expected, scoped
 
 
+COPY_NEXT_YEAR = 'date_set.copy_next_year'
 EDIT_SCHEMAS = {
+    COPY_NEXT_YEAR: s.DateSetCopyInput,
     'date_set.delete': s.DateSetDeleteInput,
     'date_set.entry.create': s.DateSetEntryWriteInput,
     'date_set.entry.update': s.DateSetEntryWriteInput,
@@ -54,8 +56,12 @@ def date_conditions(definition):
     while pending:
         node = pending.pop()
         if isinstance(node, dict):
+            if relief := node.get('relief_date_set_id'):
+                yield {'field': 'date_set_ids', 'values': [relief]}
             if node.get('field') == 'date_set_ids':
                 yield node
+            if node.get('date_set_id'):
+                yield {'field': 'date_set_ids', 'values': [node['date_set_id']]}
             pending.extend(node.values())
         elif isinstance(node, list):
             pending.extend(node)
@@ -91,7 +97,7 @@ def check_write(db, actor, value, row):
     for index, entry in enumerate(value.entries):
         before = existing.get(entry.id)
         if before and entry.repeat == before.get('repeat', 'once'):
-            kept = {key: before[key] for key in ('start_year', 'fixed_duration')
+            kept = {key: before[key] for key in ('start_year', 'fixed_duration', 'overrides')
                     if key in before and key not in entry.model_fields_set}
             if kept:
                 value.entries[index] = s.DateSetEntry.model_validate({**entry.model_dump(mode='json'), **kept})
@@ -125,12 +131,17 @@ def check_write(db, actor, value, row):
         m.OperatingCalendar.department_id == actor.department_id, m.OperatingCalendar.active.is_(True)))
         if any(broken([rule['date_set_id']], rule.get('entry_names') or [])
                for rule in calendar.definition.get('date_set_rules', []))]
+    from packages.domain.recurrence import series_date_sets
+    series = [item.name for item in db.scalars(select(m.RecurringSeries).where(
+        m.RecurringSeries.department_id == actor.department_id, m.RecurringSeries.active.is_(True)))
+        if row.id in series_date_sets(item.definition)] if stopping else []
     duties = ()
     if stopping or not value.entries:
         duties = db.scalars(select(m.AssignmentType.name).where(
             m.AssignmentType.department_id == actor.department_id, m.AssignmentType.active.is_(True),
             m.AssignmentType.definition['mandatory_compensation']['date_set_id'].as_string() == row.id))
     used = [*(f'Duty type: {name}' for name in sorted(duties)),
+            *(f'Recurring session: {name}' for name in sorted(series)),
             *(f'Rule: {name}' for name in sorted(rules)), *(f'Fact: {name}' for name in sorted(facts)),
             *(f'Calendar: {name}' for name in sorted(calendars))]
     require(not used, 'DATE_SET_IN_USE', 'Update these references before removing the date set or entry names: '
@@ -178,9 +189,8 @@ def command(db, actor, command, *, preview_only=False):
     from .catalogue import write_catalogue
 
     require_role(actor, 'admin')
-    schemas = {**EDIT_SCHEMAS, 'date_set.copy_next_year': s.DateSetCopyInput}
-    require(command.kind in schemas, 'UNKNOWN_COMMAND', 'The requested date set command is not supported')
-    payload = schemas[command.kind].model_validate(command.payload)
+    require(command.kind in EDIT_SCHEMAS, 'UNKNOWN_COMMAND', 'The requested date set command is not supported')
+    payload = EDIT_SCHEMAS[command.kind].model_validate(command.payload)
     row = scoped(db, m.DateSet, command.target_id, actor)
     expected(row, command.expected_revision)
     current = record(row)
@@ -218,7 +228,7 @@ def command(db, actor, command, *, preview_only=False):
             value = copy_set_to_next_year(current, payload.year, payload.name)
         except ValueError as exc:
             require(False, 'DATE_SET_COPY', str(exc))
-    copy = command.kind == 'date_set.copy_next_year'
+    copy = command.kind == COPY_NEXT_YEAR
     single = SimpleNamespace(payload={'catalogue': 'date_sets', 'value': value, 'reason': payload.reason},
                              target_id=None if copy else row.id,
                              expected_revision=None if copy else command.expected_revision)

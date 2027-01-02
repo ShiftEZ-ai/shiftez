@@ -3,7 +3,7 @@
 import {announce,COLOUR_NAMES,el,menu,popup,segmented,select,notify,type Child,type Choice} from './dom.js';
 import {sessionChanged} from './api.js';
 import {HUES,type Hue} from './wb_view.js';
-import {ICON_CHOICES,wbIcon,type WbIcon} from './wb_icons.js';
+import {ICON_CHOICES,wbIcon,type WbIcon} from './icons.js';
 
 type Press=(e:MouseEvent)=>unknown;
 /** Runs what a press asks for; one that is refused says so in a message. */

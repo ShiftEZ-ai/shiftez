@@ -18,6 +18,7 @@ from apps.api import models as m
 from apps.api.auth import require_permission
 from apps.api.errors import require
 from packages.contracts import schemas as s
+from packages.domain.entitlements import JOB_RESOURCES
 from packages.domain.time import aware
 from packages.domain.validation import person_active_on
 from .common import expected, history
@@ -82,6 +83,11 @@ def _view(row, day):
                           period_ends_on=ends, ends_on=row.ends_on).model_dump(mode='json')
 
 
+def usage(db, organisation_id, day, limits):
+    return {key: {'used': _count(db, organisation_id, key, day), 'limit': limits.get(key)}
+            for key in s.PLAN_LIMITS}
+
+
 def overview(db, actor):
     require_permission(actor, 'billing.manage')
     day = local_today(db, actor.department_id)
@@ -94,8 +100,7 @@ def overview(db, actor):
     plans = db.scalars(select(m.BillingPlan).where(m.BillingPlan.available.is_(True)).order_by(
         m.BillingPlan.currency, m.BillingPlan.price_minor, m.BillingPlan.name, m.BillingPlan.id))
     return {'status': status(row, day), 'subscription': _view(row, day), 'today': day, 'auto_schedule_runs': runs,
-            'usage': {key: {'used': _count(db, actor.organisation_id, key, day), 'limit': limits.get(key)}
-                      for key in s.PLAN_LIMITS},
+            'usage': usage(db, actor.organisation_id, day, limits),
             'trial_available': row is None, 'plans': [_plan(plan) for plan in plans]}
 
 
@@ -154,6 +159,7 @@ def resume(db, actor, organisation, reason):
 def _save_plan(db, actor, command):
     require_permission(actor, 'billing.plans')
     value = s.BillingPlanInput.model_validate(command.payload)
+    fields = value.model_dump(mode='json', exclude={'reason'})
     if command.target_id is None:
         row, previous = m.BillingPlan(), None
         db.add(row)
@@ -162,8 +168,11 @@ def _save_plan(db, actor, command):
         require(row is not None, 'NOT_FOUND', 'Plan not found', 404)
         expected(row, command.expected_revision)
         previous = _plan(row)
+        # Older editors omit job quotas. Only an explicit null clears one.
+        for key in set(JOB_RESOURCES.values()) - value.limits.model_fields_set:
+            fields['limits'][key] = previous['limits'][key]
         row.revision += 1
-    for key, saved in value.model_dump(mode='json', exclude={'reason'}).items():
+    for key, saved in fields.items():
         setattr(row, key, saved)
     db.flush()
     history(db, actor, 'billing_plan', row, value.reason)

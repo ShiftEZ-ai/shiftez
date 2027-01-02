@@ -597,6 +597,10 @@ and a desktop window narrowed below it gets the same rule at once.
   count that failed, or a result without one, is said, never taken for covered; it never stops a run or a page.
 - The opening hours form shades the weekend. Its copy button names the days it fills, from the first day that is not
   weekend. Hours in force open on at least one day; the list names the open days.
+- In an editable draft, **Rota tools › Review opening hours** checks one calendar and date set across recurring sessions.
+  Suggest current rules and saved closures first. Keep other visible calendars and date sets available for sessions omitted by a removed rule.
+  Show the last day included, counts to close, reopen or hold, and the people and reasons behind each session on demand.
+  Apply requires the exact preview on screen. It changes only the draft and leaves Auto-schedule to a separate action.
 - The Setup guide orders its steps so that what a form chooses from comes first (hours before services, ranks before duty
   types). A list it opens filtered is filtered for that visit only (`openOnce`); a filter someone sets stays theirs.
 - An action that needs a choice asks for it ("Choose…"), never takes the first of several.
@@ -614,8 +618,8 @@ and a desktop window narrowed below it gets the same rule at once.
 - Console (`#console`, last in the sidebar under Platform; `platform_organisations.ts`) is the platform operator's alone
   (the operator capability, never an admin role). Organisations lists every organisation on the deployment with its
   status, departments, people who can sign in and last sign-in; New organisation makes one with its first department and
-  administrator and shows the invitation link once. A row opens the docked panel: its facts, its history with each
-  reason, and Pause, Reactivate or New invitation link, each with a required reason. Pausing refuses every sign-in,
+  administrator and shows the invitation link once. A row opens the docked panel with facts and action history.
+  Pause, Reactivate and New invitation link require a reason. Only the organisation’s audit shows it. Pausing refuses every sign-in,
   session, agent and calendar feed there and holds its background work; nothing is deleted. The server names nobody
   but the administrator invited here. The operator's own organisation cannot be paused and offers New department where
   the deployment allows it. Desktop only.
@@ -641,7 +645,9 @@ and a desktop window narrowed below it gets the same rule at once.
   yet").
 - Duty types show the reason when a staffing change is waiting for approval. The fields show the current version.
   Rules › Duty staffing approvals shows the current and proposed values. A different authorised person can approve
-  and activate the complete version with a reason.
+  and activate the complete version with a reason. For mandatory compensation, the duty type editor and approval
+  comparison show the total rate in basis points and as a percentage of ordinary pay including base pay. Only an
+  administrator can set or explicitly clear it. The editor never suggests a rate.
 - Short codes (Places & services): a service or location may carry an optional short code by the duty type's rule (A–Z
   and 0–9, up to 6; `ShortCode` in the contracts), set in its form or in place on one row or many, with Undo; a grid
   chip says the code while its tip and accessible name keep the name, a schedule image copies the drawn grid, and a
@@ -1204,7 +1210,8 @@ and a desktop window narrowed below it gets the same rule at once.
   ranges "1 Nov 2026 – 5 Nov 2026"; Ctrl+V on the list adds). Never a textarea of ISO dates.
 - Named department dates (Holidays & dates off, `date_sets.ts`): the server resolves every
   date (Hijri included); the client never converts calendars. A set's Dates open docked beside its list (a year, one
-  row per occurrence, "Adjusted" badge, Adjust this year / Back to the computed dates under the entry). Day headers
+  row per occurrence, "Adjusted" badge, Adjust this year / Cancel this year / Back to the computed dates under the entry).
+  List cancelled years separately using the entry’s own calendar so admins can restore them without a date. Day headers
   (Week, Month, Day, the phone agenda) show each named date as a quiet outlined chip with its words (`dateMarks`);
   Year underlines the day and names it in its accessible name.
 - A rule the server enforces on a field (a one-year limit) is checked beside that field as it is typed (`inlineCheck`
@@ -1492,7 +1499,8 @@ and a desktop window narrowed below it gets the same rule at once.
   contract's `VIEW_ITEM_SHOWN_BY_DEFAULT`. Staffing numbers is one switch per view (`PlannerViewSettings.staffing`),
   also in the export. People's Totals (`PlannerViewSettings.totals`) are kept as Properties are (order, show or hide, add from
   measures, times of day and duty types); a person quota over the view's days shows n / target with a 4px bar, over
-  target in the warning colour with an alert ("Over target" in the key), and the CSV carries the same columns. The List's columns are saved with the view, and the export's key repeats on every page. A
+  target in the warning colour with an alert ("Over target" in the key), and the CSV carries the same columns. The new Schedule draws each as
+  the exported page does (`person_load.ts`, `ScheduleLook.totalForm` and `totalNumber`). The List's columns are saved with the view, and the export's key repeats on every page. A
   setting is offered only where it is drawn.
   People × Days Row height (`PlannerViewSettings.row_height`, saved with the view): Fit content (default) or Same
   for every row, where each cell is one line, its marks side by side and never stacked, and a day's further duties
@@ -1692,10 +1700,12 @@ and a desktop window narrowed below it gets the same rule at once.
   colours, no script, link, font file or request, and a policy of its own that refuses them; typed text is always escaped.
   On a laptop a week or a month's calendar fits the window; on a phone a table of words becomes a list per row; bars and
   counts scroll beside their names.
-- **The interactive page** is the web page without a sheet chosen (*Interactive*): Grid, Staff and Coverage by week or month, light, dark, on a phone, and
+- **The interactive page** is the web page without a sheet chosen (*Interactive*): Grid, People and Coverage by week or month, light, dark, on a phone, and
   landscape on paper, always light. The schedule has the screen: one bar above it and nothing below. The bar has whose schedule it is,
   the views, the figures of the days shown, the dates (weeks and months in one list), and five icons: search, filter, sort, view settings, key.
-  - The views are tabs, as the Schedule's own are: up to three favourites, and *All views* with the rest. A view of the reader's own keeps
+  - The views are tabs, as the Schedule's own are: up to six favourites, as many as leave the title and *Draft* whole, and *All views* with
+    the rest. What a schedule has brings its own ready views, the same here and in the Schedule (`ready_views.ts`): a department of several
+    services that share a name, and overtime by people and as a grid. A view of the reader's own keeps
     its groups, sorts, order, filters and figures. The browser keeps an order by hand as one-way marks: it names no one.
   - A month is drawn as a week is, with its names, and scrolls sideways beside a fixed first column; *Columns* also has *Balanced*
     and *Fit screen* (every day at once, in numbers and codes). A file of more than two weeks opens as a month. On paper a scrolling month is its weeks, one after another.
@@ -1706,24 +1716,32 @@ and a desktop window narrowed below it gets the same rule at once.
     a value given its own colour, and a colour rule comes before both. Only what is chosen is said, in a row of pills below the bar that is
     gone again with the last of them; a pill opens its own choice.
   - Everybody on a session is one pill, as in the app. A **supervision team** is what is recorded, never inferred: the supervisor bold, their trainees
-    fainter and one step in on a line. In *Staff* a duty says with whom, pointing at it marks everybody on it, and grouped by
+    fainter and one step in on a line. In *People* a duty says with whom, pointing at it marks everybody on it, and grouped by
     supervision team each supervisor heads their own rows; a trainee with two supervisors is in both teams, each with its own duties.
-  - In *Staff* every pill is of one height, one gap and one corner, its words on two lines at most. With a morning and an afternoon on one
+  - Overtime, team lead and external are small raised marks at the end of a name, filled with their own colour, here and in the Schedule
+    (`raised_marks.css`); on a code the mark has the room of the duty's picture. *Role* filters, groups and colours by them.
+  - In *People* every pill is of one height, one gap and one corner, its words on two lines at most. With a morning and an afternoon on one
     day, a person's row has both places on every day, so a free one is seen; a duty over both stands between them. Leave and rotations
     are one kind of band over their days, icon and name in sight: a rotation in its colour above the duties, time away in grey in their place; a duty on a day away keeps its pill, dashed.
   - Groups have a second one inside them, and ranks stand in the department's order. Every row and group has a handle beside the pointer: drag it, press it, or
     Alt and the arrows. The first move takes the rows out of their sort, as they stand.
-  - The figures of the bar and the last column of *Staff* are chosen. Two kinds of duty (*Clinics* and *Shifts*, both names the reader's to
+  - The figures of the bar and the last column of *People* are chosen. Two kinds of duty (*Clinics* and *Shifts*, both names the reader's to
     change) are told apart by the first's name, or by ticking its duties; nothing in the product says what a clinic is.
+  - What somebody works is one bar, here and at the end of a person's row in the Schedule (`load_bar.ts`, `load_bar.css`): pieces in their
+    duties' colours, a line at the target, hatched where it is past it. It is a button: on hover a card says how much of what, what is left or
+    over, and each duty; a press keeps the card and leads to the person. The head of the column chooses what is counted, bar, number or both,
+    and what the number says. A target the check lowered says from how much and for how many days (`targetNote`), never why. A target keeps the
+    check's own hours: the duties shown fill its bar only where it is of every duty (`countsEvery`) and the two come to the same, and stand apart
+    from it otherwise. Where the file has no hours, nobody is said to work none.
   - Columns are as wide as whole days allow: none stands cut at the edge, and nothing spills out of its box at any width.
   - The key opens beside the schedule, only with what is drawn, and says when the file was made; paper has it at the end.
-  - Icons are the Schedule's (`wb_icons.ts`), colours and sizes its tokens, and role marks the department's own registry (`legendMark`),
+  - Icons are the Schedule's (`icons.ts`), colours and sizes its tokens, and role marks the department's own registry (`marks.ts` / `legendMark`),
     written into the file. It cannot load `dom.ts`, so its lists are the browser's own, styled on the tokens.
   - With a place open, *Coverage* counts filled places only: one more than needed on another session never hides it. Hours are of the days shown, or of the rota beside a target.
-  - One file with no address in it: its data, one program allowed by its hash, one stylesheet
-  on the app's tokens (`schedule_page.css`) and the font. Whoever is there for a part of a session has their own times and hours, from the
+  - One file with no address in it: its data, one program allowed by its hash, its styles
+  on the app's tokens (`schedule_page.css`, `raised_marks.css`, `load_bar.css`) and the font. Whoever is there for a part of a session has their own times and hours, from the
   functions the sheets use, wherever the page says something of a person; its CSV has the date each stretch ends on.
-  - *In the page* says what goes in. What says most of a person (leave, tags, programme, overtime, rotations, targets) is off
+  - *In the page* says what goes in. What says most of a person (leave, tags, programme, rotations, targets) is off
     until it is ticked, and a part a role may not see is not offered. `page_data.ts` copies field by field, so what is off is
     not in the file; the window names what is before it is saved. Leave days say *Away* and no more.
   - The window names everything in the file, also what no box switches: who is absent on a duty, as this reader's own Schedule
@@ -1731,7 +1749,7 @@ and a desktop window narrowed below it gets the same rule at once.
     this reader, closed and published sessions, short codes, what the filters name, whose name it carries and when it was made.
     It also says what a sent file means: whoever has it can read all of it, and it stays as it is today.
   - An auto-schedule suggestion no one has accepted is not in the file: it holds the draft as it is, with the places open.
-  - Someone absent on a duty is marked wherever they stand (Grid, a month's square, Staff, their window, the CSV) and those
+  - Someone absent on a duty is marked wherever they stand (Grid, a month's square, People, their window, the CSV) and those
     hours are not counted. *No one*, *People not shown* and *+N* are three things. *Today* is the department's day.
   - On paper every page repeats the title, the dates, *Draft, not published*, what is left out and the days.
   - What the view leaves out, closed sessions with *Status* off among it, stands above the schedule as on every file, whatever

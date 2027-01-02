@@ -64,16 +64,17 @@ export function teamOf(participants:readonly Paired[],p:Paired):string{
   return participants.some(x=>x!==p&&x.supervisor_person_id===p.person_id)?p.person_id||'':'';
 }
 
-/** Who a person display keeps on one session (PlannerViewSettings.person_display; display only, the session and its
- *  checks keep everyone): `duty` everyone, `person` the person's own rows, `team` the person with their recorded
- *  same-session supervision team (teamOf: their named supervisor and that supervisor's trainees here, or their own
- *  trainees), else the person alone. A session the person is not on is kept whole (it matched another way). */
-export function shownPeople<T extends Paired>(participants:readonly T[],person:string,display:'person'|'team'|'duty'):T[]{
-  const mine=participants.filter(p=>p.person_id===person);
-  if(display==='duty'||!mine.length)return [...participants];
+/** Display only: keep the selected people and, for `team`, the union of their recorded teams on this session.
+ *  If none of them is here, the session matched another way, so show the whole duty. */
+export function shownPeople<T extends Paired>(participants:readonly T[],people:string|readonly string[],display:'person'|'team'|'duty'):T[]{
+  if(display==='duty')return [...participants];
+  const selected=new Set(typeof people==='string'?[people]:people);
+  const mine=participants.filter(p=>selected.has(p.person_id!));
+  if(!mine.length)return [...participants];
   if(display==='person')return mine;
   const teams=new Set(mine.map(p=>teamOf(participants,p)).filter(Boolean));
-  return participants.filter(p=>p.person_id===person||teams.has(teamOf(participants,p)));
+  if(!teams.size)return mine;
+  return participants.filter(p=>selected.has(p.person_id!)||teams.has(teamOf(participants,p)));
 }
 
 // ---- Lead context (TL-03): the server's dated answer to "who may lead this duty" -------------------------------------

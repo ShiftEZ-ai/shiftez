@@ -116,6 +116,7 @@ export const candidateReview=plannerCode.here('candidateReview');
 export const scoreReview=plannerCode.here('scoreReview');
 export const rankedTurnDetails=plannerCode.on('rankedTurnDetails');
 export const openReconciliationPanel=plannerCode.here('openReconciliationPanel');
+export const openingImpactDialog=plannerCode.here('openingImpactDialog');
 export const closureProposalPanel=plannerCode.here('closureProposalPanel');
 export const checkIssues=plannerCode.on('checkIssues');
 export const checkSection=plannerCode.on('checkSection');

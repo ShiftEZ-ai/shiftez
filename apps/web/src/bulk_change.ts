@@ -2,7 +2,7 @@ import {disabledWhy,missingProblem,aOrAn,holdAfterPress,holdOnRefusal,unavailabl
 import {coverLines,type Impacts} from './configuration_impact.js';
 import {working} from './loading.js';
 import {repeatedNote,sayRepeated,type RepeatedTime} from './repeated_times.js';
-import {maybeSavedKind,savedAfterAll,SAVED_AFTER_ALL,STILL_UNCONFIRMED,bulkSessionOutcomes,unavailableSessionGroup,UnavailableChange,sessionRefusal,readOutcome,request,command,instant,applyUndone,sessionChanged,sessionKey,ApiError,onSessionReset} from './api.js';
+import {maybeSavedKind,savedAfterAll,SAVED_AFTER_ALL,STILL_UNCONFIRMED,bulkSessionOutcomes,UnavailableChange,sessionRefusal,readOutcome,request,command,instant,applyUndone,sessionChanged,sessionKey,ApiError,onSessionReset} from './api.js';
 import {dockPanel,setPanelWidth} from './side_panel.js';
 import {dateInput,dateTimeInput,dateValue,lastDayIncluded,showDay,lastIncludedDate} from './date_picker.js';
 import {dataTable,openFiltered,tableFilters,tableSearch,type Column,type FilterState} from './table_view.js';
@@ -46,21 +46,26 @@ export type BulkRun={
   collection:string;noun:[string,string];
   /** The records: ids (with revisions, when the list knows them) or a server selection. */
   ids?:string[];revision?:(id:string)=>number|undefined;selection?:SelectionValue;
+  /** Share the source table's row lookups for one synchronous read or draw only. */
+  withRows?:<R>(read:()=>R)=>R;
   /** A change already chosen (a shortcut, a form of its own): straight to Preview. */body?:BulkBody;
   /** Rows of the universal form to start with (e.g. the field a shortcut changes). */preset?:BulkChange[];
-  title?:string;reviewNote?:string;destructive?:boolean;governed?:boolean;
+  title?:string;reviewNote?:string;skippedNote?:string;destructive?:boolean;governed?:boolean;
   /** The destructive verb, for the armed Apply: "End" → "Confirm end 88?". */verb?:string;
   /** The page shows what changed (redraws its list). */onDone?:(reply:Reply)=>unknown;
   /** The changed rows, to mark "Changed" in the list (table id). */table?:string;
   /** Where the change was made, when not the Change form (the Bulk editor's sheet): Preview's Back goes there, and
    *  editing there re-checks this preview. */back?:{label:string;run:()=>void};
   /** How the list names a record (its row's first column), for Preview and Results. */labelOf?:(id:string)=>string;
+  /** Physical row in the source spreadsheet, keyed by the matched record. */sheetRowOf?:(id:string)=>number|undefined;
   /** The list's row of a record (as read from the server): the Change form's "now" values and Group by person /
    *  clinic / tag in Preview and Results. */rowOf?:(id:string)=>Record<string,unknown>|undefined;
   /** What the toast says once applied ({n} or function: how many changed), instead of "N records changed". */message?:string|((n:number)=>string);
   /** Always opens Preview, however small and clean the change (rows added from a paste are checked before they are saved). */review?:boolean;
   /** Optional product warning rendered from the server's checked row before Apply. */
   previewNotice?:(rows:readonly Row[])=>Child|null};
+
+const withRows=<R>(run:BulkRun,read:()=>R)=>run.withRows?run.withRows(read):read();
 
 // ---- Words and tones (one each) ----
 const PREVIEW:Record<Outcome,[string,Tone]>={ready:['Ready','draft'],fixed:['Fixed','ok'],problem:['Problem','err'],waiting:['Waiting for approval','info'],skipped:['Skipped','neutral'],unchanged:['No change','neutral'],
@@ -72,13 +77,13 @@ const contactFieldLabel=(collection:string,key:string)=>collection==='people'&&O
   ?legacyContactLabel(key,[],bulkContext().contactTypes?.()||[]):'';
 export const bulkFieldLabel=(collection:string,key:string)=>contactFieldLabel(collection,key)||registry(collection)?.fields[key]?.label||registry(collection)?.columns?.[key]?.label||humane(key);
 const fieldLabel=bulkFieldLabel;
-function valueText(collection:string,key:string,v:unknown):string{
+function valueText(collection:string,key:string,v:unknown,label?:(spec:FieldSpec,value:string)=>string|undefined):string{
   if(v===null||v===undefined||v===''||(Array.isArray(v)&&!v.length))return EMPTY_DASH;
   if(isStructured(key,v))return recordText(key,v,knownName);
-  if(Array.isArray(v))return v.map(x=>valueText(collection,key,x)).join(', ');
+  if(Array.isArray(v))return v.map(x=>valueText(collection,key,x,label)).join(', ');
   if(typeof v==='boolean')return v?'Yes':'No';
   const s=String(v),spec=registry(collection)?.fields[key];
-  const named=spec&&choicesOf(collection,key,spec).find(c=>c.value===s)?.label;if(named)return named;
+  const named=spec&&(label?label(spec,s):choicesOf(collection,key,spec).find(c=>c.value===s)?.label);if(named)return named;
   // ends_on is stored as the day after the last day: shown as the last day included, as every date field does.
   if(/^\d{4}-\d{2}-\d{2}$/.test(s))return showDay(LAST_DAY.has(key)?lastIncludedDate(s):s);
   if(/^\d{4}-\d{2}-\d{2}T/.test(s))return departmentDateTime(s);
@@ -159,7 +164,7 @@ function choicesOf(collection:string,key:string,f:FieldSpec):Choice[]{
 function rulesOf(run:BulkRun,body:BulkBody|null|undefined=run.body){
   const ids=new Set<string>();if(run.collection!=='policy_lines'&&run.collection!=='policies')return ids;
   const add=(x:unknown)=>{if(typeof x==='string'&&x)ids.add(x);};
-  for(const id of run.ids||[])add(run.collection==='policies'?id:run.rowOf?.(id)?.policy_id);
+  withRows(run,()=>{for(const id of run.ids||[])add(run.collection==='policies'?id:run.rowOf?.(id)?.policy_id);});
   for(const sel of [run.selection,body?.selection])for(const p of sel?.where?.filters?.policy_id||[])add(p);
   // A first version (a rule not in use yet) has no policy: it is named by its catalogue entry (bulk.ts ruleKey).
   for(const i of body?.items||[])if((i.item_kind||body?.item_kind)==='rule.propose'){add(i.target_id);
@@ -170,11 +175,19 @@ function draftedRules(run:BulkRun,body:BulkBody|null|undefined=run.body){
   if(![...rulesOf(run,body)].some(ruleHasDraft))return false;
   notify('This rule has unsaved edits on the Rules page: propose or discard them first.','warning');return true;
 }
+function sheetRefusal(run:BulkRun,body:BulkBody,error:unknown){
+  if(!run.sheetRowOf||!(error instanceof ApiError)||error.status<400||error.status>=500)return error;
+  const index=(error.details as {failed_index?:number})?.failed_index;
+  const id=index!==undefined&&Number.isInteger(index)?body.items?.[index]?.target_id:undefined;
+  const row=id&&run.sheetRowOf(id);
+  return row?new ApiError(error.code,`Row ${row}: ${error.message}`,error.status,error.details,error.ux):error;
+}
+const previewRun=(run:BulkRun,body:BulkBody)=>previewBulk(body).catch(e=>{throw sheetRefusal(run,body,e);});
 export const runBulk=(run:BulkRun)=>bulkWork(()=>runBulkNow(run));
 async function runBulkNow(run:BulkRun){
   if(draftedRules(run))return;
   // Every step after an await belongs to the session it started in: a change begun by another account is dropped.
-  const session=sessionKey(),body=run.body!;const p=await previewBulk(body);
+  const session=sessionKey(),body=run.body!;const p=await previewRun(run,body);
   const confirm=bulkBodyConfirmation(run.collection,body);
   const quick=await light(run,p,!!run.destructive||confirm.preview);if(sessionKey()!==session)return;
   if(quick){
@@ -286,8 +299,11 @@ async function applyNow(run:BulkRun,body:BulkBody,p:Preview){
 }
 const changedIds=(reply:Reply)=>reply.items.filter(r=>r.result==='changed'||r.result==='ready'||r.result==='fixed').map(r=>String(r.target_id||r.record?.id||'')).filter(Boolean);
 function said(run:BulkRun,reply:Reply){
-  const changed=reply.items.filter(r=>r.result==='changed'||r.result==='ready'||r.result==='fixed').length,waiting=reply.items.filter(r=>r.result==='waiting').length,kept=reply.staged_count||0;
-  return [changed?run.message?typeof run.message==='function'?run.message(changed):run.message.replace('{n}',String(changed)):`${plural(changed,run.noun[0],run.noun[1])} changed`:'',waiting?`${waiting} waiting for approval`:'',kept?`${kept} kept to resolve`:''].filter(Boolean).join(' · ')||'Nothing needed changing.';
+  const c=counted(reply.items),changed=c.changed+c.ready+c.fixed,kept=reply.staged_count||0;
+  // Explicit skips can also be kept for resolution. Count each row only once.
+  const skipped=c.skipped-(kept-c.staged);
+  return [changed?run.message?typeof run.message==='function'?run.message(changed):run.message.replace('{n}',String(changed)):`${plural(changed,run.noun[0],run.noun[1])} changed`:'',
+    c.waiting?`${c.waiting} waiting for approval`:'',skipped>0?`${skipped} skipped`:'',kept?`${kept} kept to resolve`:''].filter(Boolean).join(' · ')||'Nothing needed changing.';
 }
 function markChanged(run:BulkRun,reply:Reply){if(reply.staged_count)keepRows();const table=run.table||actingList;if(table)markRows(table,changedIds(reply),(reply.undo?.payload?.items as unknown[]|undefined)?.length?reply.undo:undefined);}
 
@@ -296,7 +312,7 @@ const sameFilter=(a:string[]|undefined,b:string[])=>!!a&&a.length===b.length&&[.
 const hasStatusCondition=(c:FilterState['conditions']):boolean=>!!c&&c.conditions.some(n=>'conditions' in n?hasStatusCondition(n):n.field==='status');
 const fixableProblem=(r:Row)=>r.result==='problem'&&!!r.issues?.some(i=>i.fixable_here);
 const unavailableStatus='Unavailable';
-const unavailable=(r:Row)=>r.result==='problem'&&r.issues?.[0]?.group_key===unavailableSessionGroup;
+const unavailable=(r:Row)=>r.result==='problem'&&!r.issues?.some(i=>i.fixable_here||i.resolutions?.length||i.handoff);
 const previewStatus=(r:Row)=>unavailable(r)?unavailableStatus:r.result==='problem'&&!r.issues?.some(i=>i.fixable_here)?PREVIEW.waiting[0]:PREVIEW[r.result][0];
 
 type State={step:1|2|3;body:BulkBody|null;preview:Preview|null;reply?:Reply;rows?:Row[];stale?:boolean;error?:string;cause?:unknown;busy?:boolean;wide?:boolean;fixes?:Record<string,string>;
@@ -328,7 +344,7 @@ function openFlow(run:BulkRun,s:State){
         return {title:t,state:k===s.step?'current' as const:k<s.step?'done' as const:undefined,go:()=>go(k),disabled:k>s.step||k===1&&!form||s.step===3&&k<3};}),
         {cls:'stepper bulk-steps'});
       rail.replaceWith(next);rail=next;
-      stage.replaceChildren(...(s.step===1?[form!.root]:s.step===2?previewStep():resultsStep()).filter(Boolean) as (Node|string)[]);
+      stage.replaceChildren(...(s.step===1?[form!.root]:withRows(run,s.step===2?previewStep:resultsStep)).filter(Boolean) as (Node|string)[]);
       if(s.step===3&&s.reply?.async_job&&s.reply.job&&!s.jobPoll)void pollBulkJob(s.reply.job.id);
       // Preview replaces the pressed control. Only take back focus if the user has not moved elsewhere.
       if(s.step===2&&s.cause instanceof UnavailableChange&&stage.isConnected){
@@ -375,7 +391,7 @@ function openFlow(run:BulkRun,s:State){
       const mine=s.gen=(s.gen||0)+1;s.checking=true;s.asked=new Set([...(s.asked||[]),...indexes]);draw();
       const body={...s.body!,resolutions:{...s.fixes},...(s.preview?.published_impact?{}:{only:[...s.asked]})};
       let p:Preview;
-      try{p=await previewBulk(body);}catch(e){if(!sessionChanged(e)&&s.gen===mine){s.checking=false;s.asked=undefined;s.error=(e as Error).message;s.cause=e;draw();}return;}
+      try{p=await previewRun(run,body);}catch(e){if(!sessionChanged(e)&&s.gen===mine){s.checking=false;s.asked=undefined;s.error=(e as Error).message;s.cause=e;draw();}return;}
       if(s.gen!==mine)return;
       s.checking=false;s.asked=undefined;
       const before=s.rows!,by=new Map(rowsOf(p).map(r=>[r.index,r]));
@@ -454,12 +470,14 @@ function openFlow(run:BulkRun,s:State){
             if(r.result!=='problem'||!i?.resolutions?.length)return '';const b=button('Fix',()=>fixMenu(b,[{index:r.index}],i),'secondary small',{'aria-haspopup':'menu','aria-label':'Fix '+nameOf(run,r)});b.append(icon('chevronDown'));return b;}},
         ],
         // Selected rows take one fix together (the fixes they share).
-        bulk:ids=>{const picked=rows.filter(r=>ids.includes(String(r.index))&&r.result==='problem'),shared=(picked[0]?.issues?.[0]?.resolutions||[]).filter(x=>picked.every(r=>r.issues?.[0]?.resolutions?.some(y=>y.id===x.id)));
+        bulk:ids=>{
+          const selected=new Set(ids),picked=rows.filter(r=>selected.has(String(r.index))&&r.result==='problem');
+          const shared=(picked[0]?.issues?.[0]?.resolutions||[]).filter(x=>picked.every(r=>r.issues?.[0]?.resolutions?.some(y=>y.id===x.id)));
           return shared.map((x,i)=>({label:x.label,icon:x.id==='skip'?'close' as const:'check' as const,primary:i===0,run:(chosen:string[],done:()=>void)=>fix(chosen.map(id=>({index:Number(id)})),x.id).then(done)}));},
         // A problem group's header: its best fix as a split button (others in its menu) and Skip all.
         groupAction:(_,group)=>{const i=group[0]?.result==='problem'?group[0].issues?.[0]:undefined;if(!i?.resolutions?.length||!group.every(r=>r.issues?.[0]?.group_key===i.group_key))return null;
           const best=i.resolutions.find(x=>x.best)||i.resolutions.find(x=>x.id!=='skip');
-          // A server group may also include a refused session whose fixes have been withheld.
+          // A server group may also include an unavailable row whose fixes have been withheld.
           const keys=blocked?group.map(r=>({index:r.index})):[{group:i.group_key}];
           const more=opens(el('button',{type:'button',class:'button secondary small bulk-split-more','aria-label':'Other fixes'},icon('chevronDown')),'menu');
           more.addEventListener('click',()=>fixMenu(more,keys,i));
@@ -478,16 +496,16 @@ function openFlow(run:BulkRun,s:State){
         ...(s.preview?.undoable===false?[note('undo_partial' in s.preview&&s.preview.undo_partial?'Undo will not restore removed records or erased personal details. Other changes can be undone.':'This change cannot be undone once applied.','warning')]:[]),
         ...repeatedNote(s.preview?.repeated_times,false),
         ...(total?[run.previewNotice?.(rows)||policyLineLeaverNotice(run,rows)||'']:[]),
-        ...(s.stale?[el('div',{class:'bulk-stale'},note('Things changed since the preview.','warning'),button('Preview again',()=>again(),'secondary small'))]:[]),
-        ...(s.error?[note(s.error,'error',s.cause)]:[]),
+        ...(s.stale?[el('div',{class:'bulk-stale'},s.error?note(s.error,'error',s.cause):note('Things changed since the preview.','warning'),button('Preview again',()=>again(),'secondary small'))]:
+          s.error?[note(s.error,'error',s.cause)]:[]),
         ...(run.back?[el('p',{class:'muted bulk-keep'},`Editing the ${run.back.label.replace(/^Back to /i,'')} re-checks this preview.`)]:[]),
         ...(s.busy?[el('div',{class:'bulk-progress',role:'status'},el('div',{class:'bulk-progress-bar'}),el('span',{},`Applying ${plural(send,'change')}… you can close this panel; you will be told when it is done.`))]:[]),
         table.root,
         el('div',{class:'bulk-foot'},back,el('span',{class:'grow'}),button(s.wide?'Narrower':'Wider',()=>{s.wide=!s.wide;width();},'ghost small'),apply)];
     }
     const again=()=>bulkWork(async()=>{if(s.cause instanceof UnavailableChange||draftedRules(run,s.body))return;s.stale=false;s.error='';const mine=s.gen=(s.gen||0)+1;s.checking=true;s.asked=undefined;draw();
-      try{const p=await previewBulk({...s.body!,resolutions:{...s.fixes}});if(s.gen!==mine)return;s.preview=p;s.rows=rowsOf(p);}
-      catch(e){if(sessionChanged(e)||s.gen!==mine)return;s.error=(e as Error).message;s.cause=e;}
+      try{const p=await previewRun(run,{...s.body!,resolutions:{...s.fixes}});if(s.gen!==mine)return;s.preview=p;s.rows=rowsOf(p);}
+      catch(e){if(sessionChanged(e)||s.gen!==mine)return;s.stale=true;s.error=(e as Error).message;s.cause=e;}
       s.checking=false;draw();});
     async function applyStep(){
       if(s.cause instanceof UnavailableChange||draftedRules(run,s.body))return;
@@ -499,8 +517,10 @@ function openFlow(run:BulkRun,s:State){
       try{const stop=s.unsure?await settle(sent):'';if(stop)throw new Error(stop);
         reply=await applyBulk(body,s.preview!.source_fingerprint);}
       catch(e){hold.thaw();s.busy=false;if(maybeSavedKind(e))s.unsure={error:e,sent};if(sessionChanged(e))return;
-        if(e instanceof ApiError&&(e.code==='STALE_PREVIEW'||e.code.startsWith('STALE_')))s.stale=true;else{s.error=(e as Error).message;s.cause=e;}
-        if(d.body.isConnected)draw();else notify((e as Error).message,'error',undefined,e);return;}
+        const refusal=sheetRefusal(run,body,e) as Error;
+        s.stale=e instanceof ApiError&&e.code.startsWith('STALE_');
+        if(!s.stale||refusal!==e){s.error=refusal.message;s.cause=refusal;}
+        if(d.body.isConnected)draw();else notify(refusal.message,'error',undefined,refusal);return;}
       s.busy=false;s.reply=reply;markChanged(run,reply);committed();
       hold.settled();
       if(!reply.async_job){sayRepeated(said(run,reply),d.body.isConnected?[]:reply.repeated_times);try{await run.onDone?.(reply);}finally{hold.thaw();}}
@@ -572,6 +592,7 @@ function openFlow(run:BulkRun,s:State){
       return [el('h3',{tabindex:-1},run.governed?'Proposed · waiting for approval':'Results'),
         tileRow,
         ...repeatedNote(reply.repeated_times),
+        ...(counts.skipped&&run.skippedNote?[note(run.skippedNote,'warning')]:[]),
         ...(resolve?[el('div',{class:'bulk-staged-note'},icon('alert'),el('span',{},`${plural(reply.staged_count,'row')} kept to resolve.`),resolve)]:[]),
         table.root,
         el('div',{class:'bulk-foot'},undo,el('a',{href:'#system/audit',class:'link-button'},'Audit entry'),el('span',{class:'grow'}),button('Close',()=>d.close(),'primary'))];
@@ -587,7 +608,16 @@ const HOW:Record<string,string>={set:'Set to',clear:'Clear',move_by:'Move by day
  *  day reads Until changed, as a relationship without an end does. */
 function nowValues(run:BulkRun,key:string):[string,number][]{
   const rows=(run.ids||[]).map(id=>run.rowOf?.(id)).filter((r):r is Record<string,unknown>=>!!r&&key in r);if(!rows.length)return [];
-  const m=new Map<string,number>();for(const r of rows){const v=valueText(run.collection,key,r[key]);const t=v===EMPTY_DASH?LAST_DAY.has(key)?'Until changed':'Not set':v;m.set(t,(m.get(t)||0)+1);}
+  // Choices can scan the whole catalogue. Index them only for this summary, keeping the first match as find does.
+  let labels:Map<string,string>|undefined;
+  const label=(spec:FieldSpec,value:string)=>{
+    if(!labels){
+      labels=new Map();
+      for(const c of choicesOf(run.collection,key,spec))if(!labels.has(c.value))labels.set(c.value,c.label);
+    }
+    return labels.get(value);
+  };
+  const m=new Map<string,number>();for(const r of rows){const v=valueText(run.collection,key,r[key],label);const t=v===EMPTY_DASH?LAST_DAY.has(key)?'Until changed':'Not set':v;m.set(t,(m.get(t)||0)+1);}
   const all=[...m.entries()].sort((a,b)=>b[1]-a[1]);return all.length>4?[...all.slice(0,3),[`${all.length-3} other values`,all.slice(3).reduce((a,x)=>a+x[1],0)]]:all;
 }
 /** The kind that carries field changes (the collection's edit / update / update-dates command); records whose one
@@ -644,11 +674,19 @@ function changeForm(run:BulkRun,close:()=>void){
     out.confirmation=confirm;
     if(confirm.requireReason&&reason.input.value.trim().length<REASON_LIMITS.min)
       throw new Error(confirm.withdrawal?'Give a reason for withdrawing these records.':'Give a reason: this change ends or removes records.');
-    // Saved rule lines propose one version per rule: chosen lines go as these lines of their rule versions.
-    const chosenLines=run.collection==='policy_lines'&&edit?.kind==='rule.propose'&&run.ids?lineSelection(run.ids.map(id=>String(run.rowOf?.(id)?.policy_id||'')).filter(Boolean),run.ids):null;
-    const fieldChanges=changes.filter(c=>c.field),items=chosenLines?undefined:run.ids?.map(id=>({target_id:id,...(run.revision?.(id)!==undefined?{expected_revision:run.revision(id)}:{})}));
-    return {...(fieldChanges.length&&edit?{item_kind:edit.kind}:{}),...(spec.catalogue?{common:{catalogue:spec.catalogue}}:{}),
-      ...(items?{items}:{selection:chosenLines||run.selection}),changes,reason:routineReason(reason.input.value,!confirm.requireReason)};}};
+    const targets=withRows(run,()=>{
+      const ids=run.ids;
+      if(!ids)return {selection:run.selection};
+      // Saved rule lines propose one version per rule: chosen lines go as these lines of their rule versions.
+      if(run.collection==='policy_lines'&&edit?.kind==='rule.propose')
+        return {selection:lineSelection(ids.map(id=>String(run.rowOf?.(id)?.policy_id||'')).filter(Boolean),ids)};
+      return {items:ids.map(id=>{
+        const revision=run.revision?.(id);
+        return {target_id:id,...(revision!==undefined?{expected_revision:revision}:{})};
+      })};
+    });
+    return {...(changes.some(c=>c.field)&&edit?{item_kind:edit.kind}:{}),...(spec.catalogue?{common:{catalogue:spec.catalogue}}:{}),
+      ...targets,changes,reason:routineReason(reason.input.value,!confirm.requireReason)};}};
   function line(start?:BulkChange){
     const what=select('What to change',choices,start?.field?'f:'+start.field:start?.item_kind?'a:'+(acts.find(([,a])=>a.kind===start.item_kind)?.[0]||''):'');
     const how=el('span',{class:'bulk-how'}),value=el('span',{class:'bulk-value cond-rest'});
@@ -662,7 +700,7 @@ function changeForm(run:BulkRun,close:()=>void){
       const [type,key]=what.input.value.split(/:(.*)/s);me.what=what.input.value;
       // Nothing chosen yet (a new line starts empty): the select's own "Choose…" asks for it.
       if(!key){how.replaceChildren();value.replaceChildren();now.hidden=true;read=async()=>null;confirm=()=>commandConfirmation(null);return;}
-      const spread=type==='f'?nowValues(run,key):[];now.hidden=!spread.length;
+      const spread=type==='f'?withRows(run,()=>nowValues(run,key)):[];now.hidden=!spread.length;
       now.replaceChildren(el('span',{class:'muted'},'Now'),...spread.map(([v,n])=>el('span',{class:'now-chip'},v,el('span',{class:'sr-only'},': '),el('b',{},String(n)))));
       if(type==='a'){const a=spec.actions[key],c=commandConfirmation(a,actionLabel(key,a));how.replaceChildren();
         confirm=()=>c;

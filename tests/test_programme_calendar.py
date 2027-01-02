@@ -48,6 +48,40 @@ def test_academic_calendar_counts_continuous_membership_over_the_whole_entry(req
     assert h.get('coordinator', '/api/catalogues')['programme_memberships'] == before
 
 
+def test_academic_calendar_separates_programmes_and_whole_dates_in_a_narrow_window(h):
+    first, second = (h.configure('programmes', {'name': name, 'starts_on': '2026-01-01'})['record']['id']
+                     for name in ('First programme', 'Second programme'))
+    me, peer = h.seed['people'][:2]
+    start, gap, resume, end = '2026-10-01', '2026-10-15', '2026-10-16', '2026-11-01'
+    for programme_id, person, lo, hi in (
+            (first, me, start, gap), (first, me, resume, end), (first, peer, start, end),
+            (second, me, start, gap)):
+        h.configure('programme_memberships', {'programme_id': programme_id, 'person_id': person,
+                    'starts_on': lo, 'ends_on': hi}, role='coordinator')
+    for programme_id, name, lo, hi in (
+            (first, 'Whole', start, end), (first, 'Early', start, gap), (first, 'Late', resume, end),
+            (second, 'Other whole', start, end), (second, 'Other late', gap, end)):
+        h.configure('programme_calendar_entries', {'programme_id': programme_id, 'kind': 'notice',
+                    'name': name, 'starts_on': lo, 'ends_on': hi}, role='coordinator')
+
+    url = '/api/calendar?start=2026-10-14&end=2026-10-20'
+
+    def counts(path):
+        return {r['name']: r['confirmed_members'] for r in h.get('coordinator', path)['programme_calendar']}
+
+    visible = {'Whole': 1, 'Early': 2, 'Late': 2, 'Other whole': 0}
+    assert counts(url) == {**visible, 'Other late': 0}
+    # The second membership ends exactly when the late entry starts.
+    assert counts(url + '&category_id=' + h.seed['category']) == visible
+    assert counts(url + '&person_id=' + me) == {'Whole': 0, 'Early': 1, 'Late': 1, 'Other whole': 0}
+    own = h.get('staff', url)['programme_calendar']
+    assert {r['name'] for r in own} == visible.keys()
+    assert all('confirmed_members' not in r for r in own)
+    # Both entries cover this day, but the earlier gap disqualifies only the whole month.
+    assert counts('/api/calendar?start=2026-10-17&end=2026-10-18&programme_id=' + first) == {
+        'Whole': 1, 'Late': 2}
+
+
 @pytest.mark.parametrize('spans,covered', [
     ([(1, 15), (15, 31)], True), ([(1, 15), (16, 31)], False),
     ([(1, 20), (10, 31), (1, 20)], True), ([(2, 31)], False), ([], False)])

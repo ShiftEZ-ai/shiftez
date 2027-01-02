@@ -5,6 +5,7 @@ import re
 import subprocess
 from pathlib import Path
 
+from .client_clock import CLOCK
 from .test_client_dates_roles import run
 from .test_client_toast_save import FAKE_DOM
 
@@ -45,6 +46,94 @@ def test_every_way_out_of_a_bar_drag_removes_all_its_listeners():
         assert f"removeEventListener({listener})" in stop, listener
     assert body.count('removeEventListener') == 3  # only in stop
     assert re.search(r"const up=\(u:PointerEvent\)=>\{stop\(\);", body) and re.search(r"const esc=.*?stop\(\);", body)
+
+
+def run_drag(client_modules, case):
+    script = FAKE_DOM + CLOCK + r"""
+import assert from 'node:assert/strict';
+globalThis.window=Object.assign(new EventTarget(),{setTimeout,clearTimeout,matchMedia});globalThis.CSS={escape:id=>id};
+const events=new EventTarget();
+document.addEventListener=events.addEventListener.bind(events);
+document.removeEventListener=events.removeEventListener.bind(events);
+document.getElementById=id=>body.querySelector('#'+id);
+const {enableDrag}=await import(process.argv[1]);
+const root=new N('div'),row=new N('div'),bar=new N('button');
+body.append(root);root.append(row);
+row.className='tl-row';row.setAttribute('data-row','r');row.dataset.row='r';
+bar.className='tl-bar';bar.setAttribute('data-bar','b');
+bar.dataset={bar:'b',start:'2027-01-03',end:'2027-01-10'};bar.getBoundingClientRect=()=>({right:70});
+function mount(){
+  const lane=new N('div');lane.className='tl-lane';lane.getBoundingClientRect=()=>({left:0,width:560});
+  row.replaceChildren(lane);lane.append(bar);document.elementFromPoint=()=>lane;
+}
+mount();
+const pending=[],applied=[],day=Date.parse(bar.dataset.start)/86400000;
+enableDrag(root,[day,day+56],'quarter',{movable:()=>true,
+  preview:c=>new Promise((resolve,reject)=>pending.push({c,resolve,reject})),apply:async c=>{applied.push(c)}});
+const down=Object.assign(new Event('pointerdown'),{button:0,clientX:10,clientY:10});
+Object.defineProperty(down,'target',{value:bar});root.dispatchEvent(down);
+const pointer=(x,type='pointermove')=>events.dispatchEvent(Object.assign(new Event(type),{clientX:x,clientY:10}));
+const tip=()=>root.querySelector('.tl-drag-tip'),ghost=()=>root.querySelector('.tl-ghost');
+const flush=()=>new Promise(r=>setImmediate(r));
+const advance=async ms=>{clock+=ms;for(const [id,t] of timers)if(t.at<=clock){timers.delete(id);t.run();}await flush();};
+const yes={ok:true,lines:[]},no={ok:false,lines:[{tone:'error',text:'Overlap'}]};
+""" + case
+    result = subprocess.run(['node', '--input-type=module', '-e', script, (client_modules / 'timeline_drag.js').as_uri()],
+                            capture_output=True, text=True, timeout=10)
+    assert result.returncode == 0, result.stderr
+
+
+def test_drag_preserves_a_snapped_preview_and_debounces_from_the_last_move(client_modules):
+    run_drag(client_modules, r"""
+pointer(80);const label=ghost().firstChild,dates=tip().firstChild;
+await advance(219);pointer(90);
+assert.ok(ghost().firstChild===label && tip().firstChild===dates);
+await advance(219);assert.equal(pending.length,0);
+await advance(1);assert.equal(pending.length,1);
+assert.equal(pending[0].c.start,'2027-01-10');
+pending[0].resolve(yes);await flush();
+pointer(100);await advance(220);
+assert.doesNotMatch(tip().textContent,/Checking/);
+pointer(100,'pointerup');await flush();
+assert.equal(pending.length,1);assert.deepEqual(applied,[pending[0].c]);assert.equal(ghost(),null);
+""")
+
+
+def test_drag_ignores_old_answers_even_before_the_next_debounce_and_on_return(client_modules):
+    run_drag(client_modules, r"""
+pointer(80);await advance(220);
+pointer(150);pending[0].resolve(no);await flush();
+assert.match(tip().textContent,/Checking/);
+await advance(220);pointer(80);await advance(220);
+assert.deepEqual(pending.map(p=>p.c.start),['2027-01-10','2027-01-17','2027-01-10']);
+pending[2].resolve(no);await flush();
+pending[1].resolve(yes);await flush();
+assert.match(tip().textContent,/Overlap/);
+pointer(80,'pointerup');await flush();assert.deepEqual(applied,[]);
+""")
+
+
+def test_drag_remounts_and_keeps_a_failed_check_visible_and_blocking(client_modules):
+    run_drag(client_modules, r"""
+pointer(80);mount();pointer(90);
+assert.ok(ghost() && tip());
+await advance(220);pending[0].reject(new Error('Preview unavailable'));await flush();
+pointer(100);await advance(220);
+assert.match(tip().textContent,/Preview unavailable/);assert.ok(ghost().classList.contains('blocked'));
+pointer(100,'pointerup');await flush();
+assert.equal(pending.length,1);assert.deepEqual(applied,[]);
+""")
+
+
+def test_drag_back_before_debounce_cannot_apply_an_earlier_approval(client_modules):
+    run_drag(client_modules, r"""
+pointer(80);await advance(220);pending[0].resolve(yes);await flush();
+pointer(150);pointer(80);pointer(80,'pointerup');await flush();
+assert.deepEqual(applied,[]);assert.equal(pending.length,2);
+assert.deepEqual(pending[1].c,pending[0].c);
+pending[1].resolve(no);await advance(220);
+assert.match(tip().textContent,/Overlap/);assert.deepEqual(applied,[]);assert.equal(pending.length,2);
+""")
 
 
 def test_short_milestone_labels_keep_the_24px_lane(client_modules):

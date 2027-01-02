@@ -1611,7 +1611,7 @@ const manualRequests=new Map(),checksEnded=new Set(),checkGone='',checkTaken=new
   stoppedWords=()=>({lead:'',cause:''}),checkRefused=()=>false,CHECK_AGAIN='Check again',CheckJobStopped=class extends Error {},
   forgetSchedule=()=>{},redraw=()=>Promise.resolve(),rejoinCheck=()=>{};
 globalThis.window={clearTimeout(){},setTimeout(){return 0;}};
-const runs=[],joins=[];
+const runs=[],joins=[],sessionKey=()=>1;
 const checkStoppable=(job,key)=>{joins.push(job.id);checkJob={id:job.id,key};};
 // The check asked for or followed stays out: its result is not what these cases are about.
 const runCheck=(w,key,existing)=>{runs.push(existing?.id??'create');return new Promise(()=>{});};
@@ -1869,7 +1869,7 @@ scheduleCache.drafts.set('w', {workspace:{id:'w', revision:4}});
 followCheckJob('w', w, {id:'j', status:'running'});out.joined = {events:events.splice(0), waits:waits.length};
 checkJob = null;joinAccepted = false;
 followCheckJob('w', w, {id:'j', status:'running'});followCheckJob('w', w, {id:'j', status:'running'});
-out.watched = {events:events.splice(0), waits:waits.length, following:[...checksFollowed]};
+out.watched = {events:events.splice(0), waits:waits.length, following:[...checksFollowed].map(([job, watch]) => [job, watch.id])};
 waits[0].resolve({id:'j', status:'succeeded'});await tick();
 out.ended = {events:events.splice(0), held:scheduleCache.drafts.has('w'), memo:plannerMemo, fix:fixCache.has('w'), following:checksFollowed.size};
 followCheckJob('w', w, {id:'k', status:'running'});viewing = 'x';
@@ -2422,8 +2422,8 @@ for (const mode of ['free', 'automatic', 'joined', 'laterAsked', 'observed', 'wi
   checkObserved = (id, revision) => autoCheckOwns(id, revision);
   // As app.ts checkObserved: the automatic check, the held list's job, or a job followed.
   if (mode.startsWith('held')) {heldJob = {id:'other', kind:'validation', workspace_id:'w', status:'queued'};
-    checkObserved = (id, revision) => autoCheckOwns(id, revision) || !!heldJob || [...checksFollowed.values()].includes(id);}
-  if (mode === 'heldFollowed') checksFollowed.set('other', 'w');
+    checkObserved = (id, revision) => autoCheckOwns(id, revision) || !!heldJob || followingDraft(id);}
+  if (mode === 'heldFollowed') checksFollowed.set('other', {id:'w', revision:1});
   if (mode === 'heldBesideAutomatic') {autoChecking = true;autoCheckKey = 'w:1:fp';}
   const gate = button();onScreen = [gate];
   if (mode === 'automatic') {autoChecking = true;autoCheckKey = 'w:1:fp';}

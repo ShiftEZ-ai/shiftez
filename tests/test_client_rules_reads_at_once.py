@@ -2,13 +2,14 @@
 waves made a 150-person reload take about 6 s). The real compiled rule_catalogue.ts page runs in Node with a small fake
 DOM; fetch holds every request until the test answers the whole burst, so each request's wave is the number of bursts
 answered before it was sent. The boot steps are app.ts boot()'s, in its order: the account, then the lists and the live
-baseline (and readRulesAhead for a Rules list address), the contacts the lists withheld, then the page's draw."""
+baseline (and readRulesAhead for a Rules list address), then the page's draw."""
 import json
 import re
 import subprocess
 
 from .test_client_menu_keep import SELECTORS
 from .test_client_reach_list_repaint import CLONE
+from .test_client_refused_list import list_loader
 from .test_client_toast_save import FAKE_DOM
 
 CLIENT_DAY = '2026-11-20'
@@ -21,7 +22,9 @@ def reload(client_modules, server_day, ahead=True, floors_status=200):
     """The waves of one Rules list reload: {wave: [paths sent in it]}; without `ahead`, of opening it from another page."""
     modules = {name: (client_modules / f'{name}.js').as_uri() for name in ('api', 'dom', 'rule_catalogue')}
     script = FAKE_DOM + SELECTORS + CLONE + r"""
-globalThis.localStorage={getItem:()=>null,setItem(){},removeItem(){}};globalThis.sessionStorage=globalThis.localStorage;
+const storage=new Map();
+globalThis.localStorage={getItem:key=>storage.get(key)??null,setItem:(key,value)=>storage.set(key,value),removeItem:key=>storage.delete(key)};
+globalThis.sessionStorage=globalThis.localStorage;
 globalThis.getComputedStyle=()=>({getPropertyValue:()=>''});globalThis.ResizeObserver=class{observe(){}disconnect(){}};
 // What the Rules list's toolbar reads beyond the fake DOM: attributes the browser reflects as properties.
 globalThis.HTMLButtonElement=N;globalThis.HTMLInputElement=N;
@@ -39,8 +42,7 @@ const reply=p=>p.startsWith('/api/me')?{identity_id:'i1',roles:['coordinator'],c
   :p.startsWith('/api/rules-explained')?{questions:[],conflicts:[],people:null}
   :p.startsWith('/api/table-views')?{views:[]}
   :p.startsWith('/api/catalogues?active_only')?{services:[],locations:[],assignment_types:[]}
-  :p.startsWith('/api/catalogues')?{people:[{id:'p1'}],_versions:{people:'1'}}
-  :p.startsWith('/api/directory')?{people:[]}:{};
+  :p.startsWith('/api/catalogues')?{people:[{id:'p1'}],_versions:{people:'1'}}:{};
 globalThis.fetch=async(path)=>{const p=String(path);sent.push({p,wave});await new Promise(r=>waiting.push(r));
   const status=p==='/api/organisation/compliance-floors'?FLOORS_STATUS:200;
   const body=status>=400?{error:{code:'FORBIDDEN',message:'Not allowed'}}:reply(p);
@@ -50,26 +52,31 @@ const answer=async()=>{await settle();const now=waiting;waiting=[];wave++;now.fo
 const api=await import(""" + json.dumps(modules['api']) + r"""),dom=await import(""" + json.dumps(modules['dom']) + r""");
 const rc=await import(""" + json.dumps(modules['rule_catalogue']) + r""");
 // 1. The account.
-const me=api.request('/api/me');await answer();const account=await me;dom.setWeekStart(0,'UTC');
+const accountRead=api.request('/api/me');await answer();const account=await accountRead;dom.setWeekStart(0,'UTC');
+const {hasAccess,grants,CAPABILITY}=dom,{background,notReadable}=api;
+""" + list_loader((client_modules / 'app.js').read_text(encoding='utf-8')) + r"""
+me=account;api.beginFirstReads();
 const ctx={me:account,catalogues:{people:[],policies:[],exceptions:[]},permits:(...k)=>k.some(x=>dom.hasAccess(account.roles,x)),
   refresh:async()=>{},navigate(){},ready:async()=>{}};
 // 2. The lists and the live baseline; a Rules list address starts its own reads beside them (absent before the fix).
 const ahead=""" + ("rc.readRulesAhead?.(ctx)" if ahead else "undefined") + r""";
-const lists=api.background('/api/catalogues?');api.background('/api/leave-types');api.background('/api/pulse');
-await answer();
-// 3. The lists withheld contacts: the directory, joined by id.
-if((await lists).people.some(p=>!('work_phone' in p))){const d=api.background('/api/directory');await answer();await d;}
-// 4. The page draws (a new page: the reads of the one left are aborted first), answering whatever it still asks.
+const lists=loadLists(true);api.background('/api/leave-types');api.background('/api/pulse');
+await answer();await lists;
+// 3. The page draws (a new page: the reads of the one left are aborted first), answering whatever it still asks.
 api.leavePage();const target=document.createElement('div');body.append(target);
 let done=false;rc.ruleCataloguePage(ctx,target,{parts:[],openTag(){},navigate(){},ahead}).then(()=>{done=true;},e=>{done=e;});
 for(let i=0;i<8&&done!==true;i++){await settle();if(waiting.length)await answer();if(done&&done!==true)throw done;}
 await settle();if(waiting.length)await answer();
-console.log(JSON.stringify({done,sent}));process.exit(0);
+api.endFirstReads(me,'#rules');
+const remembered=JSON.parse(localStorage.getItem('rota.first-reads')).reads['#rules'];
+console.log(JSON.stringify({done,sent,remembered}));process.exit(0);
 """
     out = subprocess.run(['node', '--input-type=module', '-e', script], capture_output=True, text=True, timeout=60)
     assert out.returncode == 0, out.stdout[-2000:] + out.stderr[-4000:]
     got = json.loads(out.stdout.strip().splitlines()[-1])
     assert got['done'] is True
+    assert '/api/catalogues?people_scope=department' in got['remembered']
+    assert '/api/directory' not in got['remembered']
     waves = {}
     for r in got['sent']:
         waves.setdefault(r['wave'], []).append(r['p'])
@@ -85,23 +92,23 @@ def test_a_rules_reload_reads_the_rules_beside_the_lists_and_each_read_once(clie
     # Every read the Rules list makes is sent once, in the burst beside the lists (wave 2); none waits for another.
     for path in [*RULES, f'/api/rules-explained?group_by=question&at={CLIENT_DAY}']:
         assert sent_in(waves, path) == [2], (path, waves)
-    # The account, then the lists with the page's reads, then the contacts the lists withheld: three waves (base: six).
-    assert sorted(waves) == [1, 2, 3], waves
-    assert waves[3] == ['/api/directory'], waves
+    assert sent_in(waves, '/api/catalogues?people_scope=department') == [2], waves
+    assert not sent_in(waves, '/api/directory'), waves
+    assert sorted(waves) == [1, 2], waves
 
 
 def test_opening_rules_from_another_page_sends_its_reads_together(client_modules):
     """No boot reads to take: the questions and the simplifications start beside the catalogue, not after it."""
     waves = reload(client_modules, CLIENT_DAY, ahead=False)
     for path in [*RULES, f'/api/rules-explained?group_by=question&at={CLIENT_DAY}']:
-        assert sent_in(waves, path) == [4], (path, waves)
-    assert sorted(waves) == [1, 2, 3, 4], waves
+        assert sent_in(waves, path) == [3], (path, waves)
+    assert sorted(waves) == [1, 2, 3], waves
 
 
 def test_a_catalogue_answering_another_day_still_draws_that_days_questions(client_modules):
     """Midnight between the client and the server: the questions shown are the catalogue's day, as before."""
     waves = reload(client_modules, '2026-11-21')
-    assert sent_in(waves, '/api/rules-explained?group_by=question&at=2026-11-21') == [4], waves
+    assert sent_in(waves, '/api/rules-explained?group_by=question&at=2026-11-21') == [3], waves
     for path in RULES:
         assert sent_in(waves, path) == [2], (path, waves)
 
@@ -110,10 +117,10 @@ def test_refused_organisation_floors_read_does_not_block_or_retry_in_a_later_wav
     """A 403 on organisation compliance floors stays quiet and never triggers a second waterfall read."""
     ahead_waves = reload(client_modules, CLIENT_DAY, ahead=True, floors_status=403)
     assert sent_in(ahead_waves, '/api/organisation/compliance-floors') == [2], ahead_waves
-    assert sorted(ahead_waves) == [1, 2, 3], ahead_waves
+    assert sorted(ahead_waves) == [1, 2], ahead_waves
     nav_waves = reload(client_modules, CLIENT_DAY, ahead=False, floors_status=403)
-    assert sent_in(nav_waves, '/api/organisation/compliance-floors') == [4], nav_waves
-    assert sorted(nav_waves) == [1, 2, 3, 4], nav_waves
+    assert sent_in(nav_waves, '/api/organisation/compliance-floors') == [3], nav_waves
+    assert sorted(nav_waves) == [1, 2, 3], nav_waves
 
 
 def test_boot_starts_the_rules_reads_before_it_waits_for_the_lists(client_modules):

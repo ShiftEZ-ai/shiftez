@@ -72,6 +72,29 @@ def coverage_rows(check):
     return result
 
 
+def coverage_sessions(check):
+    """Peak places per active session from a normalized check, in first coverage order."""
+    from .validation import finding_observations
+    sessions = {}
+    for row in check.get('coverage', []):
+        if row['status'] in {'cancelled', 'closed'}:
+            continue
+        session = sessions.setdefault(row['shift_id'], {'shift_id': row['shift_id'],
+            'places_needed': 0, 'places_open': 0, 'extra_cover_places_open': 0, 'has_gap': False})
+        session['places_needed'] = max(session['places_needed'], row['places_needed'])
+        session['places_open'] = max(session['places_open'], row['places_open'])
+        session['has_gap'] |= row['status'] == 'gap'
+    for finding in finding_observations(check):
+        session = sessions.get(finding.get('shift_id'))
+        if finding['code'] == 'OPEN_EXTRA_COVER' and session is not None:
+            detail = finding.get('detail') or {}
+            session['extra_cover_places_open'] = max(session['extra_cover_places_open'],
+                max(0, detail.get('required', 0) - detail.get('available', 0)))
+    for session in sessions.values():
+        session['places_filled'] = session['places_needed'] - session['places_open']
+    return list(sessions.values())
+
+
 def planned_places(shift, rows):
     """One duty's staffing as it was planned, for its whole length: the places its stored `rows` need and the people on it.
     Who is available is no part of it, nor is where the check divided the duty. A duty with supervision counts the places
@@ -90,27 +113,6 @@ def planned_places(shift, rows):
             'places_needed': needed, 'places_filled': needed - missing, 'places_open': missing,
             'status': closed or ('gap' if missing and not is_open_extra_cover(definition)  # extra cover may stay open
                                  else 'covered' if needed else 'not_staffed')}
-
-
-def session_supervision_counts(rows):
-    """Peak per-session supervision counts across coverage intervals of one session."""
-    supervisor_count = trainee_count = pairing_credit = 0
-    supervisors = []
-    for row in rows:
-        if row.get('status') in {'cancelled', 'closed'}:
-            continue
-        supervisor_count = max(supervisor_count, row.get('supervisor_count', 0))
-        trainee_count = max(trainee_count, row.get('trainee_count', 0))
-        row_credit = row.get('pairing_credit', 0)
-        if row.get('supervisors') and (not supervisors or row_credit >= pairing_credit):
-            supervisors = row['supervisors']
-        pairing_credit = max(pairing_credit, row_credit)
-    return {
-        'supervisor_count': supervisor_count,
-        'trainee_count': trainee_count,
-        'pairing_credit': pairing_credit,
-        **({'supervisors': supervisors} if supervisors else {}),
-    }
 
 
 def session_open_places(check, shift_id):

@@ -374,9 +374,9 @@ def unsent_again_by_the_older_version(h, publication_id, monkeypatch, kind):
     return undone, kept
 
 
-def carried_by_the_older_version(h, publication_id, monkeypatch):
+def carried_by_the_older_version(h, publication_id, monkeypatch, kind='add'):
     """The kept change was published alone; the next publication's list and its draft hold the one taken back."""
-    undone, kept = unsent_again_by_the_older_version(h, publication_id, monkeypatch, 'add')
+    undone, kept = unsent_again_by_the_older_version(h, publication_id, monkeypatch, kind)
     with monkeypatch.context() as older:
         older.setattr(published_changes, 'taken_back', lambda *_: {})
         following = finish(h, send(h, publication_id, change_ids=[kept], urgency='urgent'))
@@ -714,3 +714,48 @@ def test_only_the_kept_replacement_can_record_and_notify_an_absence(rota, kind, 
         notices = db.scalars(select(m.Outbox).where(m.Outbox.kind.in_(['absence_approved', 'availability'])))
         assert sorted((o.kind, o.payload['person_id'], len(o.payload['spans'])) for o in notices) == (
             [('absence_approved', who, 1), ('availability', who, 1)] if records else [])
+
+
+def test_first_home_read_leaves_out_a_taken_back_absence_without_editing_the_list(rota, monkeypatch):
+    from .test_home_pending_absences import attention
+    from .test_publication_facts import statements
+
+    h, pub = rota
+    unsent_again_by_the_older_version(h, pub, monkeypatch, 'sick')
+    with statements(h.app.state.engine) as seen:
+        item, = attention(h)
+    assert item == {'key': 'absence_pending', 'count': 1, 'sample': [
+        {'day': '2026-10-08', 'shift_id': duties(h, pub)[2]['id'], 'status': 'draft'}]}
+    assert not any(sql.startswith(('INSERT', 'UPDATE', 'DELETE')) and 'publication_change_lists' in sql for sql in seen)
+    assert statuses(h, pub) == ['draft', 'draft']
+    assert attention(h, 'approver') == []
+    send(h, pub)
+    assert statuses(h, pub) == ['withdrawn', 'submitted']
+    assert attention(h, 'approver')[0]['absence_days'] == ['2026-10-08']
+
+
+@both_databases
+def test_home_batches_undo_history_across_publications_and_keeps_a_real_withdrawal(rota, monkeypatch):
+    from .test_home_pending_absences import attention
+    from .test_publication_facts import statements
+
+    h, pub = rota
+    _, following = carried_by_the_older_version(h, pub, monkeypatch, 'sick')
+    with transaction(h.app.state.engine) as db:
+        carried = published_changes.change_list(db, following)
+        assert carried.changes[0]['absences'] and carried.changes[0]['id'] in published_changes.taken_back(db, carried)
+    w = fast_workspace(h, start='2026-10-11', end='2026-10-18')
+    for day in (12, 13):
+        w = fast_shift(h, w, f'2026-10-{day}T08:00:00+02:00', f'2026-10-{day}T12:00:00+02:00',
+                       people=[h.seed['people'][day - 12]])['workspace']
+    other = fast_publish(h, w)['publication_id']
+    for day in (0, 1):
+        change(h, other, 'sick', day=day)
+    send(h, other)
+    listed(h, other, 'publication.changes.withdraw', {})
+    with statements(h.app.state.engine) as seen:
+        item, = attention(h)
+    assert item['count'] == 2
+    assert [d['day'] for d in item['sample']] == ['2026-10-12', '2026-10-13']
+    assert len([sql for sql in seen if 'definition_history.snapshot' in sql]) == 1
+    assert len([sql for sql in seen if 'publication_change_lists.changes' in sql]) == 2

@@ -1,5 +1,6 @@
 """The remembered catalogue never hides a change: any edit shows on the next read."""
 from collections import OrderedDict
+import json
 import pytest
 from datetime import date, timedelta
 from inspect import getclosurevars
@@ -46,6 +47,40 @@ def test_conditional_catalogue_etag_reads_creator_stamp_without_building_lists(h
     assert len(warm_sql) == len(cold_sql) == 6
     assert sum('SELECT DISTINCT policy_exceptions.created_by' in sql for sql in warm_sql) == 1
     assert sum('SELECT DISTINCT policy_exceptions.created_by' in sql for sql in cold_sql) == 1
+
+
+def test_setup_counts_reuse_the_list_without_decoding_it_again(h, monkeypatch):
+    from .test_resources_calendars import calendar
+
+    freeze_clock(monkeypatch)
+    calendar(h)
+    calendar(h, name='Retired hours', active=False)
+    client = h.client('coordinator')
+    path = '/api/catalogues?include=operating_calendars'
+    rows = client.get(path).json()['operating_calendars']
+    expected = sum(row['active'] for row in rows)
+    assert 0 < expected < len(rows)
+    loads = json.loads
+    decodes = []
+
+    def track_list(encoded, *args, **kwargs):
+        value = loads(encoded, *args, **kwargs)
+        if value == rows:
+            decodes.append(len(value))
+        return value
+
+    monkeypatch.setattr(json, 'loads', track_list)
+    path += '&counts_only=true'
+    first = client.get(path)
+    assert first.json()['counts'] == {'operating_calendars': expected}
+    headers = {'If-None-Match': first.headers['etag']}
+    assert client.get(path, headers=headers).status_code == 304
+    assert decodes == []
+
+    calendar(h, name='New hours')
+    changed = client.get(path, headers=headers)
+    assert changed.json()['counts'] == {'operating_calendars': expected + 1}
+    assert changed.headers['etag'] != first.headers['etag']
 
 
 @pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
@@ -213,6 +248,8 @@ def test_edits_show_immediately_and_unchanged_reads_are_not_resent(h):
 
 @pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
 def test_programme_membership_labels_stay_private_when_access_expires_during_a_cache_rebuild(h, monkeypatch):
+    from unittest.mock import Mock
+
     from apps.api import models as m
     from apps.api.db import transaction
 
@@ -227,24 +264,50 @@ def test_programme_membership_labels_stay_private_when_access_expires_during_a_c
     for person, ends_on in ((lead, '2026-10-04'), (trainee['id'], '2027-01-01')):
         h.configure('programme_memberships', {'person_id': person, 'programme_id': programme['id'],
                     'starts_on': '2026-10-01', 'ends_on': ends_on})
+    dates = {'starts_on': '2026-10-01', 'ends_on': '2026-11-01'}
+    scope = {'programme_id': programme['id'], **dates}
+    cohort = h.configure('cohorts', {'name': 'Synthetic cohort', **scope})['record']
+    service = h.seed['services'][0]
+    h.configure('rotations', {'person_id': trainee['id'], 'cohort_id': cohort['id'], 'service_id': service, **dates})
+    h.configure('mentorships', {'person_id': trainee['id'], 'mentor_id': lead, **scope})
+    h.configure('programme_calendar_entries', {'name': 'Synthetic block', 'kind': 'academic_block', **scope})
+    h.configure('rotation_templates', {'name': 'Synthetic plan', 'programme_id': programme['id'],
+                                       'blocks': [{'service_id': service}]})
     identity(h, 'expiring_programme_lead', ['programme_lead'], person=lead)
     client = h.client('expiring_programme_lead')
-    path = '/api/catalogues?include=programme_memberships'
-    allowed = client.get(path)
-    assert allowed.status_code == 200
-    assert {row['person_id']: row['person_name'] for row in allowed.json()['programme_memberships']}[trainee['id']] == label
+    kinds = ('programme_memberships', 'programmes', 'cohorts', 'rotations', 'mentorships',
+             'programme_calendar_entries', 'rotation_templates')
+    paths = {kind: f'/api/catalogues?include={kind}' for kind in kinds}
+    allowed = {kind: client.get(path) for kind, path in paths.items()}
+    for kind, result in allowed.items():
+        assert result.status_code == 200 and result.json()[kind], kind
+    memberships = allowed['programme_memberships'].json()['programme_memberships']
+    assert {row['person_id']: row['person_name'] for row in memberships}[trainee['id']] == label
 
     endpoint = next(route.endpoint for route in h.app.routes if getattr(route, 'path', None) == '/api/catalogues')
     cache_state = getclosurevars(endpoint).nonlocals
-    key, = (key for key in cache_state['list_cache'] if key[-1] == 'programme_memberships')
-    moment += timedelta(minutes=2)  # Cross the department's midnight without a write or a role change.
+    cache = cache_state['list_cache']
     with monkeypatch.context() as rebuild:
-        rebuild.setitem(cache_state['list_building'], key, SimpleNamespace(wait=lambda timeout: False))
-        first = client.get(path, headers={'If-None-Match': allowed.headers['etag']})
-    assert first.status_code == 503
-    assert first.json()['error']['code'] == 'CATALOGUE_BUSY'
-    assert label not in first.text
-    assert h.get('expiring_programme_lead', path)['programme_memberships'] == []
+        for kind, path in paths.items():
+            key, = (key for key in cache if key[-1] == kind)
+            # Age the entry without changing its stamp. A current grant can still use it.
+            rebuild.setitem(cache, key, cache[key]._replace(built_at=float('-inf')))
+            pending = Mock()
+            pending.wait.return_value = False
+            rebuild.setitem(cache_state['list_building'], key, pending)
+            unchanged = client.get(path)
+            pending.wait.assert_called_once()
+            assert unchanged.status_code == 200 and unchanged.json() == allowed[kind].json(), kind
+
+        moment += timedelta(minutes=2)  # Cross the department's midnight without a write or a role change.
+        for kind, path in paths.items():
+            first = client.get(path, headers={'If-None-Match': allowed[kind].headers['etag']})
+            assert first.status_code == 503, kind
+            assert first.json()['error']['code'] == 'CATALOGUE_BUSY'
+            assert label not in first.text
+    current = h.get('expiring_programme_lead', '/api/catalogues?' + '&'.join(f'include={kind}' for kind in kinds))
+    for kind in kinds:
+        assert current[kind] == [], kind
 
 
 @pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)

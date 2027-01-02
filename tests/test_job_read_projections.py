@@ -296,6 +296,69 @@ def test_checkpoint_marker_requires_json_booleans_even_with_retained_validation(
             assert history['outcome'] not in ('complete', 'partial')
 
 
+def _mixed_job_history(h, live_status, supersedes):
+    workspace = h.workspace()
+    now = m.now()
+    common = {'department_id': h.seed['department_id'], 'workspace_id': workspace['id'],
+              'requested_by': h.seed['identities']['coordinator'], 'input_snapshot': {},
+              'input_fingerprint': 'frozen', 'kind': 'generation', 'status': 'succeeded',
+              'created_at': now, 'supersedes': []}
+    older = now - timedelta(minutes=1)
+    with transaction(h.app.state.engine, write=True) as db:
+        db.execute(insert(m.Job), [
+            {**common, 'id': 'old', 'created_at': older},
+            {**common, 'id': 'peer', 'created_at': older},
+            {**common, 'id': 'check', 'kind': 'validation'},
+            {**common, 'id': 'failed', 'status': 'failed', 'supersedes': ['peer']},
+            {**common, 'id': 'cancelled', 'status': 'cancelled'},
+            {**common, 'id': 'applied', 'status': 'applied'},
+            {**common, 'id': 'new', 'status': live_status, 'supersedes': supersedes},
+        ])
+    return '/api/jobs?workspace_id=' + workspace['id']
+
+
+def test_history_checks_supersession_only_for_succeeded_generations(h, monkeypatch):
+    from sqlalchemy import func
+    from apps.api.services import jobs
+
+    path = _mixed_job_history(h, 'running', ['old'])
+    evaluated = set()
+    original = jobs.superseded_flag
+
+    def observe(job_id, flag):
+        evaluated.add(job_id)
+        return flag
+
+    def measured(db, outer):
+        # Observe actual SQLite evaluations, independent of the query plan or SQL spelling.
+        db.connection().connection.driver_connection.create_function('observe_supersession', 2, observe)
+        return func.observe_supersession(outer.id, original(db, outer))
+
+    monkeypatch.setattr(jobs, 'superseded_flag', measured)
+    rows = h.get('coordinator', path)['jobs']
+    assert [row['id'] for row in rows] == ['new', 'applied', 'cancelled', 'failed', 'check', 'peer', 'old']
+    assert evaluated == {'old', 'peer'}
+
+
+@pytest.mark.parametrize(('live_status', 'supersedes', 'peer_currency'), [
+    ('queued', None, 'superseded'), ('running', ['old'], 'unknown'),
+])
+def test_history_checks_newer_runs_outside_the_filtered_page(both, live_status, supersedes, peer_currency):
+    path = _mixed_job_history(both, live_status, supersedes) + '&status=succeeded&limit=1&offset='
+    client = both.client('coordinator')
+    first = client.get(path + '1')
+    assert first.status_code == 200
+    peer, = first.json()['jobs']
+    assert (peer['id'], peer['currency'], first.json()['has_more']) == ('peer', peer_currency, True)
+    headers = {'If-None-Match': first.headers['etag']}
+    assert client.get(path + '1', headers=headers).status_code == 304
+    last = client.get(path + '2', headers=headers)
+    assert last.status_code == 200
+    old, = last.json()['jobs']
+    assert (old['id'], old['currency'], last.json()['has_more']) == ('old', 'superseded', False)
+    assert last.json() == client.get(path + '2').json()
+
+
 def test_history_revalidates_equal_size_edits_at_the_same_revision(both):
     h = both
     workspace = h.workspace()

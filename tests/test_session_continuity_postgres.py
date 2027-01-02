@@ -38,7 +38,7 @@ def assert_privileges(h):
 
 @pytest.mark.postgres_fresh
 def test_upgrade_under_restricted_owner_and_reprovisioning(pg, runtime, migrator, monkeypatch):
-    migration = import_module("migrations.versions.0201_session_continuity")
+    migration = import_module("migrations.versions.0229_session_continuity")
     owner = pg.app.state.engine
     with owner.begin() as db:
         schema = db.scalar(text("SELECT current_schema()"))

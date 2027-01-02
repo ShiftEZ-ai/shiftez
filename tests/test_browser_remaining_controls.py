@@ -211,6 +211,7 @@ def _alerts_menu(page):
     return page.locator('.np-panel').get_by_role('button', name=re.compile('^Turn (on|off)$'))
 
 
+@pytest.mark.full_browser
 @pytest.mark.parametrize('permission', ['granted', 'denied'])
 def test_desktop_alert_permission_and_preference_survive_reload(browser, live_server, h, permission):
     h.command('operator', 'pwa.system.update', {**s.PwaSystemSettings(enabled=True).model_dump(), 'reason': 'Enable push delivery'}, revision=1)
@@ -247,6 +248,7 @@ def test_desktop_alert_permission_and_preference_survive_reload(browser, live_se
         context.close()
 
 
+@pytest.mark.full_browser
 @pytest.mark.parametrize('permission', ['granted', 'default'])
 def test_desktop_alerts_not_offered_while_department_or_system_alerts_are_off(browser, live_server, h, permission):
     """While department or installation push is off, desktop This device shows the Inbox line with no Turn on/Turn off."""
@@ -277,6 +279,7 @@ def test_desktop_alerts_not_offered_while_department_or_system_alerts_are_off(br
         context.close()
 
 
+@pytest.mark.full_browser  # The shell reports alerts as denied, and the settings then show other controls.
 def test_desktop_alert_unsupported_browser_keeps_alerts_off(browser, live_server, h):
     context, page = sign_in(browser, live_server, 'staff')
     try:

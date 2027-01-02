@@ -47,9 +47,6 @@ def state(grant, moment):
 
 def _views(db, actor, *where, redact=False, settings=None, cursor=None, search='', limit=None, return_page=False):
     asker, decider = aliased(m.Identity), aliased(m.Identity)
-    own_identity_ids = {actor.identity_id}
-    if actor.person_id:
-        own_identity_ids.update(db.scalars(select(m.Identity.id).where(m.Identity.person_id == actor.person_id)))
     moment = m.now()
     limit = limit or s.SUPPORT_LIMITS['rows']
     query = select(G, m.Department.name, literal(None), literal(None)) if redact else select(
@@ -65,6 +62,12 @@ def _views(db, actor, *where, redact=False, settings=None, cursor=None, search='
     rows = db.execute(query.where(*where)
         .order_by(G.created_at.desc(), G.id.desc()).limit(limit + 1)).all()
     page, more = rows[:limit], len(rows) > limit
+    # Only the requesting sign-in can open or end a grant from the platform.
+    own_identity_ids = {actor.identity_id}
+    if not redact:
+        requesters = {grant.requested_by for grant, *_ in page} - own_identity_ids
+        if requesters:
+            own_identity_ids.update(db.scalars(_decision_identity_ids(actor).where(m.Identity.id.in_(requesters))))
     next_cursor = (encode_cursor(kind='support-grants', search=search,
                                  key=(aware(page[-1][0].created_at).isoformat(), page[-1][0].id), settings=settings)
                    if more and settings else None)
@@ -122,12 +125,18 @@ def organisation_view(db, actor):
     return {'grants': _views(db, actor, _reachable(actor))}
 
 
+def _decision_identity_ids(actor):
+    """Match decide's person_key even when the session has no local person."""
+    actor_person = select(func.nullif(m.Identity.person_id, '')).where(m.Identity.id == actor.identity_id)
+    return select(m.Identity.id).where(or_(
+        m.Identity.id == actor.identity_id, m.Identity.person_id == actor_person.scalar_subquery()))
+
+
 def waiting_count(actor):
     """How many requests this administrator can answer now, to select beside another count."""
     since = m.now() - timedelta(days=s.SUPPORT_LIMITS['pending_days'])
-    own_request = (G.requested_by.not_in(select(m.Identity.id).where(m.Identity.person_id == actor.person_id))
-                   if actor.person_id else G.requested_by != actor.identity_id)
-    return select(func.count()).select_from(G).where(_reachable(actor), own_request,
+    return select(func.count()).select_from(G).where(
+        _reachable(actor), G.requested_by.not_in(_decision_identity_ids(actor)),
         G.decided_at.is_(None), G.ended_at.is_(None), G.created_at > since).scalar_subquery()
 
 

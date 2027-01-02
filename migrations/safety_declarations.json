@@ -912,9 +912,19 @@
     "sha256": "7e136286fe541624e7b1629a6c38c250474e6e8ecad2cbaaf0637a6f9b1616e9",
     "review": "Adds separate empty installation and tenant settings tables with forced row security. A unique index on organisation and floor id supports the composite tenant foreign key. Existing rows are unchanged. Forward recovery retains both tables and the index."
   },
-  "0201_session_continuity": {
+  "0200_training_years": {
+    "class": "additive",
+    "review": "Adds a display-only period list with an empty default for existing memberships and older writers. Previous readers ignore the new column.",
+    "sha256": "0d1f25133b5d1b4620b7c9c667415a11a76063ef5d3ec6a2a3afd3a29dce3965"
+  },
+  "0228_series_selection": {
+    "class": "additive",
+    "sha256": "e08ac4492d9ed6c49b537096ba0c76ae85691f59c69b7e4833bc2dd5447fb17b",
+    "review": "Adds a nullable JSON field to workspaces. Existing drafts retain unknown selection history and previous writers can omit the field."
+  },
+  "0229_session_continuity": {
     "class": "destructive",
-    "sha256": "454d8845c6b2a25795bbce7b87de3e2a68306aad73770622d5cef10260ae92ba",
+    "sha256": "63496a621b52f6cecf83986f5be0e1af4cff1f5506f1bf43de501dcb9d81f420",
     "review": "Adds defaulted and nullable session columns and two empty dependent tables. Owner functions and restricted grants require review. Verify a backup first and retain the records on forward repair or restore the compatible image and database."
   }
 }

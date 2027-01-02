@@ -1,7 +1,7 @@
 /** The ways in to Send feedback: the reporter on error messages, Ctrl Shift F, and openFeedback. The form, the picture and
  *  the My feedback page load with the first press, or while the browser is idle. */
 import {setProblemReporter} from './dom.js';
-import {lazy} from './lazy.js';
+import {lazy,loadStyle} from './lazy.js';
 import {snapshot,type Snapshot} from './feedback_capture.js';
 import type {Me} from './types.js';
 
@@ -9,7 +9,7 @@ import type {Me} from './types.js';
 export interface FeedbackHost{me:()=>Me|null;navigate:(target:string)=>void;zone:()=>string;pageLabel:(route:string)=>string}
 export let host:FeedbackHost|null=null;
 export const SHORTCUT='Ctrl Shift F';
-export const feedbackForm=lazy(()=>import('./feedback.js'));
+export const feedbackForm=lazy(async()=>{const [m]=await Promise.all([import('./feedback.js'),loadStyle('feedback.css')]);return m;});
 export const openFeedback=feedbackForm.opens('openFeedback');
 export const feedbackPage=feedbackForm.call('feedbackPage');
 /** For lazy.ts warm: the form, then what its picture needs. */

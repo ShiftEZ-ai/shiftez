@@ -53,3 +53,20 @@ def test_capture_resolves_versioned_stylesheet_relative_font_urls(client_modules
     assert got['asked'] == [[f'https://rota.test/assets/{version}/app.css', 'same-origin'],
                             [f'https://rota.test/assets/{version}/fonts/Geist.woff2', 'same-origin']]
     assert f'url(data:font;bytes of /assets/{version}/fonts/Geist.woff2)' in got['css']
+
+
+def test_capture_picks_up_lazy_stylesheets_without_refetching_cached_ones(client_modules):
+    got = run(client_modules, {'sheets': SHEETS, 'fail': False},
+              "(async()=>{const a=await m.appStyles();"
+              "sheets['/assets/export_print.css']='.export-body{display:block}';"
+              "const b=await m.appStyles(),c=await m.appStyles();"
+              "return {a,b,sameAfter:b===c,asked};})()")
+    assert '.export-body{display:block}' not in got['a']
+    assert 0 <= got['b'].index('.pchip-name{flex:1 1 0}') < got['b'].index('.export-body{display:block}')
+    assert got['sameAfter'] is True
+    assert got['asked'] == [
+        ['https://rota.test/assets/schedule_teams.css', 'same-origin'],
+        ['https://rota.test/assets/app.css', 'same-origin'],
+        ['https://rota.test/assets/fonts/Geist.woff2', 'same-origin'],
+        ['https://rota.test/assets/export_print.css', 'same-origin'],
+    ]

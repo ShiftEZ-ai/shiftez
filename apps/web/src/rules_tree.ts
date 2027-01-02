@@ -29,9 +29,9 @@ import {AMBIGUOUS_COUNT,ambiguousCountText,RULE_ENDING_DAYS,TERMS} from './terms
 import {normalSearch,recordMatcher,searchWords,serverCapability,type SearchOptions,type SearchRecord} from './search.js';
 import type {Context} from './forms.js';
 import {conditionsText,operands} from './conditions.js';
-import {lazy} from './lazy.js';
+import {lazy,loadStyle} from './lazy.js';
 import type {RuleScope} from './rules_pack.js';
-const rulesExportCode=lazy(async()=>{const [exp,pack]=await Promise.all([import('./schedule_export.js'),import('./rules_pack.js')]);return {exportRules:(o:Parameters<typeof pack.rulesPackHost>[0])=>exp.exportDialog(pack.rulesPackHost(o))};});
+const rulesExportCode=lazy(async()=>{const [exp,pack]=await Promise.all([import('./schedule_export.js'),import('./rules_pack.js'),loadStyle('export_print.css')]);return {exportRules:(o:Parameters<typeof pack.rulesPackHost>[0])=>exp.exportDialog(pack.rulesPackHost(o))};});
 const exportRules=rulesExportCode.here('exportRules');
 import type {RuleLine,RulesViewSettings} from './generated.js';
 import type {Row} from './types.js';

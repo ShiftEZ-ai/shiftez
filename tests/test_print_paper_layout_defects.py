@@ -434,7 +434,7 @@ def test_printed_month_bands_remove_repeated_weekday_labels_across_renderers_and
     planner_week_src = (WEB_SRC / 'planner_week.ts').read_text(encoding='utf-8')
     assert 'bands&&weekView.forPrint?[]:[el(\'strong\',{},dayName(day))]' in planner_week_src
 
-    css = APP_CSS.read_text(encoding='utf-8')
+    css = APP_CSS.read_text(encoding='utf-8') + '\n' + (APP_CSS.parent / 'export_print.css').read_text(encoding='utf-8')
     assert '.export-body .wk-grid.mo .mo-wk>.wk-day:not(.mo-out) .wk-day-top>strong{display:none}' in css
     rules = _parse_rules(css)
     print_rules = [(sel, decls) for media, sel, decls in rules if media and 'print' in media]
@@ -446,7 +446,7 @@ def test_printed_month_bands_remove_repeated_weekday_labels_across_renderers_and
 
 
 def test_paper_css_unclips_names_across_every_layout_in_export_and_print():
-    css = APP_CSS.read_text(encoding='utf-8')
+    css = APP_CSS.read_text(encoding='utf-8') + '\n' + (APP_CSS.parent / 'export_print.css').read_text(encoding='utf-8')
     assert '.export-body :is(.pchip,.dt-table td) :is(' not in css
     assert '.export-body .sp-group-title strong.clamp-2{overflow:hidden}' not in css
 

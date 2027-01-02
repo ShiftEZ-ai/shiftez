@@ -9,7 +9,10 @@ from pathlib import Path
 from tests.test_client_bulk_permissions import _run_node
 
 ROOT = Path(__file__).resolve().parents[1]
-CSS = (ROOT / 'apps/web/public/assets/app.css').read_text(encoding='utf-8')
+CSS = '\n'.join(
+    (ROOT / 'apps/web/public/assets' / name).read_text(encoding='utf-8')
+    for name in ('app.css', 'bulk_sheet.css')
+)
 
 
 def test_compiled_bulk_editor_pages_and_retry_preserve_staged_edits(client_modules):

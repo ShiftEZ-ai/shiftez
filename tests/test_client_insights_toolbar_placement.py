@@ -328,7 +328,8 @@ def test_app_and_css_wire_consistent_outside_card_toolbar_across_insights():
     assert 'defaultInsightsPublication(' in workload_block
 
     # CSS keeps shared outside-card spacing and print suppression inside @layer screens.
-    rules = _collect_rules(APP_CSS_PATH.read_text(encoding='utf-8'))
+    css = APP_CSS_PATH.read_text(encoding='utf-8') + '\n' + (APP_CSS_PATH.parent / 'fairness.css').read_text(encoding='utf-8')
+    rules = _collect_rules(css)
     screen_rules = {(sel, ats): decls for layer, ats, sel, decls in rules if layer == 'screens'}
     assert screen_rules.get(('.fx-page>.dt', ()), {}).get('gap') == 'var(--fx-gap)'
     assert screen_rules.get(('.fx-page>.dt>.dt-toolbar', ()), {}).get('margin-bottom') == '0'

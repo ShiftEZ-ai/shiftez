@@ -139,7 +139,8 @@ export const archivedTaken=plannerCode.on('archivedTaken');
 export const restoreRefused=plannerCode.on('restoreRefused');
 export const saidWithRestore=plannerCode.on('saidWithRestore');
 export const askWorked=plannerCode.opens('askWorked');
-export const exportDialog=plannerCode.here('exportDialog');
+export const exportCode=lazy(async()=>{const [exp]=await Promise.all([import('./schedule_export.js'),loadStyle('export_print.css')]);return exp;});
+export const exportDialog=exportCode.here('exportDialog');
 export const layoutOfView=plannerCode.on('layoutOfView');
 export const samePrint=plannerCode.on('samePrint');
 export const publishedPaper=plannerCode.on('publishedPaper');
@@ -262,7 +263,7 @@ export const copyNumbers=peopleCode.on('copyNumbers');
 export const availabilityFields=peopleCode.on('availabilityFields');
 export const setRuleNumber=peopleCode.here('setRuleNumber');
 
-export const insightsCode=lazy(()=>import('./insights_pages.js'));
+export const insightsCode=lazy(async()=>{const [page]=await Promise.all([import('./insights_pages.js'),loadStyle('fairness.css')]);return page;});
 export const fairnessPage=insightsCode.here('fairnessPage');
 export const insightsStack=insightsCode.on('insightsStack');
 export const nothingPublished=insightsCode.on('nothingPublished');

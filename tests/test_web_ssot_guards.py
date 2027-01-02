@@ -691,8 +691,9 @@ def test_the_department_today_has_one_definition():
 
 
 # Total compiled client modules (lazy-loaded pages included) and stylesheet, capped so client growth stays visible against
-# LCP < 2.5 s (DESIGN.md). Measured 2 Jan 2027: 7,962,796 bytes of compiled modules (origin/main 912370b5b3 already at
-# ~7,946 kB before the lazy-loaded opening-review modules) and 813,284 of app.css, with ~187 kB of script headroom.
+# LCP < 2.5 s (DESIGN.md). Measured 2 Jan 2027: 7,962,796 bytes of compiled modules and 703,734 of app.css (after moving
+# on-demand Fairness, Feedback, Print/Export, Bulk/Sheet, and Score Check rules to lazy stylesheets and dropping dead CSS,
+# recovering ~111 kB of headroom under the existing 815 kB cap).
 # Raw bytes: a compressed size would depend on the zlib build. Load a module on demand or remove dead code before raising a budget.
 SCRIPT_BUDGET_BYTES = 8_150_000
 STYLE_BUDGET_BYTES = 815_000

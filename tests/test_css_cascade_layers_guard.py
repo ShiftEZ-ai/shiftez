@@ -30,6 +30,10 @@ ROOT = Path(__file__).resolve().parents[1]
 ASSETS = ROOT / 'apps/web/public/assets'
 APP_CSS_PATH = ASSETS / 'app.css'
 TEAMS_CSS_PATH = ASSETS / 'schedule_teams.css'
+LAZY_SCREEN_CSS_PATHS = tuple(
+    ASSETS / name
+    for name in ('bulk_sheet.css', 'export_print.css', 'fairness.css', 'feedback.css', 'score_check_audit.css')
+)
 
 EXPECTED_LAYER_ORDER = ('reset', 'base', 'components', 'screens', 'states', 'utilities')
 EXPECTED_LAYER_STATEMENT = '@layer reset, base, components, screens, states, utilities;'
@@ -196,7 +200,7 @@ def _layer_bodies(css: str) -> dict[str, str]:
 
 
 def test_linked_stylesheets_declare_exact_cascade_layer_order_and_have_no_unlayered_rules():
-    for path in (APP_CSS_PATH, TEAMS_CSS_PATH):
+    for path in (APP_CSS_PATH, TEAMS_CSS_PATH, *LAZY_SCREEN_CSS_PATHS):
         css = path.read_text(encoding='utf-8')
         assert EXPECTED_LAYER_STATEMENT in css, f'{path.name} must declare {EXPECTED_LAYER_STATEMENT!r}'
         assert _extract_layer_order(css) == EXPECTED_LAYER_ORDER, (
@@ -228,8 +232,9 @@ def test_app_css_only_keeps_platform_required_important_declarations():
         f'Platform !important counts changed: got {dict(counts)}, expected {EXPECTED_IMPORTANT_COUNTS}'
     )
 
-    teams_hits = scan_important_declarations(TEAMS_CSS_PATH.read_text(encoding='utf-8'))
-    assert not teams_hits, f'schedule_teams.css must not use !important: {teams_hits}'
+    for path in (TEAMS_CSS_PATH, *LAZY_SCREEN_CSS_PATHS):
+        extra_hits = scan_important_declarations(path.read_text(encoding='utf-8'))
+        assert not extra_hits, f'{path.name} must not use !important: {extra_hits}'
 
 
 def test_tokens_states_and_utilities_sit_in_their_designated_layers():

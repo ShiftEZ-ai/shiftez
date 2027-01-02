@@ -148,3 +148,24 @@ for(const now of [body,elsewhere]){
 }
 console.log(JSON.stringify(seen));process.exit(0);""")
     assert got == ['pressed', 'body', 'elsewhere', 'elsewhere']
+
+
+def test_extracted_screen_and_dialog_loaders_attach_their_stylesheets_once(client_modules):
+    """On-demand stylesheets (fairness, feedback, export_print, bulk_sheet, score_check_audit) load once through
+    lazy.ts loadStyle before their page or dialog module resolves."""
+    from .test_client_read_recovery import run as run_dom
+
+    run_dom(client_modules, """
+const links=[];
+document.head={append:link=>{links.push(link);queueMicrotask(()=>link.dispatchEvent(new Event('load')));}};
+const {insightsCode,exportCode,scoreCheckCode}=await mod('page_code.js');
+const {feedbackForm}=await mod('feedback_open.js');
+const {bulkChanges,sheetCode}=await mod('openers.js');
+assert.equal(links.length,0);
+await Promise.all([insightsCode.load(),feedbackForm.load(),exportCode.load(),bulkChanges.load(),sheetCode.load(),scoreCheckCode.load()]);
+const names=links.map(l=>new URL(l.href).pathname.split('/').pop()).sort();
+assert.deepEqual(names,['bulk_sheet.css','export_print.css','fairness.css','feedback.css','score_check_audit.css']);
+// Loading again reuses the cached sheet promises and never appends duplicate <link> elements.
+await Promise.all([insightsCode.load(),feedbackForm.load(),exportCode.load(),bulkChanges.load(),sheetCode.load(),scoreCheckCode.load()]);
+assert.equal(links.length,5);
+""")

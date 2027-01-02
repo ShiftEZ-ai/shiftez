@@ -24,6 +24,7 @@ import {pagePartsOf,type PageChoice,BUILT_INS,INCLUDES,normalise,samePrint,sameP
 import {TERMS} from './terms.js';
 import {renderSchedulePrint,type PrintData} from './schedule_print.js';
 import {elapsed,observeSize} from './loading.js';
+import {loadStyle} from './lazy.js';
 import {HOUR_BAR_DAYS,LAYOUTS,axesFit,axisName,buildLayout,changeLayout,chosenFields,csvForm,fieldName,fieldsOf,flagsOf,isPersonDim,isTimeAxis,layoutRows,layoutTitle,leftOut,sameLayout,sheetFacts,usefulFields,type FieldKey,type Layout,type LayoutModel} from './export_layout.js';
 import {DRAFT,drain,drawLayout,evenColumns,headingWidth,htmlFile,lettersFit,longCodes,markWords,masthead,onlyShown,runningHead,settleBars,standing,usedCss,webPage} from './export_render.js';
 import {filteredLine,filteredSessions,filteredWords,type LeftOut} from './export_filtered.js';
@@ -1404,6 +1405,7 @@ export function pngSaveCopy(pages:number,pick:number|'all',px:{width:number;heig
 }
 
 export function exportDialog(host:ExportHost){
+  const styleReady=typeof document!=='undefined'&&typeof document.head?.append==='function'&&!document.querySelector?.('link[href$="export_print.css"]')?loadStyle('export_print.css').catch(()=>{}):null;
   // A host drawing its own pages (Rules) brings its built-in presets and session; it has no saved presets, and it is
   // always one set: one view, never the Schedule's chosen views or dates.
   const paged=host.paged,builtIns=paged?.presets||BUILT_INS,kept=paged?.session||session;
@@ -1970,6 +1972,7 @@ export function exportDialog(host:ExportHost){
       summary.replaceChildren(...nodes);
     };
     async function draw(){
+      if(styleReady)await styleReady;
       if(closed||bundling)return;waitSays();
       if(serverMode()){serial++;stage.removeAttribute('aria-busy');ready=!!serverCtx?.rota;renderServerPreview();sync();return;}
       // Reusing the host's data still repaginates it. The old preview can stay visible, but its Save

@@ -247,6 +247,7 @@ def test_feedback_and_branding_resolve_tokens_from_root_stylesheet():
         assert m, f'{tok} must be defined as a 6-digit hex token in app.css light :root'
         assert f'{tok}:' not in dark_block, f'{tok} must stay invariant across themes'
 
+    all_css = '\n'.join(p.read_text(encoding='utf-8') for p in sorted(ASSETS.glob('*.css')))
     for tok in (
         '--sh-knob',
         '--sh-emblem',
@@ -259,7 +260,7 @@ def test_feedback_and_branding_resolve_tokens_from_root_stylesheet():
         '--export-hatch-dot',
     ):
         assert f'{tok}:' in light_block, f'missing {tok} in app.css :root'
-        assert f'var({tok})' in app_css, f'unused {tok} in app.css'
+        assert f'var({tok})' in all_css, f'unused {tok} across app stylesheets'
 
 
 def test_guard_scanners_catch_synthetic_regressions_and_allow_alpha_masks():

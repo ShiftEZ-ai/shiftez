@@ -26,6 +26,10 @@ ROOT = Path(__file__).resolve().parents[1]
 ASSETS = ROOT / 'apps/web/public/assets'
 APP_CSS_PATH = ASSETS / 'app.css'
 TEAMS_CSS_PATH = ASSETS / 'schedule_teams.css'
+LAZY_SCREEN_CSS_PATHS = tuple(
+    ASSETS / name
+    for name in ('bulk_sheet.css', 'export_print.css', 'fairness.css', 'feedback.css', 'score_check_audit.css')
+)
 
 TOKENS_SECTION_MARKER = '/* ---------- Base ---------- */'
 
@@ -256,7 +260,7 @@ def scan_raw_px_offenders(
 def test_root_defines_spacing_radius_and_type_token_scales():
     app_css = APP_CSS_PATH.read_text(encoding='utf-8')
     teams_css = TEAMS_CSS_PATH.read_text(encoding='utf-8')
-    combined = app_css + '\n' + teams_css
+    combined = '\n'.join([app_css, teams_css, *(p.read_text(encoding='utf-8') for p in LAZY_SCREEN_CSS_PATHS)])
     tokens = _extract_root_tokens(app_css)
 
     for scale_name, expected in (
@@ -287,12 +291,13 @@ def test_linked_stylesheets_have_zero_raw_px_in_spacing_radius_and_font_size():
             tokens_section_marker=TOKENS_SECTION_MARKER,
         )
     )
-    offenders.extend(
-        scan_raw_px_offenders(
-            TEAMS_CSS_PATH.read_text(encoding='utf-8'),
-            TEAMS_CSS_PATH.name,
+    for path in (TEAMS_CSS_PATH, *LAZY_SCREEN_CSS_PATHS):
+        offenders.extend(
+            scan_raw_px_offenders(
+                path.read_text(encoding='utf-8'),
+                path.name,
+            )
         )
-    )
     assert not offenders, (
         'Raw px literals found outside :root token block for spacing, border-radius, or font-size '
         '(use --space-*, --radius-*, or --text-* tokens):\n'

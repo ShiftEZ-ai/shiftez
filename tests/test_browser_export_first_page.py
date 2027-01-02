@@ -36,7 +36,7 @@ def test_page_1_is_shown_while_the_others_are_laid_out_and_closing_the_window_en
         name = route.request.url.rsplit('/', 1)[-1]
         path = client_modules / name if name.endswith('.js') else ASSETS / name
         if not name:
-            route.fulfill(content_type='text/html', body='<!doctype html><html lang="en"><link rel="stylesheet" href="/app.css"><body><button>Export</button></body></html>')
+            route.fulfill(content_type='text/html', body='<!doctype html><html lang="en"><link rel="stylesheet" href="/app.css"><link rel="stylesheet" href="/export_print.css"><body><button>Export</button></body></html>')
         elif path.is_file():
             route.fulfill(path=path)
         else:

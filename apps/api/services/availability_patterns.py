@@ -26,8 +26,9 @@ def propose(db, actor, command):
     value = s.AvailabilityPatternInput.model_validate(command.payload)
     person_access(db, actor, value.person_id)
     # A coordinator's own pattern is proposed like anyone else's, so someone else approves it.
-    coordinator = actor.permits("coordinator") and independence.subject_independent(
-        db, actor, (value.person_id,), actor.identity_id)
+    # Spreadsheet intake is a proposal even when entered on someone else's behalf.
+    coordinator = (not db.info.get('bulk', {}).get('request_import') and actor.permits("coordinator")
+                   and independence.subject_independent(db, actor, (value.person_id,), actor.identity_id))
     require_pattern_person(actor, value.person_id)
     row = m.AvailabilityPattern(department_id=actor.department_id, created_by=actor.identity_id,
                                 status="active" if coordinator else "proposed", decided_by=actor.identity_id if coordinator else None,

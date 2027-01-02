@@ -522,14 +522,20 @@ type RotaList={workspaces:Row[];total:number;has_more:boolean};
 type PartsAhead={range:string}&Record<'shifts'|'validation',Promise<WorkspacePartPage>>;
 const partPath=(id:string,part:WorkspacePart,range:string,offset=0)=>`/api/workspaces/${encodeURIComponent(id)}/parts?part=${part}&${range}&offset=${offset}`;
 let ahead:{id:string;epoch:number;list:Promise<RotaList>|null;meta:Promise<Awaited<ReturnType<typeof rotaMeta>>>|null;whole?:Promise<WorkspaceData>|null;range:string;window:Promise<ScheduleWindow>|null;parts?:PartsAhead|null;draw?:number}|null=null;
-function readAhead(boot=false){
+function readAhead(boot=false,draw?:number){
   // At boot an app read (the first page change must not abort it); on opening the Schedule a page read, so a kept reply
   // (keptReads) answers it at once.
   const reader:typeof get=boot?background:get;
   const id=routeQuery.get('edit')||'';ahead=null;
-  if(view!=='schedule'||schedSubPage()||!id||id==='none'||wholeSeen.has(id)||!permits(CAPABILITY.COORDINATOR,CAPABILITY.APPROVER,CAPABILITY.PROGRAMME_LEAD,CAPABILITY.AUDITOR)||phoneLite())return;
+  if(view!=='schedule'||schedSubPage()||!id||id==='none'||!permits(CAPABILITY.COORDINATOR,CAPABILITY.APPROVER,CAPABILITY.PROGRAMME_LEAD,CAPABILITY.AUDITOR)||phoneLite())return;
   const dated=planDayFromRoute&&schedView!=='year'&&layerMode!=='side'&&!sourcePublication;
-  const days=dated?periodNow(planDay,me!.organisation.week_start).days:null,range=days?`start=${days[0]}&end=${addDays(days.at(-1)!,1)}`:'';
+  // Returning to a dated Week already read whole: the draw starts the whole read itself. Only its published
+  // days can start here, and a session link can still move to another week when the draft arrives.
+  const publishedOnly=wholeSeen.has(id);
+  if(publishedOnly&&(boot||!dated||schedView!=='week'||routeView||routeShift||weekView.forPrint||phoneQuery.matches))return;
+  const days=dated?periodNow(planDay,me!.organisation.week_start).days:null,end=days?addDays(days.at(-1)!,1):'';
+  if(publishedOnly&&days&&sessionPieces(days[0],end,SCHEDULE_SESSIONS_MAX_DAYS).length!==1)return;
+  const range=days?`start=${days[0]}&end=${end}${publishedOnly?colleaguesNow():''}`:'';
   const quiet=<T,>(p:Promise<T>)=>{p.catch(()=>{});return p;};  // each is awaited (and its failure handled) where it is used
   // Non-window views (People × Days, Coverage, List, Timeline) always read the whole rota (?view=schedule), never
   // ?view=compact: at boot start the whole read directly alongside catalogues instead of wasting a compact round trip.
@@ -539,8 +545,8 @@ function readAhead(boot=false){
   const part=(name:'shifts'|'validation')=>quiet(reader<WorkspacePartPage>(partPath(id,name,range)));
   const parts=boot&&range&&['week','day','month'].includes(schedView)&&layerMode==='edit'&&!routeShift&&!routeQuery.has('shift')&&routeQuery.get('panel')!=='session'&&!phoneQuery.matches
     ?{range,shifts:part('shifts'),validation:part('validation')}:null;
-  ahead={id,epoch:scheduleEpoch,range,parts,list:boot&&!workspaceListOffset?quiet(reader<RotaList>('/api/workspaces?limit=50&offset=0')):null,
-    meta:wholeView?null:quiet(rotaMeta(id,reader)),whole:wholeView?quiet(rotaWhole(id,reader)):null,
+  ahead={id,epoch:scheduleEpoch,draw:publishedOnly?draw:undefined,range,parts,list:boot&&!workspaceListOffset?quiet(reader<RotaList>('/api/workspaces?limit=50&offset=0')):null,
+    meta:wholeView||publishedOnly?null:quiet(rotaMeta(id,reader)),whole:wholeView?quiet(rotaWhole(id,reader)):null,
     window:range?quiet(reader<ScheduleWindow>('/api/schedule/sessions?'+range)):null};
 }
 const colleaguesNow=()=>canBrowsePublishedDuties()&&staffAllDuties?'&include_colleagues=true':'';
@@ -5232,7 +5238,7 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
   const early=(id:string)=>!id?Promise.resolve(undefined):warm(id)?Promise.resolve(scheduleCache.drafts.get(id)):needDraft&&!windowFirst(id)?readDraft(id).catch(e=>{earlyError=e;return undefined;}):Promise.resolve(undefined);
   // What a pick started is for the draw it asked, not for a later visit. After a pick the address still names the rota left.
   if(ahead?.draw&&ahead.draw!==mySerial)ahead=null;
-  if(!memo&&!ahead&&(routeQuery.get('edit')||workspaceId)===workspaceId)readAhead();
+  if(!memo&&!ahead&&(routeQuery.get('edit')||workspaceId)===workspaceId)readAhead(false,mySerial);
   const earlyWhole=ahead?.id===workspaceId&&ahead.epoch===scheduleEpoch?ahead.whole||null:null;
   if(earlyWhole&&ahead)ahead.whole=null;
   const earlyId=workspaceId,earlyData=!earlyId?Promise.resolve(undefined):warm(earlyId)?Promise.resolve(scheduleCache.drafts.get(earlyId)):needDraft&&!windowFirst(earlyId)?readDraft(earlyId,true,earlyWhole).catch(e=>{earlyError=e;return undefined;}):Promise.resolve(undefined);

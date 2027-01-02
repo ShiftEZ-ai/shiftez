@@ -2662,7 +2662,10 @@ def finish_job(db, claim, result, error, *, progress=None, error_detail=None, fe
     _record_attempt(job)
     job.progress = job_progress_record(progress if progress is not None else job.progress)
     job.revision += 1
-    live.signal(db, live.job_topic(job.department_id, job.id), scope="jobs", id=job.id)
+    # A successful check names its job in the workspace notification below. Wait for that second change so
+    # a listener receiving them on separate turns can include both in one pulse.
+    hint = {'finished': True} if job.kind == 'fill_options' or (job.kind == 'validation' and error) else {}
+    live.signal(db, live.job_topic(job.department_id, job.id), scope="jobs", id=job.id, **hint)
     if job.kind == 'swap_audience':
         live.signal(db, job.department_id, scope="swaps")
         live.signal(db, job.department_id, scope="requests")

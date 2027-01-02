@@ -332,13 +332,13 @@ def test_replace_reuses_current_projection_and_runs_alongside_proof(h, monkeypat
         return snapshot(*args, **kwargs)
 
     def signalled(db, topic, **kwargs):
-        notifications.append((kwargs.get('scope'), kwargs.get('id')))
+        notifications.append((kwargs.get('scope'), kwargs.get('id'), kwargs.get('finished')))
         return signal(db, topic, **kwargs)
 
     monkeypatch.setattr(staffing, 'domain_snapshot', counted)
     monkeypatch.setattr(worker.live, 'signal', signalled)
     queued = enqueue(h, workspace, shift['id'], replace_assignment_id=shift['participants'][0]['id'])['job']
-    assert ('jobs', queued['id']) in notifications  # wake the idle worker on committed admission
+    assert ('jobs', queued['id'], None) in notifications  # wake the idle worker on committed admission
     assert snapshots == []
     with transaction(h.app.state.engine, write=True) as db:
         fill = db.get(m.Job, queued['id'])
@@ -352,6 +352,8 @@ def test_replace_reuses_current_projection_and_runs_alongside_proof(h, monkeypat
     assert process_one(h.app.state.engine, kinds=worker.INTERACTIVE_KINDS)
     job = h.get('coordinator', f"/api/jobs/{queued['id']}/status")['job']
     assert job['status'] == 'succeeded' and job['result']['candidates']
+    hints = [hint for scope, ident, hint in notifications if scope == 'jobs' and ident == queued['id']]
+    assert hints[-1] is True and not any(hints[:-1])
     # PostgreSQL proves the repeatable read is current; SQLite refreshes at finish.
     assert len(snapshots) == (1 if h.app.state.engine.dialect.name == 'postgresql' else 2)
     with transaction(h.app.state.engine) as db:

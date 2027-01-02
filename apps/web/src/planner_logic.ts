@@ -1,7 +1,8 @@
 /** Pure planner projection functions. Server records remain the only authority. */
 import {labelOf,toLocal,WEEKEND_DAYS} from './dom.js';
 import type {Row,Catalogues,PlannerSession,WorkspaceData} from './types.js';
-import {PLANNER_LAYER_DEFAULTS,type PlannerViewDefinition,type PlannerLayers,type WhyLeave} from './generated.js';
+import {ABSENT_WORD,PLANNER_LAYER_DEFAULTS,type PlannerViewDefinition,type PlannerLayers,type WhyLeave} from './generated.js';
+import {NC,OVER_KEY,UNCOUNTED,UNCOUNTED_KEY} from './marks.js';
 import {lastIncludedDate} from './date_picker.js';
 import {ABSENCE_CODES,assignedOn} from './terms.js';
 
@@ -152,10 +153,7 @@ export function awayOn(s:Row,status:string,findings:readonly Row[],name:(id:stri
  *  beside the absences absentFrom reads; and how paper says it, without the reason: beside their name on a draft, as a number
  *  beside the count on published paper, which may hang on a wall. */
 export const NO_PLACE_CODES:ReadonlySet<string>=new Set(['NOT_ELIGIBLE','RESTRICTION']);
-/** Assigned and not there, beside a name on paper. */
-export const ABSENT_WORD='absent';
-export const UNCOUNTED='not counted',OVER_KEY='More people than needed: 5 for 2 places',
-  UNCOUNTED_KEY='On duty without filling a place',NC={kind:'mark',key:'nc',short:'NC',label:'Not counted: does not fill a place',colour:'slate',on:true,order:5} as const;
+export {ABSENT_WORD,NC,OVER_KEY,UNCOUNTED,UNCOUNTED_KEY};
 export type AwayPerson={person_id:string;code?:string;codes?:string[];fully_unavailable?:boolean;leave?:Pick<WhyLeave,'type'>|null};
 /** Why a usual person is away, as this reader may see it: "On rotation", the leave type the server disclosed
  *  (`leave`, as the department's leave display allows), or "Away". One wording for the rota and Close sessions.

@@ -195,18 +195,50 @@ def _named_before(db, event, problem):
                                         O.state.not_in(('failed', 'superseded')), O.payload['problem'].as_string() == problem).limit(1)) is not None
 
 
+def retry_until(event):
+    """Only valid timed checks have an extended retry window, even on a damaged queue."""
+    payload = event.payload
+    if not _readable(payload):
+        return None
+    checks = payload.get(CAUGHT_UP, [payload])
+    if not isinstance(checks, list) or not checks or not all(_readable(row) for row in checks):
+        return None
+    try:
+        last = max(aware(row['duty_start']) for row in checks)
+    except (AttributeError, KeyError, ValueError, TypeError, OverflowError):
+        return None
+    if last - aware(event.created_at) <= timedelta(hours=COVER_ALERT_LEAD_TIMES['max_hours']):
+        return last
+    return None
+
+
 def prepare(db, events):
     """Batch the live check by publication, including overlapping duties that share cover."""
     by_department = defaultdict(list)
+    ready = {}
     for event in events:
-        if event.kind == cover.KIND and CAUGHT_UP in event.payload:
+        if event.kind != cover.KIND:
+            continue
+        deadline = retry_until(event)
+        if deadline is None:
+            ready[event.id] = ValueError('Invalid stored cover check')
+        elif deadline <= m.now():
+            continue
+        elif CAUGHT_UP in event.payload:
             by_department[event.department_id] += [(event.id, cover.duty_reference(row)) for row in event.payload[CAUGHT_UP]]
-        elif event.kind == cover.KIND and cover.enabled(db, event):
+        elif cover.enabled(db, event):
             by_department[event.department_id].append((event.id, cover.duty_reference(event.payload)))
     by_workspace = defaultdict(dict)
     sources = defaultdict(list)
     for department_id, pending in by_department.items():
-        duties = cover.current_duties(db, department_id, {ref for _, ref in pending})
+        try:
+            with db.begin_nested():
+                duties = cover.current_duties(db, department_id, {ref for _, ref in pending})
+        except Exception as exc:
+            if organisation_faults.everyones(exc):
+                raise
+            ready.update(dict.fromkeys((event_id for event_id, _ in pending), exc))
+            continue
         for event_id, ref in pending:
             if (duty := duties.get(ref)) is not None:
                 by_workspace[duty.workspace.id][duty.shift.id] = duty.shift
@@ -219,7 +251,6 @@ def prepare(db, events):
         except Exception as exc:
             # Let the existing per-event retry path record failures without holding other inbox work back.
             results[workspace_id] = exc
-    ready = {}
     for event in events:
         found = sources.get(event.id, ())
         failed = [results[duty.workspace.id] for duty, _ in found if isinstance(results[duty.workspace.id], Exception)]

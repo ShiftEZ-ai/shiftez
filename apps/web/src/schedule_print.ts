@@ -2,13 +2,15 @@
  *  structured `PrintData` without cloning interactive screen DOM. Renders softly tinted service blocks with
  *  high-contrast pill headers, vertical start-time stacking separated by dashed rules, hierarchical `├`/`└`
  *  supervision trees, collision-aware `paperLabels`, and enforces `sessionsRendered === sessionsInView`. */
-import {colourOf,el,EXTERNAL_MARK,icon,labelOf,legend,LEGEND_ORDER,legendMark,markOf,markOrder,plural,rankColour,toLocal,WEEKEND_DAYS,type Legend,type LegendItem,type MarkKey,type MarkMode} from './dom.js';
+import {colourOf,el,labelOf,legend,legendMark,markOf,plural,rankColour,toLocal,WEEKEND_DAYS,type Legend} from './dom.js';
+import {icon} from './icons.js';
+import {EXTERNAL_MARK,LEGEND_ORDER,markOrder,NC,OVER_KEY,UNCOUNTED,UNCOUNTED_KEY,type LegendItem,type MarkKey,type MarkMode} from './marks.js';
 import {breakable} from './export_render.js';
 import type {Context} from './forms.js';
 import type {PersonLabel,ViewProperty} from './generated.js';
 import {fullNameOf,paperLabels} from './person_label.js';
 import {personPill} from './person_pill.js';
-import {NC,NO_PLACE_CODES,OVER_KEY,UNCOUNTED,UNCOUNTED_KEY,absentFrom,addDays,isClosed,placesNumber,staffingTally,findingsNow,outOfDate,waitsForCheck,paperCounts,type RoleGap} from './planner_logic.js';
+import {NO_PLACE_CODES,absentFrom,addDays,isClosed,placesNumber,staffingTally,findingsNow,outOfDate,waitsForCheck,paperCounts,type RoleGap} from './planner_logic.js';
 import {teamGroups} from './planner_teams.js';
 import {dutyRole} from './terms.js';
 import {coverOf,drawnPeople,openBeside,roleGap,showPairs as pairsShown,teamLayout,type WeekHooks} from './planner_week.js';

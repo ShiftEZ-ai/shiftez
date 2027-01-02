@@ -6,6 +6,7 @@ from copy import deepcopy
 import pytest
 
 from packages.domain import candidate_evidence as candidates
+from packages.domain.time import aware
 from tests.test_finding_causes import policy as make_policy
 from tests.test_schedule_score import data as make_data, shift as make_shift
 
@@ -87,6 +88,41 @@ def test_cached_evidence_and_eligibility_match_uncached(case, monkeypatch):
         candidates.candidate_eligible(cached_snapshot, 'a', session)
         is uncached_eligible
     )
+
+
+def test_prepare_reuses_only_the_repeated_qualification_prefix(monkeypatch):
+    snapshot, session = _snapshot_with_case('multi')
+    shifts = [make_shift(str(day), day, []) for day in (3, 4, 5, 6)]
+    for shift in shifts:
+        shift.update(service_ids=session['service_ids'], type_snapshot=session['type_snapshot'])
+    snapshot.update(shifts=shifts, focus_ids=[s['id'] for s in shifts])
+    expected = [candidates.candidate_evidence(snapshot, 'a', s) for s in shifts]
+    data = {**snapshot, '_candidate_evidence_cache': {}, '_candidate_evidence_policy_source': snapshot['policies'],
+            '_person_dates_cache': {}, '_qualification_failures_cache': {}}
+    reader = candidates.PrepareCandidateEvidence(data)
+    frozen_codes = []
+    freeze = candidates._freeze_reasons
+
+    def counted(reasons):
+        frozen_codes.extend(reason['code'] for reason in reasons)
+        return freeze(reasons)
+
+    monkeypatch.setattr(candidates, '_freeze_reasons', counted)
+    for shift, report in zip(shifts, expected, strict=True):
+        read = reader.shift_reader(shift, shift['type_snapshot']['definition'],
+                                   aware(shift['start']), aware(shift['end']))
+        assert read(data, 'a') == report
+        public = candidates.candidate_evidence(data, 'a', shift)
+        assert public == report
+        public['exclusions'][0]['allowed_category_ids'].clear()
+        public['exclusions'][1]['existing_record_ids'].append('changed')
+
+    assert [candidates.candidate_evidence(data, 'a', s) for s in shifts] == expected
+    # The first duty populates the interval. Only its first repeat needs to freeze that prefix again.
+    assert frozen_codes.count('RANK_NOT_ALLOWED') == 2
+    assert frozen_codes.count('ELIGIBILITY_MISSING') == 4
+    assert frozen_codes.count('EXTERNAL_ROTATION') == frozen_codes.count('RESTRICTION') == 4
+    assert frozen_codes.count('UNAVAILABLE') == 1
 
 
 def test_nested_qualification_payload_round_trips_and_isolates_mutations(monkeypatch):

@@ -142,11 +142,15 @@ def _dashboard_inputs(db, actor, workspace_id, *, with_publications=False, with_
         # Automatic checks replace the score without advancing either revision.
         # Published rotas cannot be rechecked and share the unnamed planner body.
         if planner_goals and workspace.status in UNPUBLISHED_ROTA_STATES:
-            from apps.api.snapshots import context_draft_hint, remember_baseline_hint
+            from apps.api.snapshots import checked_context_hint, context_draft_hint, remember_baseline_hint
             baseline = remember_baseline_hint(db, workspace, revisions.baseline_id, revisions.payload_hash)
-            # The earlier draft this rota is planned from decides, with its own duties, whether the check is current.
-            target = (*target, revisions.validation_stamp or check_stamp(db, workspace), *baseline,
-                      *context_draft_hint(db, workspace).values())
+            hint = context_draft_hint(db, workspace)
+            context = hint.get('context_draft', {})
+            if context.get('history') or context.get('unresolved_before'):
+                # Balance shows the saved score. An edit outside its quota windows leaves that score current.
+                dirty = db.scalar(select(W.validation['input_manifest']['dirty_hint']).where(W.id == workspace.id))
+                hint = checked_context_hint(hint, dirty)
+            target = (*target, revisions.validation_stamp or check_stamp(db, workspace), *baseline, *hint.values())
     else:
         workspace = None
         revisions = db.execute(query).one()

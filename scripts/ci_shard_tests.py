@@ -17,6 +17,7 @@ from collections import defaultdict, namedtuple
 from contextlib import suppress
 import faulthandler
 from functools import partial
+import hashlib
 import heapq
 import json
 import math
@@ -36,7 +37,8 @@ WEB_BLAST_STARTUP_SECONDS = 300  # Web-blast shards can spend about 261s collect
 SERIAL_SECONDS = 15  # Below this, starting xdist workers costs more than it saves.
 MARKS = {"tests": "not (browser or cpu_budget or wall_benchmark)",
          "browser": "browser and not (cpu_budget or wall_benchmark)"}
-NO_TESTS_COLLECTED = 5
+USAGE_ERROR, NO_TESTS_COLLECTED = 4, 5  # Pytest's own. A name it cannot find gives the first, and under xdist the second.
+BENCHMARKS_ONLY = object()
 # One hung test fails by name instead of using up the 30-minute job. A test, its fixtures included, took at most 331s,
 # and a browser test 195s, in nine main runs (December 2026); the same test can take twice its usual time on a slow
 # runner. pytest-timeout lets a test's own @pytest.mark.timeout replace this.
@@ -1055,6 +1057,15 @@ def pytest_collection_modifyitems(config, items):
     items[:] = [item for item in items if item.nodeid not in dropped]
 
 
+def pytest_deselected(items):
+    """Only the workers see what the marker and slice filters removed. Keep evidence across all of them."""
+    directory = os.environ.get("CI_RUNNING_TESTS")
+    if directory and items:
+        benchmarks = all(item.get_closest_marker("cpu_budget") or item.get_closest_marker("wall_benchmark")
+                         for item in items)
+        (Path(directory) / ("benchmarks" if benchmarks else "other")).touch()
+
+
 def pytest_runtest_logreport(report):
     # An xdist worker forwards its reports to the controller, which would otherwise list them twice.
     if report.failed and os.environ.get("CI_FAILED_NODEIDS") and "PYTEST_XDIST_WORKER" not in os.environ:
@@ -1178,7 +1189,7 @@ def report_running(process, directory):
 
 
 def run_limited(arguments, env, cwd, deadline):
-    """The exit code of a pytest run, or TIMED_OUT when it has to be stopped at the deadline, however it then ends."""
+    """Return the pytest exit code, BENCHMARKS_ONLY for an intentional exclusion, or TIMED_OUT at the deadline."""
     if time.monotonic() >= deadline:
         print("::error::The shard reached its time limit before all its tests had started", flush=True)
         return TIMED_OUT
@@ -1186,7 +1197,10 @@ def run_limited(arguments, env, cwd, deadline):
         process = subprocess.Popen(arguments, env={**env, "CI_RUNNING_TESTS": directory}, cwd=cwd, start_new_session=True)
         grace = min(STOP_SECONDS, 5)  # A cancelled job is killed soon after its first signal.
         try:
-            return process.wait(max(0, deadline - time.monotonic()))
+            code = process.wait(max(0, deadline - time.monotonic()))
+            if code == NO_TESTS_COLLECTED and (Path(directory) / "benchmarks").exists() and not (Path(directory) / "other").exists():
+                return BENCHMARKS_ONLY
+            return code
         except subprocess.TimeoutExpired:
             grace = STOP_SECONDS
             try:
@@ -1199,17 +1213,34 @@ def run_limited(arguments, env, cwd, deadline):
                 stop(process, grace)
 
 
+def load_plan(path, bucket, digest, total):
+    """A failed-job rerun can reuse the original plan, but never a different plan under the same artifact name."""
+    data = path.read_bytes()
+    if hashlib.sha256(data).hexdigest() != digest:
+        raise SystemExit("::error::Downloaded ci-plan differs from the matrix plan. Re-run the whole workflow.")
+    plan = json.loads(data)
+    if str(len(plan[bucket])) != total:
+        raise SystemExit(f"::error::{bucket} matrix size differs from ci-plan. Re-run the whole workflow.")
+    return plan
+
+
 def run_shard(plan, bucket, number, call=None):
     shards = plan[bucket]
-    if number > len(shards):
-        print(f"{bucket} shard {number} is empty", flush=True)
-        return 0
+    if not 1 <= number <= len(shards):
+        print(f"::error::{bucket} shard {number} is missing from ci-plan ({len(shards)} shards)", flush=True)
+        return 2
     shard = shards[number - 1]
+    kind = shard.get("bucket", bucket)  # The first stage has both kinds of shards.
+    runs = commands(shard, kind, bool(os.environ.get("CI_HISTORY_DIR")))
+    if not runs:
+        print(f"::error::{bucket} shard {number} has no planned tests", flush=True)
+        return 2
     call = call or partial(run_limited, deadline=time.monotonic() + shard_limit())
     changed = plan.get("changed")
     status = 0
     failures = os.environ.get("CI_FAILED_NODEIDS")
-    for arguments, slices, postgres in commands(shard, bucket, bool(os.environ.get("CI_HISTORY_DIR"))):
+    ran_tests = False
+    for arguments, slices, postgres in runs:
         environment = {**os.environ, "CI_TEST_SLICES": json.dumps(slices)}
         if not postgres:
             # Without the service, setting the URL would only make xdist seed a database template.
@@ -1219,11 +1250,23 @@ def run_shard(plan, bucket, number, call=None):
         else:
             environment.pop("ROTA_POSTGRES_MARKER_CHANGED_FILES", None)
         # The variable gives way to --timeout in PYTEST_ADDOPTS, and to a value the caller has set.
-        environment["PYTEST_TIMEOUT"] = environment.get("PYTEST_TIMEOUT") or str(TEST_TIMEOUT_SECONDS[bucket])
+        environment["PYTEST_TIMEOUT"] = environment.get("PYTEST_TIMEOUT") or str(TEST_TIMEOUT_SECONDS[kind])
         print(f"{bucket} shard {number}/{len(shards)}: python {' '.join(arguments)}", slices or "", flush=True)
         code = call([sys.executable, *arguments], env=environment, cwd=ROOT)
-        # A file whose tests are all benchmarks collects nothing here. A missing test name is a different code.
-        status = status or (0 if code == NO_TESTS_COLLECTED else code)
+        if code is BENCHMARKS_ONLY:
+            print("Only benchmarks were collected. They run in the quality lane.", flush=True)
+            continue
+        if bucket == "first" and code in (USAGE_ERROR, NO_TESTS_COLLECTED):
+            # The first stage is a hint, and the full suite follows. A shard in which no test ran has found no failure.
+            print(f"::warning::First stage shard {number} ran no test (pytest exit {code}). The full suite decides.", flush=True)
+            continue
+        # A second, unit-only pass over invariant files can find only integration cases. It cannot pass a shard alone.
+        if code == NO_TESTS_COLLECTED:
+            if ran_tests:
+                continue
+            print(f"::error::{bucket} shard {number} collected no runnable tests", flush=True)
+        ran_tests = code == 0
+        status = status or code
         if code == TIMED_OUT:
             status = TIMED_OUT
             break
@@ -1236,8 +1279,9 @@ def run_shard(plan, bucket, number, call=None):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Run one shard of a CI plan.")
     parser.add_argument("--plan", type=Path, required=True)
-    parser.add_argument("--bucket", choices=sorted(MARKS), required=True)
+    parser.add_argument("--bucket", choices=sorted([*MARKS, "first"]), required=True)
     parser.add_argument("--shard", type=int, required=True)
     options = parser.parse_args()
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(128 + signal.SIGTERM))  # So that the tests are stopped as well.
-    raise SystemExit(run_shard(json.loads(options.plan.read_text(encoding="utf-8")), options.bucket, options.shard))
+    plan = load_plan(options.plan, options.bucket, os.environ.get("CI_PLAN_SHA256"), os.environ.get("CI_SHARD_TOTAL"))
+    raise SystemExit(run_shard(plan, options.bucket, options.shard))

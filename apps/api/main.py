@@ -38,19 +38,28 @@ from starlette.datastructures import UploadFile
 from starlette.routing import Match
 from apps.process_memory import settle_collections
 from packages.contracts import schemas as s
-from packages.domain.generation import MANIFEST
-from packages.domain.recurrence import stored_series_definition
-from packages.domain.reports import workload, report_csv, assignments_csv, calendar
-from packages.domain.schedule_export import CSV_MEDIA, XLSX_MEDIA
-from packages.domain.conditions import active_rules, scope_matches_throughout
+from packages.contracts.agent_access import (
+    AGENT_PATH,
+    OAUTH_AUTHORIZE_PATH,
+    OAUTH_RESOURCE_METADATA_PATH,
+    OAUTH_SERVER_METADATA_PATH,
+    OAUTH_TOKEN_PATH,
+)
+from packages.domain.media_types import CSV_MEDIA, XLSX_MEDIA
 from . import models as m
-from .request_context import request_context_from_request, reset_request_context, set_request_context
-from . import auth as auth_clock, oidc
+from .request_context import (
+    AGENT_GRANT_CONTEXT,
+    NOTICE_KINDS,
+    notice_kinds,
+    request_context_from_request,
+    reset_request_context,
+    set_request_context,
+)
+from . import auth as auth_clock
 from .data_crypto import decrypt_secret, encrypt_secret
 from .auth import (authenticate, password_login, password_login_enabled, login_event, login_digest, purpose_key, digest, require_permission, require_role, current_roles, effective_roles, revoke_session, revoke_session_installations, require_catalogue_read,
                    session_event, session_cookie_max_age, identifier_method, rotate_session, department_person, ended_session,
                    session_actor, refuse_support_change)
-from .commands import execute, authorize_receipt, logged_command_kind, command_roles, receipt_result, command_deadline
 from .db import (DatabaseReadTimeout, DatabaseWriteTimeout, DatabaseWriterBusy, RequestDatabase, allow_long_idle,
                  liveness_write, make_engine, operational_faults, request_database, retry_write, transaction)
 from .version import __version__, build
@@ -58,12 +67,6 @@ from .rate_limit import enforce, session_identity
 from .errors import Problem, constraint_name, integrity_problem, problem_payload, require, safe_message, validation_issues
 from .logging_setup import configure_logging
 from .serialization import record, job_record, json_value, progress_mapping, projection_json_value, response_model_value, without_round_evidence
-from . import agent_transport
-from .services import agent_oauth
-from .services.duty_types import visible_type, visible_shifts
-from .services.job_slots import expired_validation, reported_job_status
-from .services.leave_disclosure import disclose_leave, leave_setting, with_leave_wording
-from .services.workspace_access import readable_changes, require_read
 from .settings import Settings
 from .read_io import IndependentFileResponse, IndependentStaticFiles, background_io
 from packages.web_assets import (
@@ -74,26 +77,30 @@ from packages.web_assets import (
     is_bundle_id,
 )
 from .schema import accepts_schema, supported_revision
-from .snapshots import (domain_snapshot,
-                        publication_snapshot, fingerprint, snapshot_hash)
 from .services.common import CATALOGUES, scoped, expected
-from .services.access import SWAP_AUTOMATION_ISSUER
-from .services.schedule import in_force_snapshot, publication_zone
-from .services.planning import health, edit_availability, allowed_actions
-from .services import schedule
-from .services.feature_flags import is_feature_enabled
-from .services import notifications as notification_service
-from .services.policies import policy_impact, check_policy, duplicate_groups, policy_reach, rules_for_person, week_for_person
-from packages.domain.solver_rules import capability_catalogue, generation_manifest
-from .services import approved_rules, reviews, swaps, planner_tools, availability, operations as service_operations
-from .services import table_views, availability_patterns, independence, monitors
-from .services import collection_filters
-from .services import auth_configuration
-from .services import home as home_service, read_projection_warming, workspace_detail
-from .services.catalogue_version import department_version
 from . import live as live_updates
 from . import stream_leases
 from . import metrics
+
+_LAZY_EXPORTS = {
+    "domain_snapshot": (".snapshots", "domain_snapshot"),
+    "execute": (".commands", "execute"),
+    "in_force_snapshot": (".services.schedule", "in_force_snapshot"),
+    "policy_impact": (".services.policies", "policy_impact"),
+}
+
+
+def __getattr__(name: str):
+    if name in _LAZY_EXPORTS:
+        from importlib import import_module
+        module_name, attr = _LAZY_EXPORTS[name]
+        return getattr(import_module(module_name, __package__), attr)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def _lazy(name: str):
+    value = globals().get(name)
+    return value if value is not None else __getattr__(name)
 
 ROOT = Path(__file__).resolve().parents[2]
 AUDIT_EXPORT_MAX = 50_000  # rows per decision-history CSV
@@ -110,6 +117,7 @@ SIGNIN_SETUP_ERRORS = frozenset({
 def _deferred_logout_cleanup(engine, browser, session_id, correlation_id):
     """Finish logout side effects after the session revocation is committed."""
     if browser:
+        from . import oidc
         try:
             liveness_write(engine, lambda db: oidc.cancel_flow(db, browser, correlation_id),
                            context={"route": "auth.logout", "phase": "oidc_cleanup"})
@@ -125,6 +133,7 @@ def _deferred_logout_cleanup(engine, browser, session_id, correlation_id):
 def parse_collection_filter(table_key):
     def parse(filter: str | None = Query(None, max_length=65536,
             description='JSON CollectionFilter: conditions and as_of, applied before count and paging')):
+        from .services import collection_filters
         return collection_filters.parse(filter, table_key=table_key)
     return parse
 
@@ -267,6 +276,7 @@ def create_app(settings: Settings | None = None, engine=None):
             if not schema_ready(db):
                 log.error("api_process_warmup_failed", extra={"error_code": "SCHEMA_UNAVAILABLE"})
                 return "failed"
+        from .services import read_projection_warming
         read_projection_warming.warm_process(engine)
         return "done"
 
@@ -333,7 +343,11 @@ def create_app(settings: Settings | None = None, engine=None):
                 "Too many reports or exports in a short time; wait a minute and try again")
 
     def actor_for(request, db, write=False, *, paused_too=False, support_too=False):
-        actor = agent_transport.read_actor(request, write)
+        if AGENT_GRANT_CONTEXT in request.scope:
+            from . import agent_transport
+            actor = agent_transport.read_actor(request, write)
+        else:
+            actor = None
         if actor is None:
             actor = authenticate(db, request.cookies.get(cookie_name), request.headers.get("x-csrf-token"), write,
                                  settings=settings, expected_session_id=request.headers.get(session_header),
@@ -373,7 +387,10 @@ def create_app(settings: Settings | None = None, engine=None):
     def oidc_return_route(request):
         # A present but invalid host cookie fails closed instead of falling back to a cookie another host can plant.
         present = [name for name, _ in oidc_return_cookies if name in request.cookies]
-        return oidc.return_route(request.cookies[present[0]]) if present else ""
+        if not present:
+            return ""
+        from . import oidc
+        return oidc.return_route(request.cookies[present[0]])
 
     def set_oidc_return(response, route):
         for name, path in oidc_return_cookies:
@@ -391,14 +408,14 @@ def create_app(settings: Settings | None = None, engine=None):
         if refresh_correlation and not re.fullmatch(r"[A-Za-z0-9._:-]+", refresh_correlation):
             refresh_correlation = ""
         request.state.refresh_correlation_id = refresh_correlation or None
-        bearer_endpoint = request.url.path in {agent_oauth.AGENT_PATH, agent_oauth.TOKEN}
+        bearer_endpoint = request.url.path in {AGENT_PATH, OAUTH_TOKEN_PATH}
         after_response = BackgroundTasks()
         request.state.database = db_work = RequestDatabase(
             after_response.add_task, has_session_cookie=not bearer_endpoint and bool(request.cookies.get(cookie_name)))
         db_token = request_database.set(db_work)
         # Which notice kinds this tab can project: lists, counts, badges and command replies follow it alike.
         # EventSource cannot send headers, so the live stream names them in its query under the same name.
-        kinds_token = notification_service.NOTICE_KINDS.set(notification_service.notice_kinds(
+        kinds_token = NOTICE_KINDS.set(notice_kinds(
             request.headers.get(s.NOTICE_KINDS_HEADER) or (request.query_params.get(s.NOTICE_KINDS_HEADER)
                                                            if request.url.path == '/api/events' else None)))
         started = time.monotonic()
@@ -526,7 +543,7 @@ def create_app(settings: Settings | None = None, engine=None):
         if reason := legacy_web_client(request, path):
             log.info("legacy_web_client", extra={"reason": reason, "method": request.method, "route": path})
         request_database.reset(db_token)
-        notification_service.NOTICE_KINDS.reset(kinds_token)
+        NOTICE_KINDS.reset(kinds_token)
         reset_request_context(request_context_token)
         if after_response.tasks:
             # call_next's response runs this list serially after forwarding the final body.
@@ -666,6 +683,7 @@ def create_app(settings: Settings | None = None, engine=None):
 
     @app.get("/auth/config", response_model=s.AuthConfig)
     def auth_config():
+        from .services import auth_configuration
         with transaction(engine) as db:
             config = auth_configuration.current(db, settings)
         password_enabled = password_login_enabled(settings)
@@ -821,10 +839,12 @@ def create_app(settings: Settings | None = None, engine=None):
 
     @app.get("/api/admin/auth-config", response_model=s.AuthConfigStatus)
     def admin_auth_config(request: Request):
+        from .services import auth_configuration
         with transaction(engine) as db:
             return auth_configuration.status(db, actor_for(request, db), settings)
 
     def change_auth_config(data, request, action):
+        from .services import auth_configuration
         request.state.database.write_intent = True
         admit_before_writer(request, csrf=True)
         return retry_write(engine, lambda db: auth_configuration.change(
@@ -844,6 +864,7 @@ def create_app(settings: Settings | None = None, engine=None):
 
     @app.post("/api/admin/auth-config/test-connection", response_model=s.AuthConnectionResult)
     def test_auth_connection(data: s.AuthConnectionTest, request: Request):
+        from .services import auth_configuration
         with transaction(engine) as db:
             tested = auth_configuration.prepare_test(db, actor_for(request, db, write=True), data, settings)
         result = auth_configuration.test_connection(tested)
@@ -886,6 +907,8 @@ def create_app(settings: Settings | None = None, engine=None):
 
     @app.post("/auth/logout")
     def logout(request: Request, background_tasks: BackgroundTasks):
+        from . import oidc
+        from .services import auth_configuration
         request.state.database.write_intent = True
         def revoke(db):
             try:
@@ -1004,6 +1027,8 @@ def create_app(settings: Settings | None = None, engine=None):
 
     @app.get("/auth/start")
     def oidc_start(request: Request, next: str = "", identifier: str = Query(default="", max_length=255), remember_me: bool = False):
+        from . import oidc
+        from .services import auth_configuration
         limit_oidc_peer(request, "oidc-start")
         request.state.database.write_intent = True
         try:
@@ -1038,6 +1063,8 @@ def create_app(settings: Settings | None = None, engine=None):
     @app.get("/auth/callback")
     def oidc_callback(request: Request, state: str = "", code: str = "", error: str = ""):
         # Keep rate refusals outside the sign-in error handler to preserve the pending flow and cookies.
+        from . import oidc
+        from .services import auth_configuration
         limit_oidc_peer(request, "oidc-callback")
         request.state.database.write_intent = True
         phase = "callback"
@@ -1110,6 +1137,8 @@ def create_app(settings: Settings | None = None, engine=None):
 
     @app.get("/auth/oidc/departments", response_model=s.OIDCDepartmentChoices)
     def oidc_departments(request: Request, continuation: str = Query(min_length=1, max_length=500)):
+        from . import oidc
+        from .services import auth_configuration
         limit_oidc_peer(request, "oidc-departments")
         with transaction(engine) as db:
             configured = auth_configuration.effective(db, settings)
@@ -1118,6 +1147,8 @@ def create_app(settings: Settings | None = None, engine=None):
 
     @app.post("/auth/oidc/department", response_model=s.OIDCDepartmentSession)
     def oidc_department(data: s.OIDCDepartmentChoice, request: Request):
+        from . import oidc
+        from .services import auth_configuration
         limit_oidc_peer(request, "oidc-department")
         request.state.database.write_intent = True
         def redeem(db):
@@ -1137,6 +1168,7 @@ def create_app(settings: Settings | None = None, engine=None):
 
     @app.post("/auth/oidc/cancel")
     def oidc_cancel(data: s.OIDCContinuation, request: Request):
+        from . import oidc
         limit_oidc_peer(request, "oidc-cancel")
         request.state.database.write_intent = True
         liveness_write(engine, lambda db: oidc.cancel_flow(db, request.cookies.get(oidc_browser_cookie),
@@ -1148,7 +1180,9 @@ def create_app(settings: Settings | None = None, engine=None):
 
     @app.get("/api/me")
     def me(request: Request, response: Response):
-        from .services import access, bulk_staged, feature_flags, organisation_settings, releases, support_access, training
+        from .services import access, bulk_staged, feature_flags, independence, releases, support_access
+        from .services.catalogue_version import department_version
+        from .services.leave_disclosure import leave_setting
         with transaction(engine) as db:
             actor = actor_for(request, db)
             response.headers[session_header] = actor.session_id
@@ -1156,13 +1190,24 @@ def create_app(settings: Settings | None = None, engine=None):
             department = db.get(m.Department, actor.department_id)
             features, published_releases = feature_flags.enabled_features_and_releases(db, actor.organisation_id)
             build_info = build()
+            clear_leaver_absence_notes = None
+            if actor.permits("admin"):
+                from .services import organisation_settings
+                clear_leaver_absence_notes = organisation_settings.effective(db, actor.organisation_id).clear_leaver_absence_notes
+            staff_swap_access = False
+            if actor.person_id and "staff" in actor.roles:
+                from .services import swaps
+                staff_swap_access = bool(swaps.staff_identity(db, actor.identity_id, actor.person_id, actor.department_id))
+            trainee = False
+            if actor.person_id:
+                from .services import training
+                trainee = bool(training.is_trainee(db, actor.department_id, actor.person_id))
             return {"identity_id": actor.identity_id, "display_name": actor.display_name,
                     "department": {**record(department, exclude=("email_settings",)), "leave_reason_display": leave_setting(department, actor)},
                     "organisation": record(org),
                     "can_edit_organisation_settings": access.can_edit_organisation_settings(db, actor),
                     "features": features,
-                    "clear_leaver_absence_notes": organisation_settings.effective(db, actor.organisation_id).clear_leaver_absence_notes
-                    if actor.permits("admin") else None,
+                    "clear_leaver_absence_notes": clear_leaver_absence_notes,
                     "catalogue_version": department_version(db, actor.department_id),
                     "supervision_writes": s.SUPERVISION_WRITES,
                     "candidate_tier_writes": s.CANDIDATE_TIER_WRITES,
@@ -1173,10 +1218,10 @@ def create_app(settings: Settings | None = None, engine=None):
                         m.BulkStaged.department_id == actor.department_id, m.BulkStaged.owner_id == actor.identity_id,
                         m.BulkStaged.status == "active", m.BulkStaged.expires_at > m.now())),
                     "bulk_review_count": bulk_staged.review_count(db, actor),
-                    "staff_swap_access": bool(actor.person_id and "staff" in actor.roles and swaps.staff_identity(db, actor.identity_id, actor.person_id, actor.department_id)),
+                    "staff_swap_access": staff_swap_access,
                     "self_approval": independence.my_actions(db, actor),
                     # In a training programme here: their rotations and requests are on Programmes › My training.
-                    "trainee": bool(actor.person_id and training.is_trainee(db, actor.department_id, actor.person_id)),
+                    "trainee": trainee,
                     "account": {"username": account.username} if (account := db.scalar(select(m.Account).where(m.Account.identity_id == actor.identity_id))) else None,
                     # Every role (staff read no catalogues) colours duty types the same way: dom.setTypeColours.
                     "duty_types": [{"id": i, "created_at": c.isoformat(), "colour": (d or {}).get("colour") or ""} for i, c, d in db.execute(
@@ -1216,6 +1261,7 @@ def create_app(settings: Settings | None = None, engine=None):
     @app.get("/api/time/resolve", response_model=s.TimeResolveResult, response_model_exclude_none=True)
     def resolve_time(request: Request, local: str, choice: s.AwareDatetime | None = None, include_unresolved: bool = False,
                      series_id: str | None = None, whole_day: bool = False):
+        from packages.domain.recurrence import stored_series_definition
         from .services.time_resolution import resolve
         with transaction(engine) as db:
             actor = actor_for(request, db)
@@ -1258,6 +1304,9 @@ def create_app(settings: Settings | None = None, engine=None):
     def pulse_state(request, workspace_id=None, changes=None, job_ids=(), *, kept=False):
         """`kept`: read again for an open stream. A finished job does not end it after a change of access: the pulse then
         tells the roles of now and names nothing."""
+        from .services import notifications as notification_service
+        from .services.leave_disclosure import with_leave_wording
+        from .services.workspace_access import readable_changes
         from .services import pwa
         with transaction(engine) as db:
             actor = actor_for(request, db)
@@ -1475,6 +1524,7 @@ def create_app(settings: Settings | None = None, engine=None):
                           replaces_publication_id: str | None = None):
         """What a rota overlaps (published rotas in force, competing drafts) and the ways to place it: before creating
         one (its dates) or before publishing one (its id). The same answer publishing refuses with."""
+        from .services import schedule
         with transaction(engine) as db:
             actor = actor_for(request, db)
             require_role(actor, "coordinator", "approver", "programme_lead", "auditor")
@@ -1663,6 +1713,7 @@ def create_app(settings: Settings | None = None, engine=None):
     @app.get("/api/content/{content_id}/receipts", response_model=s.AnnouncementReceiptList)
     def content_receipts(content_id: str, request: Request, page: int = Query(default=1, ge=1, le=100000),
                          page_size: int = Query(default=50, ge=1, le=200)):
+        from .services import independence
         from .services import announcements, audiences
         with transaction(engine) as db:
             actor = actor_for(request, db)
@@ -1719,6 +1770,7 @@ def create_app(settings: Settings | None = None, engine=None):
     @app.get("/api/home")
     def home_summary(request: Request):
         """Home: role-scoped counts and short lists of what needs this person (services/home.py)."""
+        from .services import home as home_service
         with transaction(engine) as db:
             actor = actor_for(request, db)
             db.info['_request_parents'] = {}
@@ -1727,11 +1779,13 @@ def create_app(settings: Settings | None = None, engine=None):
     @app.get('/api/home/rotas', response_model=s.HomeRotaList)
     def home_rotas(request: Request, start: s.date, end: s.date,
                    limit: int = Query(100, ge=1, le=100), offset: int = Query(0, ge=0, le=1_000_000)):
+        from .services import home as home_service
         with transaction(engine) as db:
             return home_service.rota_strip(db, actor_for(request, db), start, end, limit, offset)
 
     @app.get('/api/home/expiring-credentials', response_model=s.HomeExpiringCredentials)
     def home_expiring_credentials(request: Request):
+        from .services import home as home_service
         with transaction(engine) as db:
             return home_service.expiring_credentials(db, actor_for(request, db))
 
@@ -1743,6 +1797,7 @@ def create_app(settings: Settings | None = None, engine=None):
 
     @app.post("/api/feedback", response_model=s.FeedbackCreated)
     def feedback_create(value: s.FeedbackCreate, request: Request):
+        execute = _lazy("execute")
         request.state.database.write_intent = True
         enforce(engine, "commands", [session_identity(engine, request.cookies.get(cookie_name))],
                 settings.rate_commands_per_minute, 60, "Too many changes in a short time; wait a minute and try again")
@@ -1823,6 +1878,7 @@ def create_app(settings: Settings | None = None, engine=None):
         return s.MAX_CATALOGUE_ROTATIONS if kind == 'rotations' else 2000
 
     def build_list(db, actor, kind, manages, today, people_scope: s.PeopleCatalogueScope = 'active', *, content_stamp=None):
+        from .services.duty_types import visible_type
         from .auth import can_read_catalogue, can_read_rules
         if not can_read_catalogue(actor, kind) and (kind, people_scope) != ('people', 'organisation'):
             return []
@@ -2391,6 +2447,7 @@ def create_app(settings: Settings | None = None, engine=None):
 
     @app.get("/api/catalogues/{kind}/{object_id}/history")
     def catalogue_history(kind: str, object_id: str, request: Request):
+        from .services.duty_types import visible_type
         with transaction(engine) as db:
             actor = actor_for(request, db)
             require_catalogue_read(actor)
@@ -2438,6 +2495,7 @@ def create_app(settings: Settings | None = None, engine=None):
 
     @app.get("/api/review-routes")
     def review_routes(request: Request, limit: int = Query(50, ge=1, le=100), offset: int = Query(0, ge=0)):
+        from .services import reviews
         with transaction(engine) as db:
             actor = actor_for(request, db)
             require_role(actor, *s.TEAM_READER_ROLES)
@@ -2450,6 +2508,8 @@ def create_app(settings: Settings | None = None, engine=None):
 
     @app.get("/api/review-delegations")
     def review_delegations(request: Request):
+        from .services import reviews
+        from .services.access import SWAP_AUTOMATION_ISSUER
         with transaction(engine) as db:
             actor = actor_for(request, db)
             require_role(actor, "admin", "approver", "programme_lead", "auditor")
@@ -2470,6 +2530,7 @@ def create_app(settings: Settings | None = None, engine=None):
     @app.get("/api/self-approval")
     def self_approval(request: Request):
         """The guarded actions (one list, from the service) and every permission that waives them."""
+        from .services import independence
         with transaction(engine) as db:
             actor = actor_for(request, db)
             require_role(actor, "admin", "approver", "programme_lead", "auditor")
@@ -2504,17 +2565,20 @@ def create_app(settings: Settings | None = None, engine=None):
     @app.get("/api/swaps/options")
     def swap_options(request: Request, assignment_id: s.ID | None = None, swap_id: s.ID | None = None,
                      recipient_id: s.ID | None = None, kind: s.SwapKind | None = None):
+        from .services import swaps
         with transaction(engine) as db:
             return swaps.options(db, actor_for(request, db), assignment_id, swap_id, recipient_id, kind)
 
     @app.get("/api/swaps")
     def swap_requests(request: Request, limit: int = Query(50, ge=1, le=100), offset: int = Query(0, ge=0),
                       person_id: s.ID | None = None):
+        from .services import swaps
         with transaction(engine) as db:
             return swaps.list_requests(db, actor_for(request, db), limit, offset, person_id)
 
     @app.get("/api/swaps/{swap_id}")
     def swap_request(swap_id: str, request: Request):
+        from .services import swaps
         with transaction(engine) as db:
             actor = actor_for(request, db)
             row = swaps.get_scoped(db, actor, swap_id)
@@ -2523,11 +2587,13 @@ def create_app(settings: Settings | None = None, engine=None):
 
     @app.get("/api/planner/views")
     def planner_views(request: Request):
+        from .services import planner_tools
         with transaction(engine) as db:
             return planner_tools.list_views(db, actor_for(request, db))
 
     @app.post("/api/planner/staffing-suggestions")
     def staffing_suggestions(value: s.StaffingSuggestionsInput, request: Request):
+        from .services.leave_disclosure import disclose_leave
         from .services.staffing import suggestions
         # Pure candidates need a coherent read, without reserving the department writer.
         reader = engine.execution_options(isolation_level='REPEATABLE READ', postgresql_readonly=True) if engine.dialect.name == 'postgresql' else engine
@@ -2538,6 +2604,7 @@ def create_app(settings: Settings | None = None, engine=None):
 
     @app.post("/api/planner/fill-options", response_model=s.FillOptionsResult, response_model_exclude_unset=True)
     def fill_options(value: s.FillOptionsInput, request: Request, async_options: bool = Query(False)):
+        from .services.leave_disclosure import disclose_leave
         if async_options or 'respond-async' in request.headers.get('prefer', '').lower():
             request.state.database.write_intent = True
             from .services import jobs
@@ -2647,6 +2714,7 @@ def create_app(settings: Settings | None = None, engine=None):
 
     @app.post("/api/planner/issues/replace-preview")
     def issues_replace_preview(value: s.IssuePreviewInput, request: Request):
+        from .services.leave_disclosure import disclose_leave
         from .services.issues import preview
         admit_before_writer(request, csrf=True)
         with transaction(engine, write=True) as db:
@@ -2655,6 +2723,8 @@ def create_app(settings: Settings | None = None, engine=None):
 
     @app.post("/api/planner/why", response_model=s.WhyResult, response_model_exclude_unset=True)
     def planner_why(value: s.WhyInput, request: Request):
+        from .services import planner_tools
+        from .services.leave_disclosure import disclose_leave
         from .services.staffing import prepare_why, why
         postgres = engine.dialect.name == 'postgresql'
         reader = engine.execution_options(isolation_level='REPEATABLE READ', postgresql_readonly=True) if postgres else engine
@@ -2676,6 +2746,8 @@ def create_app(settings: Settings | None = None, engine=None):
 
     @app.post("/api/planner/preview")
     def planner_preview(command: s.Command, request: Request, async_preview: bool = Query(False)):
+        from .services import planner_tools
+        from .services.leave_disclosure import disclose_leave
         from .services import opening_dates
         if opening_dates.is_opening(command):
             # This bounded projection needs neither a queued job nor a rolled-back trial mutation.
@@ -2713,6 +2785,7 @@ def create_app(settings: Settings | None = None, engine=None):
     @app.get("/api/workspaces/{workspace_id}/compare")
     def workspace_comparison(workspace_id: str, other_id: str, request: Request,
                              limit: int = Query(100, ge=1, le=100), offset: int = Query(0, ge=0)):
+        from .services import planner_tools
         with transaction(engine) as db:
             return planner_tools.compare(db, actor_for(request, db), workspace_id, other_id, limit, offset)
 
@@ -2785,6 +2858,7 @@ def create_app(settings: Settings | None = None, engine=None):
 
     @app.get('/api/workspaces/{workspace_id}/publication-audience', response_model=s.PublicationAudiencePreview)
     def workspace_publication_audience(workspace_id: s.ID, request: Request):
+        from .snapshots import publication_snapshot
         from types import SimpleNamespace
         from .services import notification_audience, published_changes
         with transaction(engine) as db:
@@ -2818,6 +2892,8 @@ def create_app(settings: Settings | None = None, engine=None):
                    context_before: s.date | None = None,
                    search_options: s.SearchOptions | None = Depends(parse_search_options)):
 
+        from .services import reviews, schedule
+        from .services.planning import allowed_actions
         with transaction(engine) as db:
             db.info['_request_parents'] = {}
             actor = actor_for(request, db)
@@ -3184,6 +3260,7 @@ def create_app(settings: Settings | None = None, engine=None):
     def shift_rules(workspace_id: str, shift_id: str, request: Request):
         """Which active rules apply to each person on one session, using the validator's own scope test.
         Pass/fail comes from the stored rota check; it is reported as unchecked when that check is stale."""
+        from packages.domain.conditions import active_rules, scope_matches_throughout
         from collections import defaultdict
         from .snapshots import cheap_fingerprints, domain_snapshot, fingerprints, shift_records
         from packages.domain.validation import exception_for, policy_applies, within_dates
@@ -3322,6 +3399,8 @@ def create_app(settings: Settings | None = None, engine=None):
     def closure_proposal(workspace_id: str, request: Request, starts_on: s.date | None = None, ends_on: s.date | None = None):
         """Sessions of a draft whose usual people are all away, to review before one Close (`shift.action` cancel).
         Read only: nothing closes until the planner applies. Leave reasons follow the department's display setting."""
+        from .services import schedule
+        from .services.leave_disclosure import disclose_leave
         from .snapshots import domain_snapshot
         from .services.planning import _department_has_absence_closure_policy, require_open_draft
         from .services.planning_groups import unrestricted
@@ -3373,6 +3452,7 @@ def create_app(settings: Settings | None = None, engine=None):
                                            starts_on: s.date | None = None, ends_on: s.date | None = None,
                                            reason: s.Reason | None = None):
         """Apply policy-gated automatic closures to unlocked draft sessions via the audited command bus."""
+        execute = _lazy("execute")
         request.state.database.write_intent = True
         payload = {"workspace_id": workspace_id}
         if starts_on is not None:
@@ -3398,6 +3478,7 @@ def create_app(settings: Settings | None = None, engine=None):
     def workspace_rule_map(workspace_id: str, request: Request):
         """Which rules touch which sessions, people and days of this rota, and the marks that explain them
         (own numbers, overrides, exceptions, this rota's changes). Unchanged rules, people and sessions: 304."""
+        domain_snapshot = _lazy("domain_snapshot")
         from packages.domain.rule_map import rule_map, short_days
         from packages.domain.rota_summary import normalized_check
         with transaction(engine) as db:
@@ -3555,6 +3636,7 @@ def create_app(settings: Settings | None = None, engine=None):
         ``who`` is the picker value (``person:<id>`` or ``rank:<category id>``); the
         domain layer also accepts comma-separated values for report generation.
         """
+        domain_snapshot = _lazy("domain_snapshot")
         with transaction(engine) as db:
             actor = actor_for(request, db)
             require_role(actor, "coordinator", "approver", "programme_lead", "auditor")
@@ -3617,6 +3699,8 @@ def create_app(settings: Settings | None = None, engine=None):
                           shift_id: list[s.ID] = _edit_shift_id_query,
                           wire: Literal["full", "compact"] | None = None):
         """`part=edit`: of the same days, only what `shift_id` names, with the rota's outline (workspace_detail.edited)."""
+        from .services import workspace_detail
+        from .services.workspace_access import require_read
         from .serialization import _merge_vary, compact_shifts_payload
         from .services.conditional_reads import conditional_json, conditional_response, revision_etag
         from .services.workspace_reads import fast_etag, part_etag
@@ -3745,6 +3829,11 @@ def create_app(settings: Settings | None = None, engine=None):
                       wire: Literal["full", "compact"] | None = None):
         # One snapshot: the ETag, the body and any projection the read stores describe the same committed state,
         # never a tag from before a check and a body (or stored projection) from after it, or the reverse.
+        from .services import approved_rules, reviews, workspace_detail
+        from .services.duty_types import visible_shifts
+        from .services.leave_disclosure import disclose_leave
+        from .services.planning import allowed_actions, edit_availability
+        from .services.workspace_access import require_read
         postgres = engine.dialect.name == 'postgresql'
         reader = engine.execution_options(isolation_level='REPEATABLE READ') if postgres else engine
         wire_mode = _shift_wire_mode(request, wire) if view != 'compact' else 'full'
@@ -3951,6 +4040,8 @@ def create_app(settings: Settings | None = None, engine=None):
                                       "has_quota_report": labels[p.id][1], "archived": archived} for p, archived in rows]}
 
     def public_projection(actor, publication, db, *, qualify_leads=False):
+        from .services.schedule import publication_zone
+        in_force_snapshot = _lazy("in_force_snapshot")
         owner_workspace = db.get(m.Workspace, publication.workspace_id)
         if owner_workspace is not None and owner_workspace.archived_at is not None:
             require(actor.permits(*s.PERMISSIONS['publications.read_team']), 'NOT_FOUND', 'Publication not found', 404)
@@ -4028,6 +4119,7 @@ def create_app(settings: Settings | None = None, engine=None):
 
     @app.get("/api/publications/{publication_id}")
     def get_publication(publication_id: str, request: Request):
+        from .services.leave_disclosure import with_leave_wording
         with duty_reader() as db:
             actor = actor_for(request, db)
             require_role(actor, "staff", *s.PERMISSIONS['publications.read_team'])
@@ -4101,6 +4193,7 @@ def create_app(settings: Settings | None = None, engine=None):
     @app.get("/api/publications/{publication_id}/changes")
     def publication_changes(publication_id: str, request: Request):
         """Days an amendment changed compared with the rota it replaced (for the rota calendar)."""
+        from .services import schedule
         from zoneinfo import ZoneInfo
         from packages.domain.time import aware
         with transaction(engine) as db:
@@ -4150,6 +4243,8 @@ def create_app(settings: Settings | None = None, engine=None):
 
     @app.get("/api/publications/{publication_id}/coverage")
     def coverage(publication_id: str, request: Request, response: Response):
+        from .services import schedule
+        from .services.leave_disclosure import with_leave_wording
         with duty_reader() as db:
             actor = actor_for(request, db)
             require_role(actor, "staff", *s.PERMISSIONS['publications.read_team'])
@@ -4207,6 +4302,8 @@ def create_app(settings: Settings | None = None, engine=None):
                level: s.FixListLevel | None = None,
                remediation_type: s.RemediationType | None = None,
                sort: s.FixListSort = 'priority'):
+        from packages.domain.reports import assignments_csv, calendar, report_csv, workload
+        in_force_snapshot = _lazy("in_force_snapshot")
         limit_exports(request)
         if format in {"diagnostics_csv", "diagnostics_xlsx", "diagnostics_html"}:
             from .services.schedule_export import publication_diagnostics_export
@@ -4398,6 +4495,7 @@ def create_app(settings: Settings | None = None, engine=None):
 
     @app.get("/api/requests")
     def requests_list(request: Request, status: str | None = Query(None, pattern="^(submitted|approved|rejected|withdrawn|unresolved|retired)$")):
+        from .services import availability
         with transaction(engine) as db:
             actor = actor_for(request, db)
             return availability.list_requests(db, actor, status)
@@ -4415,6 +4513,7 @@ def create_app(settings: Settings | None = None, engine=None):
                       decided: bool = False, for_me: bool = False,
                      collection_filter: s.CollectionFilter = Depends(parse_collection_filter("requests"))):
         """The Requests page: leave, unavailability, weekly patterns, preferences and swaps in one paged list (or one with its history)."""
+        from .services import availability
         people = person_ids.split(",") if person_ids else ()
         require(len(people) <= 500 and all(re.fullmatch(r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}", pid) for pid in people),
                 "INVALID_FILTER", "Choose up to 500 valid people", 422)
@@ -4455,6 +4554,7 @@ def create_app(settings: Settings | None = None, engine=None):
 
     @app.get("/api/availability", response_model=s.AvailabilityList)
     def availability_list(request: Request, start: date, end: date):
+        from .services import availability
         with transaction(engine) as db:
             return availability.list_for_window(db, actor_for(request, db), start, end)
 
@@ -4528,6 +4628,7 @@ def create_app(settings: Settings | None = None, engine=None):
 
     @app.get("/api/policies/capabilities")
     def policy_capabilities(request: Request):
+        from packages.domain.solver_rules import capability_catalogue
         with transaction(engine) as db:
             actor = actor_for(request, db)
             require_catalogue_read(actor, 'policies')
@@ -4535,6 +4636,7 @@ def create_app(settings: Settings | None = None, engine=None):
 
     @app.post("/api/policies/check")
     def policy_check(body: dict, request: Request):
+        from .services.policies import check_policy
         with transaction(engine) as db:
             actor = actor_for(request, db)
             require_catalogue_read(actor, 'policies')
@@ -4563,6 +4665,7 @@ def create_app(settings: Settings | None = None, engine=None):
     @app.get("/api/policies/groups")
     def policy_groups(request: Request):
         """Near-duplicate per-person rules that can become rule templates (a preview; nothing is saved)."""
+        from .services.policies import duplicate_groups
         with transaction(engine) as db:
             actor = actor_for(request, db)
             require_catalogue_read(actor, 'policies')
@@ -4673,6 +4776,7 @@ def create_app(settings: Settings | None = None, engine=None):
 
     @app.get('/api/requests/{request_id}/leave-balances', response_model=list[s.LeaveBalance])
     def request_leave_balances(request_id: s.ID, request: Request):
+        from .services import availability
         from .services import leave_balances
         with transaction(engine) as db:
             actor = actor_for(request, db)
@@ -4778,6 +4882,7 @@ def create_app(settings: Settings | None = None, engine=None):
         """Which rule applies to a person on a day, the number they get, and why. `partial`: rather a part, with the rules
         that could not be worked out by name, than a refusal. `days`: instead, which lines hold on each of so many days from
         `day` on, in one answer."""
+        from .services.policies import rules_for_person, week_for_person
         from .services import independence
         with transaction(engine) as db:
             actor = actor_for(request, db)
@@ -4800,6 +4905,7 @@ def create_app(settings: Settings | None = None, engine=None):
                            starts_on: s.date | None = None, ends_on: s.date | None = None, details: bool = False,
                            policy_id: str | None = None, line_id: str | None = None):
         """How many people each active or proposed rule reaches on a day (today by default): {rule id: count}."""
+        from .services.policies import policy_reach
         from .services import independence
         with transaction(engine) as db:
             actor = actor_for(request, db)
@@ -4864,6 +4970,7 @@ def create_app(settings: Settings | None = None, engine=None):
     def impact(policy_id: str, request: Request):
         """What this rule changes in the rotas being planned. For a retired rule: as restoring it would leave them (in
         force or not, as approved before its retirement, and without the versions the restore retires again)."""
+        policy_impact = _lazy("policy_impact")
         from .services.policies import restoration
         with transaction(engine) as db:
             actor = actor_for(request, db)
@@ -4946,6 +5053,7 @@ def create_app(settings: Settings | None = None, engine=None):
 
     @app.get("/api/series/{series_id}/preview", response_model=s.SeriesOverlapPreview)
     def recurrence_preview(series_id: str, request: Request):
+        from packages.domain.recurrence import stored_series_definition
         with transaction(engine) as db:
             actor = actor_for(request, db)
             require_role(actor, "admin", "coordinator", "approver")
@@ -5014,11 +5122,13 @@ def create_app(settings: Settings | None = None, engine=None):
 
     @app.get("/api/availability-patterns")
     def availability_pattern_list(request: Request):
+        from .services import availability_patterns
         with transaction(engine) as db:
             return availability_patterns.list_patterns(db, actor_for(request, db))
 
     @app.get("/api/table-views")
     def table_view_list(request: Request, table: str):
+        from .services import table_views
         require(bool(re.fullmatch(r"[a-z0-9_-]{1,60}", table)), "INVALID_TABLE", "Unknown list")
         with transaction(engine) as db:
             return table_views.list_views(db, actor_for(request, db), table)
@@ -5043,6 +5153,11 @@ def create_app(settings: Settings | None = None, engine=None):
                   limit: int = Query(100, ge=1, le=100), offset: int = Query(0, ge=0, le=1_000_000),
                   undo_revision: int | None = Query(None, ge=1)):
         # The toolbar's target and the draft revision must come from one snapshot.
+        from .services import operations as service_operations
+        from .services.job_slots import expired_validation, reported_job_status
+        from .services.planning import edit_availability
+        from packages.domain.generation import MANIFEST
+        from packages.domain.solver_rules import generation_manifest
         postgres = engine.dialect.name == 'postgresql'
         reuse_stamp = bool(request.headers.getlist('if-none-match'))
         consistent = undo_revision is not None or reuse_stamp
@@ -5190,6 +5305,7 @@ def create_app(settings: Settings | None = None, engine=None):
     @app.get('/api/jobs/{job_id}/input-changes')
     def job_input_changes(job_id: str, request: Request, limit: int = Query(100, ge=1, le=100),
                           offset: int = Query(0, ge=0, le=1_000_000)):
+        domain_snapshot = _lazy("domain_snapshot")
         with transaction(engine) as db:
             actor = actor_for(request, db)
             require_role(actor, 'coordinator')
@@ -5223,6 +5339,8 @@ def create_app(settings: Settings | None = None, engine=None):
 
     @app.get('/api/jobs/{job_id}/status')
     def job_status(job_id: str, request: Request, events: bool = False):
+        from .services.job_slots import expired_validation
+        from .services.leave_disclosure import disclose_leave
         with transaction(engine) as db:
             actor = actor_for(request, db)
             from .services.job_reads import (complete_validation_delta, current_source_digest,
@@ -5296,6 +5414,9 @@ def create_app(settings: Settings | None = None, engine=None):
 
     @app.get("/api/jobs/{job_id}")
     def job_detail(job_id: str, request: Request, full: bool = False):
+        from .services.job_slots import expired_validation
+        from .services.leave_disclosure import disclose_leave
+        from .snapshots import snapshot_hash
         with transaction(engine) as db:
             actor = actor_for(request, db)
             from .services.job_reads import (current_source_digest, full_job_result, generation_currency,
@@ -5447,6 +5568,7 @@ def create_app(settings: Settings | None = None, engine=None):
                      limit: int = Query(50, ge=1, le=100), phase: str | None = None,
                      diagnostic_index: int | None = Query(None, ge=0), shift_id: str | None = None,
                      identity: str | None = Query(None, max_length=64)):
+        from .services.leave_disclosure import disclose_leave
         with transaction(engine) as db:
             actor = actor_for(request, db)
             from .services.job_reads import evidence_page
@@ -5496,6 +5618,7 @@ def create_app(settings: Settings | None = None, engine=None):
         return actor
 
     def score_mutation(request, command, files):
+        execute = _lazy("execute")
         enforce(engine, "commands", [session_identity(engine, request.cookies.get(cookie_name))],
                 settings.rate_commands_per_minute, 60, "Too many changes; wait a minute and try again")
         command = command.model_copy(update={'payload': {**command.payload, 'files': [
@@ -5741,6 +5864,8 @@ def create_app(settings: Settings | None = None, engine=None):
 
     @app.get("/api/access")
     def access_list(request: Request):
+        from .services import auth_configuration
+        from .services.access import SWAP_AUTOMATION_ISSUER
         with transaction(engine) as db:
             actor = actor_for(request, db)
             require_role(actor, "admin", *s.PERMISSIONS["access.system_roles"], *s.PERMISSIONS["access.installation_admin"])
@@ -6168,6 +6293,7 @@ def create_app(settings: Settings | None = None, engine=None):
     def operations(request: Request, offset: int = 0, state: str | None = Query(None, max_length=200),
                    kind: str | None = Query(None, max_length=2000), q: str | None = Query(None, max_length=200),
                    collection_filter: s.CollectionFilter = Depends(parse_collection_filter("operations"))):
+        from .services import operations as service_operations
         with transaction(engine) as db:
             actor = actor_for(request, db)
             return service_operations.observe(db, actor, engine.dialect.name, settings.environment, offset, state, kind, q,
@@ -6175,11 +6301,13 @@ def create_app(settings: Settings | None = None, engine=None):
 
     @app.get("/api/system/monitor-integration", response_model=s.MonitorIntegrationStatus)
     def monitor_integration(request: Request):
+        from .services import monitors
         with transaction(engine) as db:
             return monitors.integration(db, actor_for(request, db))
 
     @app.put("/api/system/monitor-integration", response_model=s.MonitorTokenResult, response_model_exclude_none=True)
     def change_monitor_integration(data: s.MonitorTokenInput, request: Request):
+        from .services import monitors
         request.state.database.write_intent = True
         enforce(engine, "commands", [session_identity(engine, request.cookies.get(cookie_name))],
                 settings.rate_commands_per_minute, 60, "Too many changes; wait a minute and try again")
@@ -6191,6 +6319,7 @@ def create_app(settings: Settings | None = None, engine=None):
 
     @app.post("/api/system/monitor-events", response_model=s.MonitorEventReceipt)
     async def receive_monitor_event(request: Request):
+        from .services import monitors
         request.state.database.write_intent = True
         raw = await request.body()
 
@@ -6211,17 +6340,20 @@ def create_app(settings: Settings | None = None, engine=None):
 
     @app.get("/api/system/monitor-events", response_model=s.MonitorEventList)
     def monitor_events(request: Request, offset: int = Query(0, ge=0, le=1_000_000)):
+        from .services import monitors
         with transaction(engine) as db:
             return monitors.incidents(db, actor_for(request, db), offset)
 
     @app.get("/api/system/status-files", response_model=s.SystemStatusFiles)
     def system_status_files(request: Request, lines: int = Query(50, ge=1, le=s.MONITOR_LIMITS["alert_lines"])):
+        from .services import monitors
         with transaction(engine) as db:
             actor = actor_for(request, db)
         return monitors.status_files(actor, settings.status_directory, lines)
 
     @app.get("/api/system/auth-summary", response_model=s.AuthLoginSummary)
     def system_auth_summary(request: Request):
+        from .services import operations as service_operations
         with transaction(engine) as db:
             return service_operations.auth_summary(db, actor_for(request, db))
 
@@ -6271,6 +6403,7 @@ def create_app(settings: Settings | None = None, engine=None):
     def audit_query(db, actor, f, *, ids_only=False):
         """The matching events. `ids_only` is for choosing a page of them (then read with chosen_audit_events): it leaves
         out the shown reason unless a search, condition or sort reads it, so its order follows the newest-first index."""
+        from .services import collection_filters
         from datetime import datetime, time as clock, timedelta, timezone
         from zoneinfo import ZoneInfo
         from .services import audit_log
@@ -6321,6 +6454,7 @@ def create_app(settings: Settings | None = None, engine=None):
               before_at: s.datetime | None = None, before_id: s.ID | None = None,
               fold: bool = False, cursor: str | None = Query(None, max_length=1000),
               run_id: str | None = Query(None, max_length=1000), f: dict = Depends(audit_filters)):
+        from .services.access import SWAP_AUTOMATION_ISSUER
         from .services import audit_log
         require(0 <= offset <= 1_000_000, "INVALID_OFFSET", "Invalid pagination offset")
         require((before_at is None) == (before_id is None), 'INVALID_CURSOR', 'Use both cursor fields')
@@ -6546,6 +6680,8 @@ def create_app(settings: Settings | None = None, engine=None):
 
     @app.post("/api/commands")
     async def command_endpoint(command: s.Command, request: Request):
+        from .commands import command_deadline, logged_command_kind
+        execute = _lazy("execute")
         request.state.database.write_intent = True
         require(command.kind not in {'score_import.upload', 'score_import.add_files', 'score_check.upload'},
                 'UPLOAD_MULTIPART', 'Upload files through the multipart import endpoints')
@@ -6823,6 +6959,7 @@ def create_app(settings: Settings | None = None, engine=None):
     @app.get("/api/commands/{operation_key}")
     def command_status(operation_key: str, request: Request):
         # One consistent snapshot: the receipt, the reader's authority and any seats projected from it.
+        from .commands import authorize_receipt, receipt_result
         with duty_reader() as db:
             actor = actor_for(request, db)
             receipt = db.scalar(select(m.CommandReceipt).where(m.CommandReceipt.key == operation_key,
@@ -6835,6 +6972,8 @@ def create_app(settings: Settings | None = None, engine=None):
 
     @app.get("/api/contracts")
     def contracts(request: Request):
+        from .commands import command_roles
+        from packages.domain.generation import MANIFEST
         from .services.bulk_selection import collection_readers
         with transaction(engine) as db:
             actor_for(request, db)
@@ -6972,6 +7111,7 @@ def create_app(settings: Settings | None = None, engine=None):
             and (web_v2 / "index.html").is_file()
             and request.cookies.get(cookie_name)
         ):
+            from .services.feature_flags import is_feature_enabled
             try:
                 with transaction(engine) as db:
                     actor = authenticate(
@@ -7066,8 +7206,60 @@ def create_app(settings: Settings | None = None, engine=None):
         response.headers["Cache-Control"] = "no-store"
         return response
 
-    agent_transport.register(app)
-    agent_oauth.register(app, actor_for, admit_before_writer, peer_key)
+    app.state.agent_backend = None
+    if settings.agent_clients_file:
+        from .services import agent_clients
+        app.state.agent_clients = agent_clients.registered_clients(settings.agent_clients_file)
+    else:
+        app.state.agent_clients = {}
+
+    agent_handler = None
+
+    async def agent_endpoint(request: Request):
+        nonlocal agent_handler
+        if not app.state.settings.agent_access_enabled:
+            return Response(status_code=404)
+        if agent_handler is None:
+            from . import agent_transport
+            agent_handler = agent_transport.make_endpoint(app)
+        return await agent_handler(request)
+
+    app.add_api_route(AGENT_PATH, agent_endpoint, methods=["POST", "GET", "DELETE"], include_in_schema=False)
+
+    oauth_handlers = None
+
+    def oauth_handler(name):
+        nonlocal oauth_handlers
+        if oauth_handlers is None:
+            from .services import agent_oauth
+            oauth_handlers = agent_oauth.make_handlers(app, actor_for, admit_before_writer, peer_key)
+        return oauth_handlers[name]
+
+    @app.get(OAUTH_SERVER_METADATA_PATH)
+    def authorization_server():
+        return oauth_handler("authorization_server")()
+
+    @app.get(OAUTH_RESOURCE_METADATA_PATH)
+    @app.get(OAUTH_RESOURCE_METADATA_PATH + AGENT_PATH)
+    def protected_resource():
+        return oauth_handler("protected_resource")()
+
+    @app.get(OAUTH_AUTHORIZE_PATH)
+    def authorize(request: Request):
+        return oauth_handler("authorize")(request)
+
+    @app.get("/api/agent-consents/{consent_id}", response_model=s.AgentConsentDetails)
+    def consent_details(consent_id: s.ID, request: Request):
+        return oauth_handler("consent_details")(consent_id, request)
+
+    @app.post("/api/agent-consents/{consent_id}", response_model=s.AgentConsentResult)
+    def decide_consent(consent_id: s.ID, value: s.AgentConsentDecision, request: Request):
+        return oauth_handler("decide_consent")(consent_id, value, request)
+
+    @app.post(OAUTH_TOKEN_PATH)
+    async def token(request: Request):
+        return await oauth_handler("token")(request)
+
     return app
 
 

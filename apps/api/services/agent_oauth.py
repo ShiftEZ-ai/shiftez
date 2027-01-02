@@ -15,16 +15,19 @@ from apps.api.db import transaction
 from apps.api.errors import Problem, require
 from apps.api.rate_limit import enforce
 from packages.contracts import schemas as s
-from packages.contracts.agent_access import AGENT_PATH, EMPLOYEE_READ
+from packages.contracts.agent_access import (
+    AGENT_PATH,
+    EMPLOYEE_READ,
+    OAUTH_AUTHORIZE_PATH as AUTHORIZE,
+    OAUTH_RESOURCE_METADATA_PATH as RESOURCE_METADATA,
+    OAUTH_SERVER_METADATA_PATH as SERVER_METADATA,
+    OAUTH_TOKEN_PATH as TOKEN,
+)
 from . import agent_clients, agent_tokens
 from .agent_grants import lock_agent_identity
 from .people import active_people_on
 
 
-AUTHORIZE = "/oauth/authorize"
-TOKEN = "/oauth/token"
-RESOURCE_METADATA = "/.well-known/oauth-protected-resource"
-SERVER_METADATA = "/.well-known/oauth-authorization-server"
 CONSENT_HASH = "#agent-consent"
 PREAUTH_QUERY = "agent_authorize"
 SCOPES = (EMPLOYEE_READ,)
@@ -172,10 +175,7 @@ def _exchange(app, values, correlation_id):
     return _oauth_error("invalid_grant")
 
 
-def register(app, actor_for, admit_before_writer, peer_key):
-    app.state.agent_clients = agent_clients.registered_clients(app.state.settings.agent_clients_file)
-
-    @app.get(SERVER_METADATA)
+def make_handlers(app, actor_for, admit_before_writer, peer_key):
     def authorization_server():
         settings = app.state.settings
         _available(settings)
@@ -186,15 +186,12 @@ def register(app, actor_for, admit_before_writer, peer_key):
                 "client_id_metadata_document_supported": True, "authorization_response_iss_parameter_supported": True,
                 "scopes_supported": SCOPES}
 
-    @app.get(RESOURCE_METADATA)
-    @app.get(RESOURCE_METADATA + AGENT_PATH)
     def protected_resource():
         settings = app.state.settings
         _available(settings)
         return {"resource": resource_url(settings), "authorization_servers": [settings.public_origin],
                 "scopes_supported": SCOPES, "bearer_methods_supported": ["header"]}
 
-    @app.get(AUTHORIZE)
     def authorize(request: Request):
         settings, engine = app.state.settings, app.state.engine
         _available(settings)
@@ -251,7 +248,6 @@ def register(app, actor_for, admit_before_writer, peer_key):
             return _consenting_error(problem, values)
         return RedirectResponse(location, status_code=303)
 
-    @app.get("/api/agent-consents/{consent_id}", response_model=s.AgentConsentDetails)
     def consent_details(consent_id: s.ID, request: Request):
         settings = app.state.settings
         _available(settings)
@@ -266,7 +262,6 @@ def register(app, actor_for, admit_before_writer, peer_key):
                     "redirect_host": host, "redirect_loopback": agent_clients.loopback(host),
                     "scopes": consent.scopes, "department_name": department.name, "display_name": identity.display_name}
 
-    @app.post("/api/agent-consents/{consent_id}", response_model=s.AgentConsentResult)
     def decide_consent(consent_id: s.ID, value: s.AgentConsentDecision, request: Request):
         settings, engine = app.state.settings, app.state.engine
         _available(settings)
@@ -294,7 +289,6 @@ def register(app, actor_for, admit_before_writer, peer_key):
                       if value.allow else {"error": "access_denied"})
             return {"redirect_to": _redirect(consent.redirect_uri, consent.state, settings, **result)}
 
-    @app.post(TOKEN)
     async def token(request: Request):
         _available(app.state.settings)
         try:
@@ -324,3 +318,26 @@ def register(app, actor_for, admit_before_writer, peer_key):
             if problem.code == "INVALID_SCOPE":
                 return _oauth_error("invalid_scope")
             raise
+
+    return {
+        "authorization_server": authorization_server,
+        "protected_resource": protected_resource,
+        "authorize": authorize,
+        "consent_details": consent_details,
+        "decide_consent": decide_consent,
+        "token": token,
+    }
+
+
+def register(app, actor_for, admit_before_writer, peer_key):
+    app.state.agent_clients = agent_clients.registered_clients(app.state.settings.agent_clients_file)
+    handlers = make_handlers(app, actor_for, admit_before_writer, peer_key)
+    app.add_api_route(SERVER_METADATA, handlers["authorization_server"], methods=["GET"])
+    app.add_api_route(RESOURCE_METADATA + AGENT_PATH, handlers["protected_resource"], methods=["GET"])
+    app.add_api_route(RESOURCE_METADATA, handlers["protected_resource"], methods=["GET"])
+    app.add_api_route(AUTHORIZE, handlers["authorize"], methods=["GET"])
+    app.add_api_route("/api/agent-consents/{consent_id}", handlers["consent_details"], methods=["GET"],
+                      response_model=s.AgentConsentDetails)
+    app.add_api_route("/api/agent-consents/{consent_id}", handlers["decide_consent"], methods=["POST"],
+                      response_model=s.AgentConsentResult)
+    app.add_api_route(TOKEN, handlers["token"], methods=["POST"])

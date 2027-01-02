@@ -14,6 +14,7 @@ number of times however many rows and drafts it covers.
 Synthetic people and records only."""
 from contextlib import contextmanager
 from copy import deepcopy
+from datetime import timedelta
 import json
 import re
 from uuid import NAMESPACE_URL, uuid4, uuid5
@@ -22,11 +23,13 @@ import pytest
 from sqlalchemy import delete, event, select
 from sqlalchemy.engine import make_url
 
-from apps.api import live, models as m
+from apps.api import auth, live, models as m, session_activity
 from apps.api.auth import Actor
 from apps.api.db import transaction
 from apps.api.services import planning
 from apps.api.services.issues import issue_key, stored_findings
+from . import once_a_minute
+from .clock_support import freeze_clock
 from .test_bulk import REASON as BULK_REASON, preview as bulk_preview
 from .test_bulk_nested_limits import limits
 from .test_resolve_issues import (_build_leave_rota, _resolve_issues_pg_pool, _resolve_issues_sqlite_pool, issues,
@@ -661,18 +664,19 @@ def observe(monkeypatch, *, decide=None):
 
 @contextmanager
 def selects(h):
-    """SELECT statements by each table they read, counted once per statement."""
+    """SELECT statements by each table they read, counted once per statement, excluding at most one once-a-minute
+    session-activity or rate-limit housekeeping write per request (`once_a_minute`)."""
     counts = {}
 
     def count(conn, cursor, statement, parameters, context, executemany):
         if statement.lstrip().upper().startswith(('SELECT', 'WITH')):
             for table in set(SELECTED.findall(statement)):
                 counts[table] = counts.get(table, 0) + 1
-    event.listen(h.app.state.engine, 'before_cursor_execute', count)
+    once_a_minute.listen(h.app.state.engine, count)
     try:
         yield counts
     finally:
-        event.remove(h.app.state.engine, 'before_cursor_execute', count)
+        once_a_minute.remove(h.app.state.engine, count)
 
 
 def added(before, after, table):
@@ -2560,3 +2564,59 @@ def test_writer_stamping_replay_and_receipt_reads_stay_bounded_across_rows_stage
             loaded = large_read['loads'] - small_read['loads'] if table == m.BulkStaged.__tablename__ else 0
             assert large_read['all'].get(table, 0) <= small_read['all'].get(table, 0) + checked + loaded, (
                 read, table, measured)
+
+
+def _age_session_activity(h, client, last_active_at):
+    token = client.cookies.get('rota_session')
+    assert token
+    with transaction(h.app.state.engine, write=True) as db:
+        session = db.scalar(select(m.Session).where(m.Session.token_hash == auth.digest(token)))
+        assert session is not None
+        session.last_active_at = last_active_at
+        session_id = session.id
+    with h.app.state.engine.begin() as conn:
+        marks = session_activity.table(conn)
+        conn.execute(delete(marks).where(marks.c.session_id == session_id))
+
+
+@pytest.mark.parametrize('h', ['sqlite', POSTGRES], indirect=True)
+def test_replay_and_receipt_select_counts_stay_stable_when_session_activity_is_due(h, monkeypatch):
+    """A slow runner can cross the one-minute session-activity threshold between a command and its replay or receipt
+    read (`apps/api/auth.py`). `selects(h)` must report identical per-table SELECT counts whether that once-a-minute
+    housekeeping write fires or not, while proving the activity write genuinely ran on the due requests."""
+    _, _, _, _, _, command = bulk_resolution(h, 'remove')
+    client = h.client('coordinator')
+    moment = freeze_clock(monkeypatch)
+    # Force the initial command to refresh both `last_active_at` and `expires_at` at `moment`.
+    _age_session_activity(h, client, moment - timedelta(minutes=2))
+    key = str(uuid4())
+    initial = client.post('/api/commands', headers={'idempotency-key': key}, json=command)
+    assert initial.status_code == 200, initial.text
+
+    def measure(read):
+        raw = {}
+
+        def count_raw(_conn, _cursor, statement, _parameters, _context, _executemany):
+            if statement.lstrip().upper().startswith(('SELECT', 'WITH')):
+                for table in set(SELECTED.findall(statement)):
+                    raw[table] = raw.get(table, 0) + 1
+
+        event.listen(h.app.state.engine, 'before_cursor_execute', count_raw)
+        try:
+            with selects(h) as counts:
+                reply = (client.post('/api/commands', headers={'idempotency-key': key}, json=command)
+                         if read == 'replay' else client.get(f'/api/commands/{key}'))
+        finally:
+            event.remove(h.app.state.engine, 'before_cursor_execute', count_raw)
+        assert reply.status_code == 200, (read, reply.text)
+        return dict(counts), raw
+
+    baseline = {read: measure(read) for read in ('replay', 'receipt')}
+    for read in ('replay', 'receipt'):
+        _age_session_activity(h, client, moment - timedelta(minutes=2))
+        due_counts, due_raw = measure(read)
+        base_counts, base_raw = baseline[read]
+        # Non-vacuous proof: the once-a-minute activity write actually ran on the due request.
+        for table in ('sessions', 'identities', 'departments', 'organisations'):
+            assert due_raw[table] > base_raw[table], (read, table, due_raw, base_raw)
+        assert due_counts == base_counts, (read, due_counts, base_counts)

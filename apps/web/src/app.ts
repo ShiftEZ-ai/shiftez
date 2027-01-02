@@ -12908,7 +12908,27 @@ async function inspectSchedulingJob(job:Row){const [{job:result}]=await Promise.
       close();proposal=null;await refresh();};
     const applyChosen=button('Apply chosen',()=>applyJob([...pickAdd].map(Number),[...pickRemove].map(k=>Number(k.slice(1)))),'secondary');
     const selectionHint=el('p',{class:'hint',role:'status'});
-    const incompleteNow=()=>[...pickAdd].some(k=>{const a=additions[Number(k)];return removals.some((x:Row,i:number)=>x.shift_id===a.shift_id&&x.person_id===a.participant.person_id&&!pickRemove.has('r'+i));});
+    // The proposal is fixed for this dialog. Any selected addition needs every removal for that shift and person.
+    type Replacement={add:string[];remove:string[]};
+    const replacementGroups:Replacement[]=[];
+    if(editable&&additions.length&&removals.length){
+      const byShift=new Map<string,Map<string,Replacement>>();
+      removals.forEach(({shift_id,person_id},i)=>{
+        let people=byShift.get(shift_id);
+        if(!people){people=new Map();byShift.set(shift_id,people);}
+        let group=people.get(person_id);
+        if(!group){group={add:[],remove:[]};people.set(person_id,group);}
+        group.remove.push('r'+i);
+      });
+      additions.forEach(({shift_id,participant},i)=>{
+        const group=byShift.get(shift_id)?.get(participant.person_id);
+        if(!group)return;
+        if(!group.add.length)replacementGroups.push(group);
+        group.add.push(String(i));
+      });
+    }
+    const incompleteNow=()=>pickAdd.size>0&&pickRemove.size!==removals.length&&replacementGroups.some(group=>
+      group.remove.some(key=>!pickRemove.has(key))&&group.add.some(key=>pickAdd.has(key)));
     // The later draft check sends what Apply would: nothing chosen or a half replacement cannot be checked; all is absent.
     const chosen=():Chosen|null=>{const n=pickAdd.size+pickRemove.size;if(!n||incompleteNow())return null;
       return n===total?undefined:{addition_indexes:[...pickAdd].map(Number),removal_indexes:[...pickRemove].map(k=>Number(k.slice(1)))};};

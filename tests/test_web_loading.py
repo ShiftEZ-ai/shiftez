@@ -80,12 +80,18 @@ def test_static_start_up_wait_keeps_the_shared_timing():
     assert 'Taking longer than usual' not in loading + startup  # DL-045 retired those words
 
 
-def test_start_up_clock_matches_the_shared_clock(client_modules):
-    """The bundler puts loading_clock.ts into the classic start-up script. Here its compiled source goes in by hand."""
+def startup_script(client_modules):
+    """Inline the classic script's two dependency-free modules as the bundler does."""
     startup = (client_modules / 'startup.js').read_text(encoding='utf-8')
-    clock = (client_modules / 'loading_clock.js').read_text(encoding='utf-8').replace('export const', 'const')
-    startup, imports = re.subn(r"^import \{ loadingClock \} from './loading_clock\.js';$", lambda _: clock, startup, flags=re.M)
-    assert imports == 1
+    for module in ('loading_clock', 'boot_reads'):
+        code = (client_modules / f'{module}.js').read_text(encoding='utf-8').replace('export const', 'const')
+        startup, imports = re.subn(rf"^import .* from './{module}\.js';$", lambda _: code, startup, flags=re.M)
+        assert imports == 1
+    return startup
+
+
+def test_start_up_clock_matches_the_shared_clock(client_modules):
+    startup = startup_script(client_modules)
     live = client_modules / 'loading.js'
     script = (f"const m=await import({json.dumps(live.as_uri())});"
               "const {runInNewContext}=await import('node:vm');"

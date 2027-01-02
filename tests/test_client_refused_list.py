@@ -139,6 +139,7 @@ def test_shared_lists_go_from_memory_only_when_refused_and_are_asked_for_by_thos
     parts = [cut(source, rf'\n({name}.*?\n\}})\n') for name in (r'async function loadCatalogues\(', r'async function loadLists\(')]
     parts.append(cut(source, r'\n(const leaveTypesRead = .*?;)\n(?:async )?function'))
     got = node(f"const {{ApiError,notReadable}}=await import({json.dumps((client_modules / 'api.js').as_uri())});"
+               f"const {{cataloguePath}}=await import({json.dumps((client_modules / 'boot_reads.js').as_uri())});"
                f"const {{hasAccess,CAPABILITY}}=await import({json.dumps((client_modules / 'dom.js').as_uri())});" + r"""
 const LIST_ROLES=[CAPABILITY.ADMIN,CAPABILITY.COORDINATOR,CAPABILITY.APPROVER,CAPABILITY.CREDENTIALER,CAPABILITY.AUDITOR,CAPABILITY.PROGRAMME_LEAD];
 let me,catalogueReads=0,catalogueApplied=0,catalogueDirty=0,catalogueClean=0,catalogues,retiredRules,effectiveSources,retiredVisit=0,asked,answers;

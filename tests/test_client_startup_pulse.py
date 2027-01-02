@@ -8,52 +8,132 @@ from pathlib import Path
 
 import pytest
 
+from packages.contracts.schemas import PERMISSIONS
+
 from .test_client_app_fragments import cut, live_state, node
 from .test_client_rota_visit import access_rule, node as run_modules
+from .test_web_loading import startup_script
 
 
-def startup_run(client_modules, *, roles, stored=None):
-    startup = (client_modules / "startup.js").read_text(encoding="utf-8")
-    startup = re.sub(r"import \{\s*loadingClock\s*\} from './loading_clock\.js';", "", startup)
+def startup_run(client_modules, *, roles, stored=None, case="/", after=None):
+    permissions = [name for name, allowed in PERMISSIONS.items() if set(roles).intersection(allowed)]
     script = f"""
 const {{runInNewContext}} = await import('node:vm');
-const source = {json.dumps(startup)};
-const roles = {json.dumps(roles)};
-const calls = [];
+const source = {json.dumps(startup_script(client_modules))};
+const roles = {json.dumps(roles)}, permissions = {json.dumps(permissions)}, scenario = {json.dumps(case)};
 const store = new Map({json.dumps(list((stored or {}).items()))});
-const response = (path) => {{
-  const body = path === '/api/me'
-    ? {{identity_id:'id', department:{{id:'dept'}}, roles}}
-    : path === '/api/pulse' ? {{activity:1, roles}} : {{}};
-  return {{ok:true, status:200, clone(){{return this;}}, json:async()=>body, text:async()=>JSON.stringify(body)}};
-}};
-const document = {{
-  cookie: 'rota_csrf=synthetic', readyState: 'complete', currentScript: {{src:'https://rota.test/assets/v/startup.js'}},
-  documentElement: {{classList: {{add(){{}}, remove(){{}}}}}},
-  head: {{append(){{}}}},
-  querySelector(selector) {{
-    if (selector === 'meta[name=rota-app]') return {{content:'app.js'}};
-    if (selector === 'link[rel=icon]') return {{href:'/bundled.png'}};
+""" + r"""
+const calls = [], held = Promise.withResolvers(), settle = () => new Promise(resolve=>setImmediate(resolve));
+const me = {identity_id:'id', department:{id:'dept'}, roles, permissions, support:null};
+const live = {activity:1, roles, department_id:'dept'};
+if(scenario==='support')me.support={expires_at:'later'};
+if(scenario==='restricted')me.permissions=['membership.create'];
+if(scenario==='malformed')me.permissions=permissions.join(',');
+if(scenario==='lost')live.roles=['staff'];
+if(scenario==='moved')live.department_id='other';
+const fetch = async (path,options) => {
+  calls.push({path,options});
+  if(path===(scenario==='pulse first'?'/api/me':'/api/pulse'))await held.promise;
+  if(scenario==='network'&&path==='/api/pulse')throw new TypeError('offline');
+  if(path.startsWith('/api/catalogues')){
+    if(scenario==='offline')throw new TypeError('offline');
+    if(scenario==='denied')return Response.json({error:{code:'FORBIDDEN',message:'Denied'}},{status:403});
+  }
+  const headers=path==='/api/me'&&scenario!=='unbound'?{'X-Session-Id':'original'}:{};
+  const status=scenario===path?403:200;
+  return Response.json(path==='/api/me'?me:path==='/api/pulse'?live:{people:[{id:'early'}]}, {headers,status});
+};
+const document = {
+  cookie: scenario==='signed out'?'':'rota_csrf=synthetic', readyState: 'complete', currentScript: {src:'https://rota.test/assets/v/startup.js'},
+  documentElement: {classList: {add(){}, remove(){}}},
+  head: {append(){}},
+  querySelector(selector) {
+    if (selector === 'meta[name=rota-app]') return {content:'app.js'};
+    if (selector === 'link[rel=icon]') return {href:'/bundled.png'};
     return null;
-  }}, querySelectorAll() {{return []; }}, addEventListener() {{}}, createElement() {{
-    return {{setAttribute(){{}}, addEventListener(){{}}, classList:{{add(){{}},remove(){{}}}}, append(){{}}}};
-  }}
-}};
-const world = {{document, location:{{pathname:'/',hash:''}}, localStorage:{{
+  }, querySelectorAll() {return []; }, addEventListener() {}, createElement() {
+    return {setAttribute(){}, addEventListener(){}, classList:{add(){},remove(){}}, append(){}};
+  }
+};
+const origin='https://rota.test';
+const address=scenario.startsWith('/')&&!scenario.startsWith('/api/')?scenario:scenario==='arrived'?'/#inbox':'/#home';
+const world = {document, location:new URL(address,origin), localStorage:{
   getItem:key=>store.get(key) ?? null, setItem:(key,value)=>store.set(key,String(value)), removeItem:key=>store.delete(key)
-}}, fetch:async path=>{{calls.push(String(path)); return path === '/api/branding' ? response(path) : response(path);}},
-  Image:class {{ constructor(){{this.src='';}} decode(){{return Promise.resolve();}} }},
-  AbortController, setTimeout:()=>0, clearTimeout(){{}}, setInterval:()=>0, clearInterval(){{}},
-  console, URL, URLSearchParams, Promise, Date, performance:{{now:()=>0}}
-}};
+}, fetch,
+  Image:class { constructor(){this.src='';} decode(){return Promise.resolve();} },
+  AbortController, setTimeout:()=>0, clearTimeout(){}, setInterval:()=>0, clearInterval(){},
+  console, URL, URLSearchParams, Promise, Date, performance:{now:()=>0}
+};
 runInNewContext(source, world);
-await new Promise(resolve=>setImmediate(resolve));
-await new Promise(resolve=>setImmediate(resolve));
-console.log(JSON.stringify(calls.filter(path=>path==='/api/me'||path==='/api/pulse')));
-"""
-    out = subprocess.run(["node", "--input-type=module", "-e", script], capture_output=True, text=True, timeout=15)
-    assert out.returncode == 0, out.stderr
-    return json.loads(out.stdout)
+await settle();
+const paths=()=>calls.map(c=>c.path).filter(p=>p!=='/api/branding');
+const before=paths();
+if(scenario==='taken')world.rotaEarly.taken=true;
+if(scenario==='changed')document.cookie='rota_csrf=changed';
+if(scenario==='left')world.location.hash='#inbox';
+if(scenario==='arrived')world.location.hash='#home';
+held.resolve();
+await settle();
+""" + (after or "console.log(JSON.stringify(paths()));")
+    return node(script)
+
+
+DEPARTMENT = '/api/catalogues?boot=true&people_scope=department'
+
+
+@pytest.mark.parametrize('case,role', [('normal', 'coordinator'), ('pulse first', 'admin')])
+def test_fresh_home_waits_for_both_replies_and_asks_for_one_bound_catalogue(client_modules, case, role):
+    got = startup_run(client_modules, roles=[role], case=case, after=r"""
+const {headers,cache,credentials,signal}=calls.at(-1).options;
+console.log(JSON.stringify({before,after:paths(),headers,cache,credentials,aborted:signal.aborted,stored:store.size}));
+""")
+    assert got == {'before': ['/api/me', '/api/pulse'], 'after': ['/api/me', '/api/pulse', DEPARTMENT],
+                   'headers': {'Accept': 'application/json', 'X-Rota-Client': 'v', 'X-Rota-Notice-Kinds': 'duty_reminder',
+                               'X-Session-Id': 'original'},
+                   'cache': 'no-store', 'credentials': 'same-origin', 'aborted': False, 'stored': 0}
+
+
+@pytest.mark.parametrize('case', [
+    'staff', 'billing', 'approver', 'support', 'restricted', 'malformed', 'signed out', 'unbound',
+    '/api/me', '/api/pulse', 'network', 'taken', 'changed', 'lost', 'moved', 'left', 'arrived',
+    '/', '/#inbox', '/#home/related', '/?q=test#home', '/signup#home',
+])
+def test_no_speculative_catalogue_for_other_starts(client_modules, case):
+    role = case if case in ('staff', 'billing', 'approver') else 'coordinator'
+    paths = startup_run(client_modules, roles=[role], case=case)
+    assert not any(path.startswith('/api/catalogues') for path in paths)
+
+
+def test_remembered_home_keeps_its_own_first_reads(client_modules):
+    known = {'account': json.dumps(['id', 'dept', ['coordinator']], separators=(',', ':')),
+             'reads': {'#home': ['/api/home']}}
+    assert startup_run(client_modules, roles=['coordinator'], case='normal', stored={'rota.first-reads': json.dumps(known)}) == [
+        '/api/me', '/api/pulse', '/api/home']
+
+
+@pytest.mark.parametrize('case,result', [
+    ('normal', 'early'), ('offline', 'READ_UNAVAILABLE'), ('denied', 'FORBIDDEN'),
+    ('expired', 'fresh'), ('invalidated', 'fresh'), ('new cookie', 'fresh'), ('new session', 'fresh'),
+])
+def test_home_catalogue_has_the_ordinary_early_reply_lifetime(client_modules, case, result):
+    got = startup_run(client_modules, roles=['coordinator'], case=case, after=f"""
+const api=await import({json.dumps((client_modules / 'api.js').as_uri())});
+const path={json.dumps(DEPARTMENT)};
+""" + r"""
+const sent=[], early=world.rotaEarly.replies.get(path);
+globalThis.rotaEarly=world.rotaEarly;globalThis.document=document;
+globalThis.window=Object.assign(new EventTarget(),{clearTimeout});
+globalThis.fetch=async url=>{sent.push(url);return Response.json({people:[{id:'fresh'}]});};
+await api.request('/api/me');
+await api.background('/api/pulse');
+if(scenario==='expired')early.at-=60000;
+if(scenario==='invalidated')api.forgetReads(new Set(['catalogue']));
+if(scenario==='new cookie')document.cookie='rota_csrf=changed';
+if(scenario==='new session')api.clearSessionState();
+const value=await api.background(path).then(data=>data.people[0].id,e=>e.code);
+console.log(JSON.stringify([value,sent,early.stop.signal.aborted,world.rotaEarly.replies.size]));
+""")
+    assert got == [result, [DEPARTMENT] if result == 'fresh' else [], result == 'fresh', 0]
 
 
 def test_startup_reads_account_and_pulse_side_by_side_for_a_normal_account(client_modules):

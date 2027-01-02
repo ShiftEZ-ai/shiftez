@@ -1,3 +1,4 @@
+import {cataloguePath, SESSION_HEADER} from './boot_reads.js';
 import {loadingClock} from './loading_clock.js';
 
 // The words and the line of the start-up screen wait 300 ms (loading.ts SHOW_AFTER), so a quick start never flashes them;
@@ -15,9 +16,10 @@ if (!/^\/(?:invite|reset)\//.test(location.pathname)) {
   const cookies = document.cookie, signedIn = /(?:^|[ -])rota_csrf=/.test(cookies);
   const client = /\/assets\/([^/]+)\/[^/]*$/.exec((document.currentScript as HTMLScriptElement | null)?.src ?? '')?.[1] ?? '';
   const early = {cookies, taken: false, replies: new Map<string, Early>()};
-  const ask = (path: string) => {
+  const ask = (path: string, session?: string) => {
     const stop = new AbortController(), reply = fetch(path, {credentials: 'same-origin', cache: 'no-store', signal: stop.signal,
-      headers: {Accept: 'application/json', 'X-Rota-Client': client, 'X-Rota-Notice-Kinds': 'duty_reminder'}});
+      headers: {Accept: 'application/json', 'X-Rota-Client': client, 'X-Rota-Notice-Kinds': 'duty_reminder',
+        ...session ? {[SESSION_HEADER]: session} : {}}});
     const asked: Early = {reply, at: Date.now(), answered: 0, stop};
     const answered = () => { asked.answered = Date.now(); };
     reply.then(answered, answered);
@@ -33,14 +35,18 @@ if (!/^\/(?:invite|reset)\//.test(location.pathname)) {
   const schedule = /^#schedule\b/.test(location.hash) && !matchMedia('(max-width: 720px)').matches;
   if (signedIn && base) for (const name of [...files('rota-app'), ...schedule ? files('rota-schedule') : []])
     document.head.append(Object.assign(document.createElement('link'), {rel: 'modulepreload', fetchPriority: 'low', href: new URL(name, base).href}));
-  const account = ask('/api/me').then(r => r.ok ? r.clone().json() : null).catch(() => null);
+  const current = ask('/api/me');
+  const account = current.then(r => r.ok ? r.clone().json() : null).catch(() => null);
   // A successful start records the account and its first reads here.  A browser that already knows this is a
   // billing-only account has no live baseline to read.  A new browser still asks both endpoints together.  The
   // pulse is deliberately left independent of /api/me so its refusal cannot add a round trip to startup.
-  let knownBillingOnly = false;
+  const home = () => location.href === location.origin + '/#home';
+  let knownBillingOnly = false, freshHome = false;
   if (signedIn) {
     try {
-      const known = JSON.parse(localStorage.getItem('rota.first-reads') || 'null');
+      const stored = localStorage.getItem('rota.first-reads');
+      freshHome = stored === null && home();
+      const known = JSON.parse(stored || 'null');
       const accountTuple = typeof known?.account === 'string' ? JSON.parse(known.account) : known?.account;
       knownBillingOnly = Array.isArray(accountTuple?.[2]) && accountTuple[2].length === 1 && accountTuple[2][0] === 'billing';
     } catch { /* storage is optional */ }
@@ -48,9 +54,24 @@ if (!/^\/(?:invite|reset)\//.test(location.pathname)) {
   const baseline = signedIn ? knownBillingOnly ? Promise.resolve(null) : ask('/api/pulse') : ask('/auth/config');
   // Then what this address asked for before its first page the last time this account opened it here (api.ts
   // endFirstReads), unless the app is here and asks itself. After the baseline, which must be older than what is shown.
-  if (signedIn) void Promise.all([account, baseline]).then(([me]) => {
-    const known = JSON.parse(localStorage.getItem('rota.first-reads') || 'null');
-    if (early.taken || !me || known?.account !== JSON.stringify([me.identity_id, me.department.id, me.roles])) return;
+  if (signedIn) void Promise.all([account, baseline, current]).then(async ([me, pulse, response]) => {
+    if (early.taken || !me) return;
+    const stored = localStorage.getItem('rota.first-reads');
+    // A first Home visit has no saved paths. Only ask for the lean department lists when the account
+    // grants both permissions checked by /api/catalogues and the live baseline still agrees with it.
+    if (freshHome && stored === null && pulse?.ok && me.identity_id && me.department?.id && me.support === null
+      && Array.isArray(me.permissions) && me.permissions.includes('catalogue.read') && me.permissions.includes('membership.create')) {
+      const session = response.headers.get(SESSION_HEADER);
+      const live = await pulse.clone().json();
+      if (session && live.department_id === me.department.id && Array.isArray(me.roles) && me.roles.length
+        && JSON.stringify(live.roles) === JSON.stringify(me.roles) && !early.taken && cookies === document.cookie
+        && home() && localStorage.getItem('rota.first-reads') === null) {
+        void ask(cataloguePath(undefined, true, true), session).catch(() => {});
+      }
+      return;
+    }
+    const known = JSON.parse(stored || 'null');
+    if (known?.account !== JSON.stringify([me.identity_id, me.department.id, me.roles])) return;
     // The days of another day's visit are asked for only where the address itself names its day.
     const sameDays = known.day === new Date().toDateString() || /\d{4}-\d\d-\d\d/.test(location.hash);
     for (const path of known.reads[location.hash] ?? []) if (sameDays || !/=\d{4}-\d\d-\d\d/.test(path)) void ask(path).catch(() => {});

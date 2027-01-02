@@ -8,6 +8,7 @@ import {plural,pluralWord} from './dom.js';
 import {track,setRetryAfresh,readTimeout,timedOutWords,READ_TIMEOUT} from './loading.js';
 import {recordError,recordRequest,clearFeedbackContext} from './feedback_context.js';
 import {recoveryAccountKey} from './signin_recovery.js';
+import {SESSION_HEADER} from './boot_reads.js';
 
 export class ApiError extends Error {
   constructor(public code:string,message:string,public status:number,public details?:unknown,public ux:ApiErrorUX=apiErrorUX(status,code)){super(message);}
@@ -240,7 +241,7 @@ function csrf():string {
 }
 /** A missing session companion cookie rules out showing saved duties on a disconnected device. */
 export const hasSessionCookie=()=>!!csrf();
-const SESSION_HEADER='X-Session-Id',SESSION_LOCK='rota.session-renewal';
+const SESSION_LOCK='rota.session-renewal';
 /** This bundle's identity: its asset directory, the same name the server's pulse sends as `build` (stale_bundle.ts). */
 export const OWN_BUILD=new URL('.',import.meta.url).pathname.split('/').filter(Boolean).pop()||'';
 /** ponytail: every same-origin API and session call names this bundle, so the server can count signed-in requests from

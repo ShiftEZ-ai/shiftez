@@ -1254,11 +1254,11 @@ const {{LIVE}}=await import({json.dumps((client_modules / 'schedule_data.js').as
 const day='2026-11-14',april={id:'april',kind:'draft',status:'draft',starts_on:'2026-03-01',ends_on:'2026-04-02'},
   nov={...april,id:'nov',starts_on:'2026-11-01',ends_on:'2026-12-01'},other={...nov,id:'other',status:'approved'};
 class ApiError extends Error{constructor(status){super();this.status=status;}}
-async function open({listed=false,w=april,planner=true,none=false,sourcePublication='',sources=[nov,other],reply=nov,late=false}={}){
+async function open({listed=false,w=april,planner=true,none=false,sourcePublication='',sources=[nov,other],reply=nov,late=false,link=false}={}){
   const yearDays={sources,days:{[day]:sources.map(s=>({source:s.id}))}},newLook=true,selected=new Set(),memo={id:w?.id||''},
     drafts=[april,...Array.from({length:49},(_,i)=>({id:String(i)}))],sent=[],warnings=[],notify=msg=>warnings.push(msg);
   if(listed)drafts[1]=nov;
-  let workspaceId=memo.id,draftNone=none,planDay='',pickedDay='',schedView='year',plannerViewId='',draftWhy='',compareId='',draw,renderSerial=1;
+  let workspaceId=memo.id,draftNone=none,planDay='',pickedDay='',schedView='year',plannerViewId='',draftWhy='',compareId='',draw,renderSerial=1,yearPick=null;
   const switchView=v=>schedView=v,redraw=()=>draw=(async()=>{
     const work=[...drafts],earlyData=Promise.resolve(),earlyError=null,earlyId=workspaceId,lostRota=null,mySerial=renderSerial;
     const readDraft=async id=>{
@@ -1271,7 +1271,9 @@ async function open({listed=false,w=april,planner=true,none=false,sourcePublicat
     return named?.id;
   })();
 """ + go + r"""
-  goTo(day,'week',yearMod.draftOn(yearDays,day,w?.id));
+  // A link, Back or the picker also switches drafts on a redraw, to any rota and day the reader may open.
+  if(link){workspaceId='nov';planDay=day;switchView('week');redraw();}
+  else goTo(day,'week',yearMod.draftOn(yearDays,day,w?.id));
   const opened=await draw.catch(e=>e.message);
   return [workspaceId,planDay,schedView,opened,sent,warnings.length,draftNone];
 }
@@ -1280,7 +1282,8 @@ const cases={offPage:{},onPage:{listed:true},edited:{w:other,reply:other},empty:
   issued:{sources:[{...nov,kind:'published'}]},inactive:{sources:[{...nov,status:'discarded'}]},
   denied:{reply:403},deleted:{reply:404},lateError:{reply:404,late:true},lateSuccess:{late:true},
   archived:{reply:{...nov,archived_at:'now'}},published:{reply:{...nov,status:'published'}},
-  moved:{reply:{...nov,ends_on:day}},wrongDraft:{reply:other}};
+  moved:{reply:{...nov,ends_on:day}},wrongDraft:{reply:other},
+  linkOutside:{link:true,reply:{...nov,ends_on:day}},linkArchived:{link:true,w:null,reply:{...nov,archived_at:'now'}}};
 const results=await Promise.all(Object.entries(cases).map(async ([key,input])=>[key,await open(input)]));
 console.log(JSON.stringify(Object.fromEntries(results)));
 """)
@@ -1298,4 +1301,5 @@ console.log(JSON.stringify(Object.fromEntries(results)));
         'empty': unchanged, 'noDraft': result('', None, none=True), 'publication': published, 'staff': published,
         'issued': unchanged, 'inactive': unchanged, 'denied': refused, 'deleted': refused,
         'lateError': newer, 'lateSuccess': newer, 'archived': changed, 'published': changed, 'moved': changed, 'wrongDraft': changed,
+        'linkOutside': result('nov', 'nov', ['nov']), 'linkArchived': result('nov', 'nov', ['nov']),
     }

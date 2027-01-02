@@ -352,6 +352,8 @@ let exportSessions:PlannerSession[]=[];
 /** What the page on screen has before its filters, and their names, for a file the server writes. */
 let exportBefore:(()=>{sessions:PlannerSession[];names:string[];/** The days asked for whose weekday the view hides. */hidden:string[];/** Those the page shows; none where the view cannot tell. */shown?:PlannerSession[];/** Somebody on it is not shown there. */others(s:PlannerSession):boolean})|null=null;
 let plannerMemo:{id:string;offset:number;page?:RotaList;views?:SavedView<PlannerSaved>[];window?:WorkspaceData;windowKey?:string}|null=null,reusePlanner=false,reuseFor=0;
+/** The draft and day opened from Year, until the Schedule has drawn them. */
+let yearPick:{id:string;day:string}|null=null;
 // The rota list as last read: the first draw needs its rule notices before plannerMemo holds the page.
 let rotaRows:Row[]=[];
 function redraw(live=false){reusePlanner=view==='schedule';return renderPage(live);}
@@ -447,7 +449,7 @@ const wholeSeen=new Set<string>(),wholeReads=new Map<string,{epoch:number;read:P
 /** The day numbers (Year, the week beside a day) name no draft: any change to one, or to its check, drops them all,
  *  a read still on its way too: the next draw would join it. */
 const forgetDayNumbers=()=>{for(const path of [...scheduleCache.windows.keys()])if(path.startsWith('/api/schedule/days?')){scheduleCache.windows.delete(path);forgetInflight(path);}};
-const forgetSchedule=()=>{plannerMemo=null;scheduleCache.drafts.clear();scheduleCache.windows.clear();checkRefresh.clear();publishedCache=null;
+const forgetSchedule=()=>{plannerMemo=null;yearPick=null;scheduleCache.drafts.clear();scheduleCache.windows.clear();checkRefresh.clear();publishedCache=null;
   for(const entry of wholeReads.values())entry.stale=true;wholeReads.clear();scheduleEpoch++;};
 /** A rota that is no longer the person's to read: no copy or kept reply shows it again (Back, a link). */
 const forgetRota=(id:string)=>{forgetReads(null);forgetSchedule();forgetDraftFixes(id);lastScheduleLayer=null;scheduleExport=null;exportSessions=[];exportBefore=null;};
@@ -5326,8 +5328,9 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
     if(selectedData)work.unshift(selectedData.workspace);else{workspaceId='';draftNone=true;}
   }
   // Year can switch drafts on a redraw. Its summary may predate an archive, publication or change of dates.
-  // A direct link, in contrast, can deliberately open an archived rota or a date outside its period.
-  const switchingDraft=memo&&workspaceId&&memo.id!==workspaceId;
+  // Any other switch (a link, the picker, a page kept from before) can open an archived rota or a date outside its period.
+  const switchingDraft=memo&&memo.id!==workspaceId&&yearPick?.id===workspaceId&&yearPick.day===planDay;
+  if(mySerial===renderSerial)yearPick=null;
   const checkSwitch=(row:Row)=>{
     if(switchingDraft&&(row.id!==workspaceId||row.archived_at||row.published_change_copy||!LIVE.includes(row.status)||!(row.starts_on<=planDay&&planDay<row.ends_on)))
       throw new Error('This rota has changed. Open the schedule without it or choose another draft.');};
@@ -6643,8 +6646,9 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
   const changeView=(edit:(v:ScheduleView)=>void,o?:{showing?:boolean})=>void tabs!.store.change(edit,o);
   const goTo=(day:string,to:SchedView,on?:string)=>{
     // The picker is paged. The draw reads an unlisted Year source by ID, just like a direct link.
+    yearPick=null;
     if(on&&planner&&!draftNone&&!sourcePublication&&on!==workspaceId){
-      workspaceId=on;draftWhy='';selected.clear();if(compareId===on)compareId='';}
+      workspaceId=on;yearPick={id:on,day};draftWhy='';selected.clear();if(compareId===on)compareId='';}
     planDay=day;switchView(to);plannerViewId='';if(!newLook)plannerPreset='';void redraw();};
   if(sideBySide&&draftData){
     viewPanel.append(nav);

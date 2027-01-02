@@ -9,6 +9,7 @@ from hypothesis import example, given
 from hypothesis import strategies as st
 
 from apps.api.services.staff_import import parse
+from packages.domain import reports
 from packages.domain.reports import CsvWriter, csv_text, safe_cell, unguarded_cell
 from tests.csv_guard_cases import CASES
 from tests.rota_strategies import profile
@@ -60,8 +61,43 @@ def test_text_booleans_empty_and_structured_cells_keep_their_spelling():
          "decimal-nan", "decimal-snan", "decimal-inf", "decimal-neg-inf"],
 )
 def test_writer_refuses_unchecked_kinds(value):
-    with pytest.raises((TypeError, ValueError)):
-        csv_text([["header"], [value]])
+    rows = [["header", "header"], [value]]
+    with pytest.raises((TypeError, ValueError)) as error:
+        csv_text(rows)
+    with pytest.raises(type(error.value)) as cached:
+        csv_text(rows, reuse_text=True)
+    assert cached.value.args == error.value.args
+
+
+def test_repeated_text_keeps_guard_and_typed_cells_byte_identical():
+    class UnhashableText(str):
+        __hash__ = None
+
+    row = [text for text, _ in CASES] + [
+        UnhashableText("=1"), 'عطلة "طبيب",\r\n', "-5", -5, -5.0, Decimal("-5.00"),
+        True, 1, False, 0, None, ["＝x"], {"a": 1}, ("@x",),
+    ]
+    assert csv_text([row, row], reuse_text=True).encode() == csv_text([row, row]).encode()
+
+
+def test_writer_only_reuses_short_text_within_its_capacity(monkeypatch):
+    checked = []
+
+    def count(value):
+        checked.append(value)
+        return safe_cell(value)
+
+    monkeypatch.setattr(reports, "safe_cell", count)
+    short = "=" * 128
+    long = short + "x"
+    row = [short, short, long, long, 1, 1]
+    csv_text([row])
+    assert checked == row
+    checked.clear()
+    other = [str(i) for i in range(511)]
+    # Refresh the first entry at capacity. The next miss should evict the second.
+    csv_text([row, other, [short, "new", other[0]]], reuse_text=True)
+    assert checked == [short, long, long, 1, 1, *other, "new", other[0]]
 
 
 def test_writer_adds_byte_order_mark_once_and_leaves_numbers_unquoted():

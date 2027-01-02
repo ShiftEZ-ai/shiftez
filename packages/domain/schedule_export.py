@@ -505,7 +505,7 @@ def schedule_csv(rows, grouping: ScheduleExportGrouping, *, findings=None, note=
     if findings is not None:
         summary = finding_summary_rows(findings, _people_shown(rows))
         all_rows = chain(all_rows, (("",), ("Validation findings" + (f" ({note})" if note and dated else ""),), FINDING_COLUMNS), summary)
-    return csv_text(all_rows).encode()
+    return csv_text(all_rows, reuse_text=True).encode()
 
 
 def _escape_inline_str(value, cache=None):

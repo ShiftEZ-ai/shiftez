@@ -11,6 +11,7 @@ import math
 from uuid import NAMESPACE_URL, uuid5
 from datetime import date, timedelta
 from decimal import Decimal
+from functools import lru_cache
 from html import escape
 from unicodedata import normalize
 from zoneinfo import ZoneInfo
@@ -470,13 +471,22 @@ class CsvWriter:
     """The one server CSV writer: a UTF-8 byte-order mark so spreadsheet apps read non-ASCII text, CRLF rows, kind-checked
     cells, and numbers left unquoted so every reader keeps them numeric."""
 
-    def __init__(self):
+    def __init__(self, *, reuse_text: bool = False):
         self._out = io.StringIO(newline="")
         self._out.write("\ufeff")
         self._writer = csv.writer(self._out, quoting=csv.QUOTE_NONNUMERIC, lineterminator="\r\n")
+        # Schedule rows repeat labels and timestamps. Keep guarded text only for this writer.
+        self._cached_text = lru_cache(maxsize=512)(safe_cell) if reuse_text else None
 
     def row(self, cells):
-        self._writer.writerow([safe_cell(cell) for cell in cells])
+        cached = self._cached_text
+        if cached is None:
+            self._writer.writerow([safe_cell(cell) for cell in cells])
+            return
+        self._writer.writerow([
+            cached(cell) if type(cell) is str and len(cell) <= 128 else safe_cell(cell)
+            for cell in cells
+        ])
 
     def take(self) -> str:
         """Text written since the last take; the first take starts with the byte-order mark."""
@@ -486,8 +496,8 @@ class CsvWriter:
         return text
 
 
-def csv_text(rows) -> str:
-    writer = CsvWriter()
+def csv_text(rows, *, reuse_text: bool = False) -> str:
+    writer = CsvWriter(reuse_text=reuse_text)
     for cells in rows:
         writer.row(cells)
     return writer.take()

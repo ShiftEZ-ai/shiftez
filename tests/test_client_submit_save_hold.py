@@ -895,11 +895,17 @@ console.log(JSON.stringify([first,await said(),held.length]));process.exit(0);""
     assert got == [[], ['One change was saved, one was not saved.'], 2]
 
 
-@pytest.mark.parametrize('method', ['policy', 'manual', 'command'])
+OPENING_COMMAND = r"""
+const opening={workspace_id:'A',calendar_id:'calendar',date_set_id:'dates',from_on:'2026-10-04',until_on:'2026-10-05',reason:'Synthetic reason'};
+const applyOpening=client=>client.command('series.reconcile',opening,undefined,7,'preview-fingerprint',()=>true);
+"""
+
+
+@pytest.mark.parametrize('method', ['policy', 'manual', 'command', 'opening'])
 @pytest.mark.parametrize('status,streaming', [(200, False), (200, True), (202, True), (403, False), (403, True)])
 def test_restarted_closure_does_not_confirm_or_decode_a_discarded_reply(client_modules, method, status, streaming):
-    got = restarted(client_modules, f"const method='{method}',status={status},streaming={json.dumps(streaming)};" + r"""
-const write=method==='policy'?closure():(method==='manual'
+    got = restarted(client_modules, OPENING_COMMAND + f"const method='{method}',status={status},streaming={json.dumps(streaming)};" + r"""
+const write=method==='policy'?closure():(method==='opening'?applyOpening(api):method==='manual'
   ?api.command('shift.action',{workspace_id:'A',shift_ids:['s1'],action:'cancel'},undefined,1)
   :api.command('workspace.reconcile_closures',{workspace_id:'A'},'A',1)).catch(e=>e.code);
 await until('closure sent',()=>held.length);

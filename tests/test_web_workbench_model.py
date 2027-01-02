@@ -23,7 +23,7 @@ def test_every_view_that_can_be_made_is_saved_and_opens_the_same(client_modules,
       for(const l of layouts)for(const r of dims)for(const c of [...times,...dims.slice(1)]){const v=m.scheduleDefaults();m.setLayout(v,l);m.setAxis(v,'rows',r);m.setAxis(v,'columns',c);m.setAxis(v,'group','service');m.setAxis(v,'then','type');views.push(['schedule',v]);}
       for(const r of ['day','3days','week','2weeks','month','custom'])for(const l of layouts){const v=m.scheduleDefaults();m.setLayout(v,l);m.setRange(v,r);views.push(['schedule',v]);}
       const full=m.scheduleDefaults();Object.assign(full,{status:['open','away'],teamRows:0,hiddenGroups:['a'],monthShow:'rows',colourRules:[{hue:'violet',when:{match:'all',conditions:[{field:'service_ids',op:'any',values:['00000000-0000-4000-8000-000000000001']}]}}],
-        palette:{type:{'00000000-0000-4000-8000-000000000001':{hue:'pink',icon:'star'}}}});full.size.text=13;full.bench.width=300;full.layers.onlyDiff=false;views.push(['schedule',full]);
+        palette:{type:{'00000000-0000-4000-8000-000000000001':{hue:'pink',icon:'star'}}}});full.size.text=13;full.bench.width=300;full.layers.onlyDiff=false;full.totalForm='bar';full.totalNumber='left';views.push(['schedule',full]);
       const seen=new Set(),out=[];for(const [page,v] of views){const k=page+m.canonical(v);if(seen.has(k))continue;seen.add(k);const saved=m.toSaved(page,v);out.push({page,view:v,definition:m.withExtra(page,saved.definition,{...saved.extra,icon:'star',locked:true})});}
       console.log(JSON.stringify(out));""")
     assert len(made) > 300

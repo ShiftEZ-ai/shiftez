@@ -21,9 +21,11 @@ from apps.api.snapshots import (
     COVER_EVIDENCE_FIELDS,
     COVER_EVIDENCE_FORMAT,
     FAIRNESS_QUALIFICATION_KEYS,
+    _verified_baseline,
     domain_snapshot,
     issued_type_definition,
     project_series_shifts,
+    shift_records,
     snapshot_hash,
     workspace_content,
     workspace_shifts,
@@ -48,6 +50,7 @@ from . import (
     wishes,
 )
 from .common import bump_inputs, expected, history, outbox, scoped, supersede_outbox
+from .duty_types import visible_changes
 from .leave_disclosure import leave_wording, with_leave_wording
 from .planning_preparation import command_id, command_time
 from .workspace_access import access_record
@@ -730,7 +733,7 @@ def review_payload(db, workspace, actor=None, *, projected_shifts=None, publicat
         before = issued_shifts if issued_shifts is not None else schedule.in_force_snapshot(db, publication)['shifts']
         after = (projected_shifts if projected_shifts is not None
                  else project_series_shifts(db, workspace, workspace_shifts(db, workspace.id)))
-        sessions = delta(before, after)
+        sessions = visible_changes(actor, delta(before, after))
         if projected_shifts is not None:
             # The full response decorates participants after projecting the review diff.
             sessions = copy.deepcopy(sessions)
@@ -1154,6 +1157,9 @@ def new_workspace(db, actor, publication, *, saved_rows=None, edit_sources_out=N
         preparation['inputs']['prepared_baseline'] = prepared_baseline_out
     if edit_sources_out is not None and not baseline.omitted_sources:
         edit_sources_out['shared_inputs'] = baseline.canonical_payload
+        # A cancellation may take its first snapshot only after changed() advances the revision.
+        # Keep this pass's verified capture with the other inputs for that single edit.
+        edit_sources_out['draft_inputs'] = _verified_baseline(db, workspace)
     planning.copy_snapshot_into(db, actor, workspace, schedule.in_force_snapshot(db, publication), saved_rows=saved_rows)
     return workspace
 
@@ -1177,10 +1183,16 @@ def participant(rows, assignment):
     return matches[0]
 
 
-def restore_rows(db, actor, workspace, rows):
+def restore_rows(db, actor, workspace, rows, *, read_ids=None):
     """Restore only owned draft rows, retaining their IDs and the existing shift writer's provenance."""
+    selected = None
+    # Undo can request more sessions than it restores. Also keep the full reread if the ORM
+    # could return a previously loaded instance instead of the current columns.
+    if (read_ids is not None and read_ids == {data['id'] for data in rows}
+            and not any(db.identity_key(m.Shift, sid) in db.identity_map for sid in read_ids)):
+        selected = planning.selected_shifts(db, workspace, read_ids)
     for data in rows:
-        row = db.get(m.Shift, data['id'])
+        row = selected[data['id']] if selected is not None else db.get(m.Shift, data['id'])
         require(row is not None and row.workspace_id == workspace.id, 'NOT_FOUND', 'Session not found', 404)
         input_changes.bulk_delete(db, m.Assignment, m.Assignment.shift_id == row.id)
         db.flush()
@@ -1197,6 +1209,12 @@ def restore_rows(db, actor, workspace, rows):
                                 start=aware(p['start']), end=aware(p['end']), created_at=aware(p['created_at']),
                                 source_at=aware(p['source_at']) if p.get('source_at') else None))
     db.flush()
+    if selected is not None:
+        # The writer changes only shift fields and assignments. Read all links live, including
+        # services and capacity closures that may have changed since the saved snapshot.
+        return shift_records(db, sorted(selected.values(), key=lambda row: (aware(row.start), row.id)))
+    if read_ids is not None:
+        return workspace_shifts(db, workspace.id, shift_ids=read_ids)
 
 
 def changed_sessions(db, change, kept, seats, data, origin):
@@ -1445,8 +1463,7 @@ def command(db, actor, command, settings):
         now = {sh['id']: sh for sh in changed}
         name_supervisors(db, actor, workspace, {**before, 'shifts': [now.get(sh['id'], sh) for sh in before['shifts']]},
                          comers(kept, changed), value.supervisors)
-    restore_rows(db, actor, workspace, changed)
-    saved_changed = workspace_shifts(db, workspace.id, shift_ids=ids)
+    saved_changed = restore_rows(db, actor, workspace, changed, read_ids=ids)
     if value.supervisor_person_id or value.kind in {'move', 'swap', 'supervise'} or value.handover and value.handover.supervisors:
         planning.require_pairing_authority(db, actor, workspace, saved_changed, planning.saved_sessions(before))
     absences = []
@@ -1510,8 +1527,8 @@ def undo(db, actor, row, workspace, command, undone):
         index = changes.index(change)
         require(not any(active_change(c) and ids & {r['id'] for r in c['after']} for c in changes[index + 1:]),
                 'CHANGE_HAS_DEPENDENTS', 'Undo the later change to this session first', 409)
-        restore_rows(db, actor, workspace, change['before'])
-        saved_by_id = {r['id']: r for r in workspace_shifts(db, workspace.id, shift_ids=ids)}
+        saved = restore_rows(db, actor, workspace, change['before'], read_ids=ids)
+        saved_by_id = {r['id']: r for r in saved}
         after_rows = [saved_by_id.get(r['id'], r) for r in rows]
         for aid in change['availability_ids']:
             absence = db.get(m.Availability, aid)

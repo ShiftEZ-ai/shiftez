@@ -1677,9 +1677,11 @@ function because<T extends Disableable>(b:T,why:string,more:Child[]=[],at?:HTMLE
 const heldWhy=new WeakMap<HTMLElement,{why:string;more?:Child[];action?:{label:string;run:()=>unknown}}>();
 function applyNotYet<T extends HTMLElement>(n:T,why:string,shown=false,more:Child[]=[],action?:{label:string;run:()=>unknown}):T{
   n.setAttribute('aria-disabled','true');n.dataset.tip=why;if(n instanceof HTMLInputElement)n.readOnly=true;
-  // A menu item's reason is its tip and its press (a menu holds only items). `shown`: the reason is beside it in words
-  // (a rota step waiting for its check), never in a live region.
-  if(!n.matches('[role^=menuitem]')){sayWhy(n,why,more);whyOf.get(n)!.classList.toggle('sr-only',!shown);}
+  // A menu item's reason is its tip and its press (a menu holds only items). `shown`: the control wears a mark (app.css
+  // data-held-why) and says why on hover, focus and press; loose words stand in no bar. Only a reason with a way on
+  // (Retry, Cancel) is drawn, around its button.
+  if(!n.matches('[role^=menuitem]')){const marked=shown&&!more.length;sayWhy(n,why,more);
+    whyOf.get(n)!.classList.toggle('sr-only',!shown);whyOf.get(n)!.classList.toggle('held',marked);if(marked)n.setAttribute('data-held-why','');else n.removeAttribute('data-held-why');}
   // Held again (its reason moved on, e.g. the check started): the words change, the one press listener stays.
   const held=heldWhy.has(n);heldWhy.set(n,{why,more,action});if(held)return n;
   // Capture, on the control itself: before its own click handler (and the footer's delegated one), which never runs.
@@ -1687,7 +1689,7 @@ function applyNotYet<T extends HTMLElement>(n:T,why:string,shown=false,more:Chil
   return n;
 }
 function applyReleaseHold(n:HTMLElement,tip:string){
-  heldWhy.set(n,{why:''});n.removeAttribute('aria-disabled');sayWhy(n,'');
+  heldWhy.set(n,{why:''});n.removeAttribute('aria-disabled');n.removeAttribute('data-held-why');sayWhy(n,'');
   if(tip)n.dataset.tip=tip;else delete n.dataset.tip;
 }
 /** A control in place but not usable yet (DL-007; D59: the whole rota still loading): aria-disabled, so it keeps its
@@ -3114,14 +3116,14 @@ if (typeof window !== 'undefined') window.addEventListener('undo-unclaimed', e =
 const liveRegions = new Map<string, HTMLElement>();
 const topModal = (): HTMLElement => { const modals = [...document.querySelectorAll<HTMLElement>('dialog:modal')].filter(d => !d.classList?.contains('login-resume')); return modals[modals.length - 1] || document.body; };
 /** Say something to screen readers only; `polite` waits for what is being said (a form's problem after its focus move). */
-export function announce(message: string, polite = false) {
+export function announce(message: string, polite = false, current?: () => boolean) {
   const id = polite ? 'sr-live-polite' : 'sr-live';
   // An open modal dialog makes the rest of the page inert, so each region lives in the top one, as toasts do (trayHost),
   // and goes back as it closes (releaseToasts). One node per region: one a removal took is put back, never a second.
   const live = liveRegions.get(id) || document.getElementById(id) || el('div',{id,class:'sr-only','aria-live':polite?'polite':'assertive'});
   liveRegions.set(id, live);
   const into = topModal(); if (live.parentElement !== into) into.append(live);
-  live.textContent = ''; window.setTimeout(() => { live.textContent = message; }, 30);
+  live.textContent = ''; window.setTimeout(() => { if (!current || current()) live.textContent = message; }, 30);
   // SW3-D-10: cleared once said ("Press again to confirm: Discard" no longer lingers after the page moved on).
   window.setTimeout(() => { if (live.textContent === message) live.textContent = ''; }, LIVE_CLEAR_MS);
 }
@@ -3340,7 +3342,9 @@ function watchErrors() {
     e.preventDefault(); showProblem(c); problems++;
     // Every problem of this turn (a whole form, or several checks in a row) is shown; the first on the page gets focus.
     if (!firstProblem) { firstProblem = c; setTimeout(() => { const f = firstProblem, n = problems; firstProblem = null; problems = 0;
-      if (f?.isConnected) { focusProblem(f); announce(n > 1 ? `${n} fields to fix. ${problemSaid(f)}` : problemSaid(f), true); } }); }
+      // A correction can already have cleared the error. Don't take focus back or announce a stale problem.
+      if (!f?.isConnected || f.getAttribute('aria-invalid') !== 'true') return;
+      focusProblem(f); announce(n > 1 ? `${n} fields to fix. ${problemSaid(f)}` : problemSaid(f), true); }); }
     else if (firstProblem.compareDocumentPosition(c) & Node.DOCUMENT_POSITION_PRECEDING) firstProblem = c;
   }, true);
   const recheck = (e: Event) => {

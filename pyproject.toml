@@ -65,6 +65,7 @@ markers = [
   "postgres_clone: alias for postgres_fresh",
   "postgres_isolated: alias for postgres_fresh",
   "browser: real browser and real running API/database",
+  "full_browser: needs the whole desktop Chromium instead of its headless shell, e.g. for granted notifications (tests/conftest.py launch_test_browser)",
   "both_looks: runs once in each look of the Schedule, the default one and the earlier one (tests/conftest.py schedule_look)",
   "todays_rules: opens Rules in today's look, which phones and ?look=today keep (tests/test_browser.py TODAYS_RULES)",
   "quarantine: legacy separate non-blocking selection; reviewed tests/quarantine.json entries execute as expected failures",

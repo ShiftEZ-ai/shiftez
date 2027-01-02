@@ -5,7 +5,7 @@ import pytest
 from .undo_cases import CASES
 from .undo_client import undo_registry
 
-pytestmark = pytest.mark.invariant(guards=("apps/web/src/api.ts", "tests/undo_cases.py", "tests/undo_client.py"))
+pytestmark = [pytest.mark.integration, pytest.mark.invariant(guards=("apps/web/src/api.ts", "tests/undo_cases.py", "tests/undo_client.py"))]
 
 
 def test_every_registry_entry_has_a_case(client_modules):

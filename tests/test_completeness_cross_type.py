@@ -3,9 +3,11 @@ from copy import deepcopy
 
 import pytest
 
-from packages.domain import validation
+from packages.contracts.schemas import GenerationOptions
+from packages.domain import cp_sat, validation
 from packages.domain.conditions import EvaluationSnapshot
-from tests.rota_strategies import CLINIC, DEPARTMENT, RANK, snapshot, uid
+from packages.domain.solver_control import Cancelled, SolverControl
+from tests.rota_strategies import CLINIC, DEPARTMENT, RANK, policy, snapshot, uid
 
 pytestmark = pytest.mark.unit
 
@@ -34,6 +36,14 @@ def calls_for_scan(monkeypatch):
 
 def everyone(shift, pid):
     return True
+
+
+def grant_day_only(data):
+    data['rotations'] = [{'person_id': uid('p2'), 'rotation_type_id': uid('rotation')}]
+    data['rotation_type_service_grants'] = [{
+        'rotation_type_id': uid('rotation'), 'department_id': DEPARTMENT,
+        'service_id': CLINIC, 'duty_type_ids': [uid('day')],
+    }]
 
 
 @pytest.mark.parametrize('view', [dict, EvaluationSnapshot])
@@ -93,11 +103,7 @@ def test_distinct_qualification_inputs_and_fallbacks(monkeypatch, difference):
                 duty['service_ids'].append(uid('other'))
             data['eligibilities'][0]['scope_service_ids'] = list(reversed(first['service_ids']))
     elif difference == 'rotation_grant':
-        data['rotations'] = [{'person_id': uid('p2'), 'rotation_type_id': uid('rotation')}]
-        data['rotation_type_service_grants'] = [{
-            'rotation_type_id': uid('rotation'), 'department_id': DEPARTMENT,
-            'service_id': CLINIC, 'duty_type_ids': [uid('day')],
-        }]
+        grant_day_only(data)
     elif difference == 'open_window':
         del data['workspace']['ends_on']
 
@@ -163,3 +169,68 @@ def test_budget_stop_does_not_leave_partial_answers(monkeypatch):
     data['eligibilities'].clear()
     issues = validation.record_completeness_issues(data, data['shifts'])
     assert [row['people'] for row in issues] == [3, 3]
+
+
+def prepare(data, control):
+    return cp_sat._prepare(data, 10, 1, control, GenerationOptions(), False, False, deterministic=True)
+
+
+@pytest.mark.parametrize(('case', 'checks', 'warnings'), [
+    ('unfiltered', 3, ['day', 'late']), ('empty', 0, []), ('restricted', 5, ['day']),
+    ('scope', 4, []), ('override', 5, ['late']), ('grant', 6, ['late']),
+])
+def test_prepare_preserves_population_warnings_and_mandatory_model(monkeypatch, case, checks, warnings):
+    data = rota(days=2)
+    data['fingerprint'] = f'completeness-{case}'
+    data['policies'] = [policy('rest', {'kind': 'min_rest', 'hours': 18})]
+    eligible = [uid('p0'), uid('p1')]
+    if case == 'empty':
+        data['planning_population'] = {}
+    elif case == 'restricted':
+        data['planning_population'] = {
+            duty['id']: list(data['people']) if duty['assignment_type_id'] == uid('day') else eligible
+            for duty in data['shifts']}
+    elif case == 'scope':
+        data['generation_scope'] = {'conditions': {'match': 'all', 'conditions': [
+            {'field': 'person_ids', 'op': 'any', 'values': eligible}]}, 'protection': 'keep_existing'}
+    elif case == 'override':
+        monkeypatch.setattr(cp_sat, 'population_allows',
+                            lambda source, duty, pid: pid in eligible or duty['assignment_type_id'] == uid('late'))
+    elif case == 'grant':
+        grant_day_only(data)
+    original = deepcopy(data)
+    scan = validation.record_completeness_issues
+    calls = []
+
+    def counted(source, duties, *, population_filter):
+        with monkeypatch.context() as patch:
+            asked = calls_for_scan(patch)
+            issues = scan(source, duties, population_filter=population_filter)
+            calls.append(len(asked))
+            return issues
+
+    monkeypatch.setattr(validation, 'record_completeness_issues', counted)
+    actual = prepare(data, SolverControl())
+    assert calls == [checks]
+    rows = actual['result'].get('record_completeness_issues', [])
+    assert [row['assignment_type_id'] for row in rows] == sorted(map(uid, warnings))
+
+    def reference(source, duties, *, population_filter):
+        return scan(source, duties, population_filter=lambda duty, pid: cp_sat.population_allows(source, duty, pid))
+
+    monkeypatch.setattr(validation, 'record_completeness_issues', reference)
+    expected = prepare({**data, 'shifts': data['shifts'][::-1]}, SolverControl())
+    for key in ('record_completeness_issues', 'precheck_issues'):
+        assert actual['result'].get(key) == expected['result'].get(key)
+    assert str(actual['model'].proto) == str(expected['model'].proto)
+    assert actual['evidence'] == expected['evidence']
+    assert actual['score_program'] == expected['score_program']
+    assert data == original
+
+
+def test_prepare_honours_cancellation_between_people(monkeypatch):
+    data = rota()
+    calls = calls_for_scan(monkeypatch)
+    with pytest.raises(Cancelled):
+        prepare(data, SolverControl(cancelled=lambda: bool(calls)))
+    assert len(calls) == 1

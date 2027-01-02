@@ -65,14 +65,12 @@ def test_kept_job_stream_preserves_cursor_across_unwatch_and_eviction(h, monkeyp
 
                 # 1. The watched job's own topic delivers its exact event, including on a first unseen topic.
                 live.changed(live.job_topic(dept_id, job["id"]), scope="jobs", id=job["id"])
-                await asyncio.sleep(0)
                 ev1, done_pulse = _parse_sse(await anext(body))
                 assert ev1 == "pulse"
                 assert done_pulse["changes"] == [{"scope": "jobs", "id": job["id"]}]
 
                 # 2. Client unwatches job without reconnecting: stream stays open and cursor continues.
                 live.changed(dept_id, scope="availability", id=h.seed["people"][0])
-                await asyncio.sleep(0)
                 ev2, next_pulse = _parse_sse(await anext(body))
                 assert ev2 == "pulse"
                 assert next_pulse["changes"] == [{"scope": "availability", "id": h.seed["people"][0]}]
@@ -81,7 +79,6 @@ def test_kept_job_stream_preserves_cursor_across_unwatch_and_eviction(h, monkeyp
                 live._bump(live.job_topic(dept_id, "eviction-a"), {"scope": "inbox", "id": "a"})
                 live._bump(live.job_topic(dept_id, "eviction-b"), {"scope": "inbox", "id": "b"})
                 live.changed(dept_id, scope="availability", id=h.seed["people"][0])
-                await asyncio.sleep(0)
                 ev3, lost_pulse = _parse_sse(await anext(body))
                 assert ev3 == "pulse" and lost_pulse["changes"] is None
             finally:
@@ -441,7 +438,6 @@ def test_kept_job_stream_enforces_tenant_scoping_deleted_workspace_retry_and_pul
                 live.changed(dept_id, scope="requests", id=None)
                 live.changed(foreign_dept_id, scope="workspace", id=foreign_ws_id)
                 live.changed(live.job_topic(foreign_dept_id, foreign_job_id), scope="jobs", id=foreign_job_id)
-                await asyncio.sleep(0)
                 ev1, own_pulse = _parse_sse(await anext(body))
                 assert ev1 == "pulse"
                 assert own_pulse["department_id"] == dept_id
@@ -452,7 +448,6 @@ def test_kept_job_stream_enforces_tenant_scoping_deleted_workspace_retry_and_pul
                 with transaction(h.app.state.engine, write=True) as db:
                     db.delete(db.get(m.Job, job["id"]))
                 live.changed(dept_id, scope="workspace", id=workspace["id"])
-                await asyncio.sleep(0)
                 ev2, err_data = _parse_sse(await anext(body))
                 assert ev2 == "error" and err_data == {"retry": True}
             finally:

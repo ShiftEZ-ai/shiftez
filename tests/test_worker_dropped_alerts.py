@@ -488,18 +488,17 @@ def test_an_alert_is_not_put_back_after_a_later_try(ready, clock, monkeypatch): 
 @pytest.mark.parametrize('channel', ['email', 'push'])
 def test_an_alert_that_cannot_be_put_back_at_first_is_sent_later_and_once(ready, clock, monkeypatch, channel):  # noqa: F811
     """Settings that cannot be read for a while stop the alert before its provider is asked, and then its way back."""
-    h, engine, sent, passed = ready, ready.app.state.engine, [], [0]
+    h, engine, sent, now = ready, ready.app.state.engine, [], [time.monotonic()]
     enable_channels(h)
     dropped(h, clock, monkeypatch)
     clock.now = before((START,), hours=10)
     worker.dispatch_pending(engine)
     monkeypatch.setattr(email_delivery, 'send', lambda *args: sent.append('email'))
     monkeypatch.setattr(pwa_transport, 'post', lambda *args: (sent.append('push') or 201, None))
-    monotonic = time.monotonic
-    monkeypatch.setattr(time, 'monotonic', lambda: monotonic() + passed[0])
+    monkeypatch.setattr(time, 'monotonic', lambda: now[0])  # it stands still, so a slow machine ends no wait early
 
     def later(seconds):
-        passed[0] += seconds
+        now[0] += seconds
         clock.now += timedelta(seconds=seconds)
 
     def unreadable(*args, **values):

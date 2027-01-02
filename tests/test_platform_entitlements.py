@@ -100,7 +100,7 @@ def test_saved_terms_and_local_period_match_admission_for_one_organisation(tenan
         db.add(agreement)
         for moment in (start - timedelta(microseconds=1), start, end - timedelta(microseconds=1), end):
             add_job(db, department, admin, "failed", 3, created_at=moment)
-        add_job(db, department, admin, "failed", 1, created_at=start, error_code="ENTITLEMENT_QUOTA_EXCEEDED")
+        add_job(db, department, admin, "failed", 0, created_at=start, error_code="ENTITLEMENT_QUOTA_EXCEEDED")
         for kind in ("validation", "feasibility", "score_check"):
             add_job(db, department, admin, "queued", 0, kind=kind, created_at=now)
         profile = m.AiProviderProfile(department_id=department, kind="openai_chat", base_url="https://example.test",
@@ -135,6 +135,15 @@ def test_saved_terms_and_local_period_match_admission_for_one_organisation(tenan
             assert (decision.used, decision.limit, decision.allowed) == (shown["used"], shown["limit"], shown["remaining"] > 0)
             assert (str(decision.period_start), str(decision.period_end)) == (
                 result["job_period_starts_on"], result["job_period_ends_on"])
+        # A refused requeue preserves earlier leases. Only the job at the inclusive start counts, once.
+        for moment in (start, end):
+            add_job(db, department, admin, "failed", 2, created_at=moment, error_code="ENTITLEMENT_QUOTA_EXCEEDED")
+    solver = h.get("operator", path(target))["usage"]["solver_jobs"]
+    assert solver == {"used": 3, "limit": 1, "remaining": 0}
+    with transaction(owner, write=True) as db:
+        decision = usage.admit_job(db, target, "generation", when=now)
+        assert (decision.used, decision.limit, decision.allowed) == (solver["used"], solver["limit"], False)
+
     mine = h.get("operator", path(h.seed["organisation_id"]))
     assert mine["status"] == "none" and mine["subscription"] is None
     assert mine["usage"]["solver_jobs"] == {"used": 3, "limit": None, "remaining": None}

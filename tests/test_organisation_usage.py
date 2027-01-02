@@ -2,9 +2,11 @@
 from datetime import UTC, datetime, timedelta
 import json
 
+import pytest
+
 from apps.api import models as m
 from apps.api.db import transaction
-from apps.api.services.organisation_usage import organisation_usage
+from apps.api.services.organisation_usage import _job_count, admit_job, organisation_usage
 from packages.domain.usage import JobUsage, summarise_usage
 
 from .test_postgres_roles import runtime  # noqa: F401 (runtime role for the PostgreSQL fixture)
@@ -77,18 +79,73 @@ def test_each_organisation_reads_only_its_own_jobs(tenants):
 
 
 def test_terminal_entitlement_rejections_do_not_consume_usage_or_quota(tenants):
-    h, owner, _other, _sibling = tenants
+    h, owner, other, _sibling = tenants
     organisation_id = h.seed["organisation_id"]
     admin = h.seed["identities"]["admin"]
+    starts, ends = CREATED.date(), CREATED.date() + timedelta(days=30)
     with transaction(owner, write=True) as db:
-        add_job(db, h.seed["department_id"], admin, "failed", 1,
+        add_job(db, h.seed["department_id"], admin, "failed", 0,
                 error_code="ENTITLEMENT_QUOTA_EXCEEDED")
         add_job(db, h.seed["department_id"], admin, "succeeded", 1)
+        add_job(db, h.seed["department_id"], admin, "failed", 1,
+                error_code="ENTITLEMENT_INVALID", created_at=CREATED - timedelta(days=2))
+        add_job(db, other["department_id"], other["identities"]["b_admin"], "failed", 1,
+                error_code="ENTITLEMENT_QUOTA_EXCEEDED")
     with transaction(owner) as db:
-        usage = organisation_usage(db, organisation_id, starts=CREATED.date(),
-                                   ends=CREATED.date() + timedelta(days=30))
+        usage = organisation_usage(db, organisation_id, starts=starts, ends=ends)
+        assert _job_count(db, db.get(m.Organisation, organisation_id), "solver_jobs", starts, ends) == 1
     assert usage["jobs"] == 1
     assert usage["pagination"]["total"] == 1
+    assert usage["by_kind_status"] == {"generation": {"succeeded": 1}}
+
+
+@pytest.mark.parametrize("h", ["sqlite", pytest.param("postgresql", marks=pytest.mark.postgres)], indirect=True)
+@pytest.mark.parametrize("leases", [1, 2])
+def test_refused_requeue_keeps_prior_work_once_in_usage_and_quota(h, leases):
+    from apps.api.services.generation_resume import requeue_conflicted_generation
+    from apps.worker.main import claim_job, finish_job, recover_job
+    from .test_autoschedule_budget_worker import generation_job
+    from .test_billing_plans import choose, save_plan
+
+    engine = h.app.state.engine
+    job_id = generation_job(h)
+    for attempt in range(1, leases + 1):
+        with transaction(engine, write=True) as db:
+            claim = claim_job(db, kinds=["generation"])
+            assert (claim["id"], claim["attempt"]) == (job_id, attempt)
+        if attempt < leases:
+            with transaction(engine, write=True) as db:
+                recover_job(db, db.get(m.Job, job_id))
+
+    with transaction(engine, write=True) as db:
+        clash = {"status": "requirements_conflict", "input_fingerprint": claim["input_fingerprint"]}
+        assert finish_job(db, claim, clash, None)
+    with transaction(engine, write=True) as db:
+        job = db.get(m.Job, job_id)
+        assert job.status == "succeeded" and job.result["status"] == "requirements_conflict"
+        snapshot = {**job.input_snapshot, "diagnostic_proposal": True}
+        snapshot.pop("generation_manifest")
+        requeue_conflicted_generation(job, snapshot, job.search_control, prepared=None, checkpoint=None)
+        assert job.started_at is None and job.attempts == leases
+        # Another run used the only slot in the plan chosen before the next claim.
+        add_job(db, job.department_id, job.requested_by, "succeeded", 1,
+                created_at=job.created_at + timedelta(microseconds=1))
+    choose(h, save_plan(h, limits={"solver_jobs": 1}), trial=True)
+    with transaction(engine, write=True) as db:
+        assert claim_job(db, kinds=["generation"]) is None
+        job = db.get(m.Job, job_id)
+        assert (job.status, job.error_code) == ("failed", "ENTITLEMENT_QUOTA_EXCEEDED")
+        assert job.started_at is None and job.attempts == leases
+
+    page = h.get("billing", "/api/billing/usage?limit=1")
+    assert page["pagination"] == {"limit": 1, "offset": 0, "total": 2, "has_more": True}
+    assert page["by_kind_status"] == {"generation": {"failed": 1}}
+    assert (page["jobs"], page["retries"]) == (1, leases - 1)
+    with transaction(engine, write=True) as db:
+        org = h.seed["organisation_id"]
+        decision = admit_job(db, org, "generation")
+        assert not decision.allowed and decision.used == 2
+        assert admit_job(db, org, "generation", exclude_job_id=job_id).used == 1
 
 
 def test_usage_period_uses_organisation_midnight_across_dst(tenants):
@@ -135,7 +192,7 @@ def test_job_admission_separates_resources_and_rechecks_at_claim(h):
     with transaction(h.app.state.engine, write=True) as db:
         assert claim_job(db, kinds=["generation"]) is None
         stopped = db.get(m.Job, job["id"])
-        assert (stopped.status, stopped.error_code) == ("failed", "ENTITLEMENT_INVALID")
+        assert (stopped.status, stopped.error_code, stopped.attempts) == ("failed", "ENTITLEMENT_INVALID", 0)
     usage = h.get("billing", "/api/billing/usage")
     assert "generation" not in usage["by_kind_status"]
     assert h.get("staff", "/api/billing/usage", status=403)["error"]["code"] == "FORBIDDEN"
@@ -144,7 +201,6 @@ def test_job_admission_separates_resources_and_rechecks_at_claim(h):
 def test_usage_pages_and_quotas_separate_job_kinds(h, monkeypatch):
     from .clock_support import freeze_clock
     from .test_billing_plans import choose, save_plan
-    from apps.api.services.organisation_usage import admit_job
 
     now = freeze_clock(monkeypatch, CREATED)
     choose(h, save_plan(h, limits={"api_jobs": 1, "solver_jobs": 1, "ai_jobs": 1}), trial=True)

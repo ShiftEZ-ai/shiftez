@@ -232,7 +232,7 @@ export function todayView(data:Row,today:string,zone:string,navigate:(path:strin
   draw(todayModel(data,today,zone,Date.now()));
   // The now line moves by itself; the rows change only when someone comes on or goes off, and never under an open menu.
   keepTime(host,()=>{
-    if(dayOver())return;
+    if(dayOver()||document.hidden)return;  // Midnight still reloads the card. On waking, keepTime runs this again.
     const m=todayModel(data,today,zone,Date.now());
     if(state(m)!==drawn){if(!host.querySelector('.is-open'))kept.hold(()=>draw(m));return;}
     const strip=host.querySelector<HTMLElement>('.home-strip'),time=host.querySelector('.home-strip-clock');

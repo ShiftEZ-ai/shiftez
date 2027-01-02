@@ -1,6 +1,7 @@
 """Home › Today works out who is on now, what is next and where the gaps are from one day's published sessions: the real
-compiled home_today.ts in Node (its model has no DOM). Synthetic clinics and people only."""
+compiled home_today.ts in Node (its model has no DOM, its clock uses window_page.mjs). Synthetic clinics and people only."""
 import json
+from pathlib import Path
 import subprocess
 
 DAY = '2026-12-22'
@@ -167,3 +168,43 @@ def test_the_strip_follows_the_department_clock_across_a_clock_change(client_mod
     ], '2026-10-25T12:00:00+01:00', zone='Europe/Berlin', day='2026-10-25')
     assert got['from'] == '2026-10-24T22:00' and got['to'] == '2026-10-25T22:00'
     assert got['ticks'][0] == '00:00' and got['ticks'][-1] in ('20:00', '21:00') and len(got['ticks']) <= 9
+
+
+def test_hidden_today_skips_session_scans_but_keeps_midnight_and_wakes_immediately(client_modules):
+    shift = session('a', 'ENT', f'{DAY}T23:59:30+05:30', '2026-12-23T01:00:00+05:30')
+    script = """
+import assert from 'node:assert/strict';
+import {mock} from 'node:test';
+import {body} from './window_page.mjs';
+const [root,day,shift]=JSON.parse(process.argv[1]),zone='Asia/Kolkata';
+const {todayView}=await import(root+'/home_today.js'),{setWeekStart}=await import(root+'/dom.js'),{leavePage}=await import(root+'/api.js');
+setWeekStart(1,zone);
+for(const wake of ['visibilitychange','focus','pageshow']){
+  mock.timers.enable({apis:['Date','setInterval'],now:Date.parse(shift.start)-30000});
+  document.hidden=true;
+  let scans=0,days=0;
+  const data={get shifts(){scans++;return [shift];},services:{ENT:{name:'ENT'}},people:{}};
+  const card=document.createElement('section');
+  card.className='home-today';
+  card.addEventListener('new-day',()=>days++);
+  body.replaceChildren(card);
+  card.append(...todayView(data,day,zone,()=>{},true,{all:false,hold:run=>run()}));
+  const headline=()=>card.querySelector('.home-today-now').textContent;
+  assert.equal(headline(),'Nobody is on duty now');
+  scans=0;
+  mock.timers.tick(30000);  // duty starts in the background
+  assert.equal(scans,0);
+  document.hidden=false;
+  (wake==='visibilitychange'?document:window).dispatchEvent(new Event(wake));
+  assert.equal(headline(),'1 person on duty now',wake);
+  assert.equal(days,0);
+  document.hidden=true;
+  mock.timers.tick(30000);  // department midnight, still yesterday in UTC
+  assert.equal(days,1);
+  leavePage();
+  mock.timers.reset();
+}
+"""
+    out = subprocess.run(['node', '--input-type=module', '-e', script, json.dumps([client_modules.as_uri(), DAY, shift])],
+                         cwd=Path(__file__).parent, capture_output=True, text=True, timeout=15)
+    assert out.returncode == 0, out.stderr

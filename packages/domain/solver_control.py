@@ -253,7 +253,15 @@ class SolverControl:
         self._live_choices = [(pair, variable.index) for pair, variable in choices.items()]
         self._live_previous = set(baseline)
         self._live_coverage = []
+        previous_expression = object()
         for sid, expression, minimum in coverage:
+            # With the same headcount, only the highest minimum can set this duty's peak deficit.
+            if expression is previous_expression and sid == self._live_coverage[-1][0]:
+                _, peak, offset, terms = self._live_coverage[-1]
+                if minimum > peak:
+                    self._live_coverage[-1] = (sid, minimum, offset, terms)
+                continue
+            previous_expression = expression
             if isinstance(expression, int):
                 self._live_coverage.append((sid, minimum, expression, []))
                 continue

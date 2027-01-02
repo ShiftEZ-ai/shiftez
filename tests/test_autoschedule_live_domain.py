@@ -7,6 +7,7 @@ from ortools.sat.python import cp_model
 from packages.domain import solver_control
 from packages.domain.cp_sat import generate
 from packages.domain.solver_control import SolverControl
+from packages.domain.solver_resume import pack, unpack
 from packages.domain.time import aware
 
 
@@ -29,10 +30,57 @@ def test_diff_preserves_fixed_assignments_and_counts_peak_session_headcount_defi
 
 def test_live_coverage_keeps_integer_constants_for_sessions_without_candidates():
     control = SolverControl()
-    control.live_solutions({}, set(), [('empty', 0, 3), ('constant', 2, 3)])
+    control.live_solutions({}, set(), [('empty', 0, 3), ('empty', 0, 1), ('constant', 2, 2), ('constant', 2, 3)])
+    assert len(control._live_coverage) == 2
     event = control.live_event([], 0, 0, 0)
     assert event['open_places'] == 4
     assert event['adds'] == event['removes'] == []
+
+
+def test_live_coverage_compiles_once_per_run_and_matches_restored_events(monkeypatch):
+    model = cp_model.CpModel()
+    x, y = model.new_bool_var('x'), model.new_bool_var('y')
+    choices = {('a', 'x'): x, ('a', 'y'): y}
+    cover = x + 2 * y + 1
+    coverage = [('a', cover, 2), ('a', cover, 4), ('a', cover, 3),
+                ('b', cover, 3), ('b', x + y, 2), ('b', cover, 2), ('c', 2, 4)]
+    # Restoring the same sums produces distinct objects, so every row is evaluated.
+    restored = unpack(pack(coverage), model)
+    assert restored[0][1] is not restored[1][1]
+    reference = SolverControl()
+    reference.live_solutions(choices, set(), restored)
+    assert len(reference._live_coverage) == len(coverage)
+
+    flattened = []
+    flatten = cp_model.FlatIntExpr
+
+    def counted(expression):
+        flattened.append(expression)
+        return flatten(expression)
+
+    monkeypatch.setattr(cp_model, 'FlatIntExpr', counted)
+    monkeypatch.setattr(solver_control, 'utc_now', lambda: aware('2026-10-05T08:00:00+00:00'))
+    control = SolverControl()
+    control.live_solutions(choices, set(), coverage)
+    assert len(flattened) == 4
+    assert len(control._live_coverage) == 5
+    for now, (solution, expected) in enumerate([([0, 0], 7), ([1, 0], 5), ([0, 1], 4), ([1, 1], 2)]):
+        event = control.live_event(solution, 7, 2, now)
+        assert event == reference.live_event(solution, 7, 2, now)
+        assert event['open_places'] == expected
+        assert control.live_solution == reference.live_solution
+
+
+def test_live_coverage_break_separates_identical_morning_and_afternoon_sums():
+    model = cp_model.CpModel()
+    x, y = model.new_bool_var('x'), model.new_bool_var('y')
+    cover = x + y
+    control = SolverControl()
+    control.live_solutions({('a', 'x'): x, ('a', 'y'): y}, set(),
+                           [('a', cover, 0), ('a', 0, 0), ('a', cover, 1)])
+    assert len(control._live_coverage) == 3
+    assert [control.live_event(solution, 0, 0, now)['open_places']
+            for now, solution in enumerate([[0, 0], [1, 0], [0, 1], [0, 0]])] == [1, 0, 0, 1]
 
 
 @pytest.mark.parametrize('changes', [200, 201])

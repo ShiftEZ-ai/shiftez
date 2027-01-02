@@ -8,6 +8,7 @@ from sqlalchemy.exc import DataError
 from sqlalchemy.orm import defer
 
 from packages.contracts import schemas as s
+from packages.domain.solver_summary import FINDING_NAMES, NOT_USABLE
 from packages.domain.time import UTC, aware
 from packages.domain.validation import said_role
 
@@ -25,7 +26,8 @@ from .access import department_person, require_role, scoped
 EDITS = 60
 PERSON_FIELDS = (("start", "Assignment start"), ("end", "Assignment end"), ("participation", "Participation"),
                  ("fixed", "Fixed assignment"), ("overtime", "Overtime"), ("team_lead", "Team lead"),
-                 ("supervisor_person_id", "Supervision"), ("segments", "Assignment segments"))
+                 ("supervisor_person_id", "Supervision"), ("segments", "Assignment segments"),
+                 ("override_reason", "Exception reason"))
 
 
 def view(shift):
@@ -34,22 +36,29 @@ def view(shift):
     return {"start": shift["start"], "end": shift["end"], "cancelled": bool(shift.get("cancelled")), "locked": bool(shift.get("locked")),
             "location_id": shift.get("location_id"), "people": {p["person_id"]: {
                 "start": p.get("start", shift["start"]), "end": p.get("end", shift["end"]),
-                "participation": said_role(p), "fixed": bool(p.get("fixed")),
+                "participation": said_role(p), "override_reason": p.get("override_reason"), "fixed": bool(p.get("fixed")),
                 "overtime": bool(p.get("overtime")), "team_lead": bool(p.get("team_lead")),
                 "supervisor_person_id": p.get("supervisor_person_id"), "segments": p.get("segments") or []}
                 for p in shift.get("participants", [])}}
 
 
-def words(before, after, people):
+def words(before, after, people, override=None):
     """What one edit changed on a session, in words; empty when it changed nothing."""
     a, b = view(before), view(after)
+    changes = []
+    if override and (not after or override['shift_id'] != after['id']):
+        override = None
+    if override:
+        # Record categories at decision time. Never reconstruct leave details or rule names from today's inputs.
+        name = people.get(override['person_id'], 'Unknown')
+        labels = [NOT_USABLE.get(code) or FINDING_NAMES.get(code, 'rule limit') for code in override['codes']]
+        changes.append(f"Reason for {name} · {', '.join(labels)}")
     if a == b:
-        return []
+        return changes
     if a is None:
-        return ["Session created"]
+        return ["Session created", *changes]
     if b is None:
         return ["Session removed"]
-    changes = []
     added = [people.get(p, "Unknown") for p in sorted(b["people"]) if p not in a["people"]]
     removed = [people.get(p, "Unknown") for p in sorted(a["people"]) if p not in b["people"]]
     if added:
@@ -58,6 +67,8 @@ def words(before, after, people):
         changes.append("Removed " + ", ".join(removed))
     for person_id in sorted(a["people"].keys() & b["people"].keys()):
         for field, label in PERSON_FIELDS:
+            if field == "override_reason" and override and override["person_id"] == person_id:
+                continue
             if a["people"][person_id][field] != b["people"][person_id][field]:
                 changes.append(f"{label} changed for {people.get(person_id, 'Unknown')}")
     if (a["start"], a["end"]) != (b["start"], b["end"]):
@@ -90,9 +101,9 @@ def _walk_edit_copies(db, change_ids, ids):
         matched = [row for row in snap.get("shifts", []) if row["id"] in ids]
         if matched:
             for row in matched:
-                yield change_id, row, fmt, added
+                yield change_id, row, fmt, added, snap.get("_assignment_override")
         else:
-            yield change_id, None, fmt, added
+            yield change_id, None, fmt, added, snap.get("_assignment_override")
 
 
 def kept_sessions(db):
@@ -148,7 +159,7 @@ def edits(db, actor, workspace_id, wanted):
         row = db.get(m.Identity, identity_id)
         return row.display_name if row else "Unknown"
 
-    copies, modes, after = {change.id: {} for change in sets}, {}, {}
+    copies, modes, after, overrides = {change.id: {} for change in sets}, {}, {}, {}
     if ids := wanted(workspace.id, list(copies)):
         kept = kept_sessions(db)
         query = (
@@ -157,13 +168,16 @@ def edits(db, actor, workspace_id, wanted):
                 kept.c.value,
                 C.before_snapshot[SNAPSHOT_FORMAT_KEY].as_string(),
                 C.before_snapshot[ADDED_SHIFT_IDS_KEY],
+                C.before_snapshot["_assignment_override"],
             )
             .select_from(C)
             .outerjoin(kept, kept.c.value["id"].as_string().in_(ids))
             .where(C.id.in_(copies))
         )
-        for change_id, row, fmt, added in read(db, query, lambda: _walk_edit_copies(db, copies, ids)):
+        for change_id, row, fmt, added, override in read(db, query, lambda: _walk_edit_copies(db, copies, ids)):
             validate_snapshot_format(fmt)
+            if override:
+                overrides[change_id] = override
             if fmt == DELTA_FORMAT and added is not None:
                 require(isinstance(added, list) and all(isinstance(sid, str) for sid in added),
                         "UNDO_SNAPSHOT_INVALID",
@@ -187,14 +201,16 @@ def edits(db, actor, workspace_id, wanted):
     def entry(change, changes):
         return {"at": change.created_at.isoformat(), "by": who(change.actor_id), "reason": change.reason,
                 "undone": change.undone, "changes": changes}
-    return steps, people, entry
+    def describe(change, before, after):
+        return words(before, after, people, overrides.get(change.id))
+    return steps, describe, entry
 
 
 def of_session(db, actor, workspace_id, shift_id):
     # No session has a NUL in its id, and PostgreSQL refuses one in a text parameter.
-    steps, people, entry = edits(db, actor, workspace_id, lambda *_: set() if "\x00" in shift_id else {shift_id})
+    steps, describe, entry = edits(db, actor, workspace_id, lambda *_: set() if "\x00" in shift_id else {shift_id})
     entries = [entry(change, changes) for change, before, after in steps
-               if (changes := words(before.get(shift_id), after.get(shift_id), people))]
+               if (changes := describe(change, before.get(shift_id), after.get(shift_id)))]
     return {"shift_id": shift_id, "entries": entries, "partial": len(steps) == EDITS}
 
 
@@ -206,7 +222,7 @@ def of_day(db, actor, workspace_id, day: date):
     def on_day(start):
         return aware(start).astimezone(zone).date() == day
 
-    steps, people, entry = edits(db, actor, workspace_id,
+    steps, describe, entry = edits(db, actor, workspace_id,
                                  lambda rota_id, change_ids: sessions_on(db, rota_id, change_ids, day, on_day))
     entries = []
     for change, before, after in steps:
@@ -214,7 +230,7 @@ def of_day(db, actor, workspace_id, day: date):
         found = {key: row for rows, other in ((before, after), (after, before)) for key, row in rows.items()
                  if on_day(row["start"]) and row is not other.get(key)}
         for key, row in sorted(found.items(), key=lambda x: (x[1]["start"], x[0])):
-            if changes := words(before.get(key), after.get(key), people):
+            if changes := describe(change, before.get(key), after.get(key)):
                 entries.append({**entry(change, changes), "session": {
                     "id": key, "start": row["start"], "end": row["end"], "assignment_type_id": row.get("assignment_type_id"),
                     "location_id": row.get("location_id"), "service_ids": row.get("service_ids") or []}})

@@ -1,0 +1,75 @@
+{
+  "id": "A-SHORTAGE-ONLY-01",
+  "check": "check_shortage_only",
+  "revision": 1,
+  "title": "Reserve above-base duties for mandatory cover",
+  "intent": "Two people can each work one or two duties. Three shifts require one person each and request a second.",
+  "pressure": "One extra duty is unavoidable. Turning off shortage-only staffing allows a fourth assignment for desired cover.",
+  "covers": {
+    "kind.block_quota.shortage_only": [
+      "minimum_extras",
+      "counterfactual"
+    ]
+  },
+  "commands": [
+    {"key": "rank", "role": "admin", "kind": "catalogue.create", "payload": {"catalogue": "categories", "value": {"name": "A-SHORTAGE-ONLY-01 Clinician", "starts_on": "2020-01-01"}, "reason": "Reviewed synthetic golden scenario"}},
+    {"key": "service", "role": "admin", "kind": "catalogue.create", "payload": {"catalogue": "services", "value": {"name": "A-SHORTAGE-ONLY-01 Continuity clinic", "starts_on": "2020-01-01"}, "reason": "Reviewed synthetic golden scenario"}},
+    {"key": "location_kind", "role": "admin", "kind": "catalogue.create", "payload": {"catalogue": "location_types", "value": {"name": "A-SHORTAGE-ONLY-01 Clinic room", "starts_on": "2020-01-01"}, "reason": "Reviewed synthetic golden scenario"}},
+    {"key": "location", "role": "admin", "kind": "catalogue.create", "payload": {"catalogue": "locations", "value": {"name": "A-SHORTAGE-ONLY-01 Duty room", "starts_on": "2020-01-01", "location_type_id": "$location_kind", "capacity": 3}, "reason": "Reviewed synthetic golden scenario"}},
+    {"key": "p0", "role": "admin", "kind": "catalogue.create", "payload": {"catalogue": "people", "value": {"display_name": "A-SHORTAGE-ONLY-01 Clinician 1", "tags": ["golden"]}, "reason": "Reviewed synthetic golden scenario"}},
+    {"key": "member0", "role": "admin", "kind": "membership.create", "payload": {"person_id": "$p0", "category_id": "$rank", "starts_on": "2020-01-01"}},
+    {"key": "eligible0", "role": "admin", "kind": "eligibility.create", "payload": {"person_id": "$p0", "service_id": "$service", "starts_on": "2020-01-01"}},
+    {"key": "p1", "role": "admin", "kind": "catalogue.create", "payload": {"catalogue": "people", "value": {"display_name": "A-SHORTAGE-ONLY-01 Clinician 2", "tags": ["golden"]}, "reason": "Reviewed synthetic golden scenario"}},
+    {"key": "member1", "role": "admin", "kind": "membership.create", "payload": {"person_id": "$p1", "category_id": "$rank", "starts_on": "2020-01-01"}},
+    {"key": "eligible1", "role": "admin", "kind": "eligibility.create", "payload": {"person_id": "$p1", "service_id": "$service", "starts_on": "2020-01-01"}},
+    {"key": "type", "role": "admin", "kind": "catalogue.create", "payload": {"catalogue": "assignment_types", "value": {"name": "A-SHORTAGE-ONLY-01 Half-day clinic", "starts_on": "2020-01-01", "definition": {"requirements": [{"minimum": 1, "target": 2, "maximum": 2}]}}, "reason": "Reviewed synthetic golden scenario"}},
+    {"key": "workspace", "role": "coordinator", "kind": "workspace.create", "payload": {"name": "Mandatory and desired cover", "starts_on": "2027-03-01", "ends_on": "2027-03-08"}},
+    {"key": "workload", "role": "coordinator", "kind": "rule.propose", "payload": {"catalogue_id": "workload_limit", "catalogue_version": 2, "lines": [{"id": "a2462990-3787-478c-8e88-bb43a6e62fc8", "who": {"conditions": [{"field": "person_ids", "values": ["$p0", "$p1"]}]}, "starts_on": "2027-03-01", "ends_on": "2027-03-08", "measure": "duties", "period": {"kind": "block", "starts_on": "2027-03-01", "ends_on": "2027-03-08"}, "settings": {"block_quota": {"shortage_only": true}}, "numbers": {"min": {"value": 1, "level": "mandatory"}, "max": {"value": 2, "level": "mandatory"}}}], "reason": "Reviewed synthetic golden scenario"}},
+    {"key": "s0", "role": "coordinator", "kind": "shift.create", "revision": "$workspace.revision", "payload": {"workspace_id": "$workspace", "assignment_type_id": "$type", "location_id": "$location", "service_ids": ["$service"], "start": "2027-03-01T08:00:00+02:00", "end": "2027-03-01T12:00:00+02:00", "participants": []}},
+    {"key": "s1", "role": "coordinator", "kind": "shift.create", "revision": "$workspace.revision", "payload": {"workspace_id": "$workspace", "assignment_type_id": "$type", "location_id": "$location", "service_ids": ["$service"], "start": "2027-03-03T08:00:00+02:00", "end": "2027-03-03T12:00:00+02:00", "participants": []}},
+    {"key": "s2", "role": "coordinator", "kind": "shift.create", "revision": "$workspace.revision", "payload": {"workspace_id": "$workspace", "assignment_type_id": "$type", "location_id": "$location", "service_ids": ["$service"], "start": "2027-03-05T08:00:00+02:00", "end": "2027-03-05T12:00:00+02:00", "participants": []}},
+    {"key": "workload_activate", "role": "approver", "kind": "policy.activate", "target": "$workload", "revision": "$workload.revision", "payload": {"acknowledge_unresolved": true, "reason": "Reviewed synthetic golden scenario"}}
+  ],
+  "expect": {
+    "binding_rules": [
+      "workload"
+    ],
+    "minimum_extras": {
+      "minimum": 1,
+      "loads": [
+        1,
+        2
+      ],
+      "staffing": [
+        1,
+        1,
+        1
+      ]
+    },
+    "counterfactual": {
+      "loads": [
+        2,
+        2
+      ],
+      "staffing": [
+        1,
+        1,
+        2
+      ]
+    },
+    "seed_robustness": {
+      "seeds": [
+        11,
+        29,
+        47
+      ],
+      "workers": 1
+    }
+  },
+  "inputs": {
+    "generation_options": {
+      "mode": "rebalance",
+      "shortlist_width": 0
+    }
+  }
+}

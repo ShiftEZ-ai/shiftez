@@ -33,7 +33,7 @@ import {untilLoaded} from './needed_read.js';
 import {supervisorChoice,supervisorReads,unsupervised,type MatchesSeat} from './supervisor_options.js';
 import {beginPlannerSessionEditor} from './planner_read_order.js';
 import {mayDecide} from './independence.js';
-import type {ParticipantInput,RotaCoverageGap,CustomField,TypeDefinition,RequirementSegment,Command,DepartmentContentInput,VisibleContact} from './generated.js';
+import type {PairedWindows,ParticipantInput,RotaCoverageGap,CustomField,TypeDefinition,RequirementSegment,Command,DepartmentContentInput,VisibleContact} from './generated.js';
 import {CONTACT_KINDS,CONTACT_VISIBILITY,contactAutocomplete,legacyContactLabel,type ContactTypeLabelSource} from './contacts.js';
 import {SPREAD_GAP_LIMITS,TAG_LIMITS,DEPARTMENT_MEMBER_ROLES,ROLE_LABELS,CONDITION_FIELD_DEFINITIONS,MAX_SCORE_INPUT,USUAL_ASSIGNEES_FIXED_DEFAULT,WEEKDAY_SHORT_LABELS,RULE_HELP as GEN_RULE_HELP,STAFFING_COMBINATION_KIND,LINE_KINDS,PER_PERSON_KINDS,LINE_SETTINGS,ANY_LINE_SETTINGS} from './generated.js';
 import {WEEKEND_START_DEFAULT,WEEKEND_DAYS_DEFAULT,DUTY_RUN_MAX_DAYS,DUTY_RUN_MAX_REST_HOURS} from './generated.js';
@@ -56,7 +56,9 @@ import {menu,opens} from './dom.js';  // the shared menu (UX › controls S2b)
 import {panelSearch} from './dom.js';
 import {occurrencePeriod,occurrenceSet,participationPicker,programmePeople,REQUEST_FORM_KINDS,staffNeeded,allowsException,neverExcepted,safetyRule,quotaNumberLabel,quotaLimits,LEAVE_RECORD_KINDS,sessionsHeld,colourSwatches,peopleChoices,options,locationOptions,activeOn,all,storedOrder,displayOrder,ruleConditionFields,lineHasNumber,lineSetting,MODE_LABELS,settingOptions,spread,settingLabel,lineWho,lineLabel,lineField,part,RULE_TOPICS,RULE_KINDS,type ChoiceRow} from './form_facts.js';
 import {lookup} from './leave_forms.js';
-export {leaveTypePicker,availabilityEditForm,availabilityForm,availabilityFields,overlappingPublishedDuties,calendarWindows} from './leave_forms.js';
+import {leaveTypePicker} from './leave_forms.js';
+export {leaveTypePicker};
+export {availabilityEditForm,availabilityForm,availabilityFields,overlappingPublishedDuties,calendarWindows} from './leave_forms.js';
 export {programmePeople,REQUEST_FORM_KINDS,SETTING_LABELS,placesOf,staffNeeded,allowsException,neverExcepted,safetyRule,catalogueEntryOf,quotaNumberLabel,quotaLimits,LEAVE_RECORD_KINDS,unrestrictedEdits,sessionsHeld,colourSwatches,peopleChoices,activeOn,storedOrder,displayOrder,ruleConditionFields,lineHasNumber,lineSetting,MODE_LABELS,settingOptions,settingLabel,isOrder,lineWho,lineLabel,RULE_NUMBER_FIELD,lineField,ruleTopic,RULE_TOPICS,RULE_KINDS} from './form_facts.js';  // the one search box in a panel (UX › controls S10)
 
 const preserveStoredRoleChoices=(choices:Choice[],values:unknown):Choice[]=>{
@@ -2116,6 +2118,41 @@ function ruleTypeCards(kinds:string[]){
 export const leadConditionFields=(ctx:Context)=>ruleConditionFields(ctx,false).filter(f=>!SESSION_FIELDS.includes(f.key));
 export type RuleScope={cohort_id?:string;workspace_id?:string;starts_on?:string;ends_on?:string;person_id?:string;assignment_type_id?:string;service_ids?:string[];location_id?:string;weekdays?:string[];title?:string;kind?:string;merged_ids?:string[];
   /** Prefill: the rule's own settings (e.g. a preference converted to a goal) and its conditions. */rule?:Record<string,any>;conditions?:Conditions|null};
+/** Both direct quota editors submit the same pair. The server resolves the occurrences and verifies approvals. */
+export function pairedWindows(ctx:Context,saved?:PairedWindows|null){
+  const toggle=check('Pair two windows',!!saved);
+  const sets=options(all(ctx,'date_sets').filter(r=>r.active===true));
+  const dates=select('Paired date set',sets,sets.find(c=>c.value===saved?.date_set_id)?.value,true,undefined,false);
+  attachEmptySetup(ctx,dates,'date_sets','',false);
+  if(!sets.length)dates.wrap.append(el('small',{class:'hint'},'Add an active date set in Configuration.'));
+  const leave=leaveTypePicker(undefined,saved||{});
+  if(saved)for(const f of [dates,leave])if(!f.input.value){
+    const missing=el('small',{class:'hint'},'Saved choice unavailable. Choose a replacement or turn off pairing.');
+    f.wrap.append(missing);
+    f.input.addEventListener('change',()=>{missing.hidden=!!f.input.value;});
+  }
+  const warning=el('div',{class:'span-2','aria-live':'polite'});
+  const wrap=el('div',{class:'span-2 form-grid'},el('div',{class:'actions span-2'},toggle.wrap,
+    helpButton('About paired windows','Choose two complete, separate occurrences in one date set. One approved request must cover one whole window. All required duties fall in the other.')),
+    dates.wrap,leave.wrap,warning);
+  const sync=(rule:Record<string,unknown>,severity:string,exceptions:boolean)=>{
+    const on=toggle.input.checked;
+    for(const f of [dates,leave])f.wrap.hidden=f.input.disabled=!on;
+    const problem=!on?'':severity!=='mandatory'||exceptions?'Make the rule mandatory without exceptions.':
+      rule.metric!=='duties'||rule.comparison!=='range'||Number(rule.amount)<=0||!Number.isInteger(rule.amount)||rule.amount!==rule.maximum_amount||rule.target_amount!=null?
+        'Set equal positive duty limits and leave the target empty.':
+      rule.repeat||rule.window_days||rule.window_alignment&&rule.window_alignment!=='rolling'?'Choose one whole period.':
+      rule.prorate_department_days||rule.proration_bounds||rule.workload_mode||rule.proration_weekdays||
+      rule.proration_basis&&rule.proration_basis!=='department_days'||rule.adjust_mode?'Remove scaling and adjustments or turn off pairing.':'';
+    toggle.input.setCustomValidity(problem);
+    warning.hidden=!problem;
+    if(warning.textContent!==problem)warning.replaceChildren(...(problem?[note(problem,'error')]:[]));
+    return !problem&&(!on||!!dates.input.value&&!!leave.input.value);
+  };
+  const read=():PairedWindows|undefined=>toggle.input.checked?{date_set_id:dates.input.value,leave_type_id:leave.input.value}:undefined;
+  return {wrap,sync,read};
+}
+
 /** Add rule: type first, then its settings (a quota's Limits), who and when, source; an approver activates it. */
 export async function policyForm(ctx:Context,rotationTypeId='',scope:RuleScope={}){
   // A new rule starts with the earliest rota still being planned that has already begun (so the rota being planned is
@@ -2177,8 +2214,8 @@ export async function policyForm(ctx:Context,rotationTypeId='',scope:RuleScope={
     // a choice made for the person is not an unsaved edit, so Escape still closes the untouched form.
     if(scope.kind)queueMicrotask(()=>{const r=type.wrap.querySelector<HTMLInputElement>(`input[value="${scope.kind}"]`);if(r){type.choose(scope.kind!);render();sayScope();setTimeout(()=>{if(config.offsetParent)config.scrollIntoView({block:'start'});},60);}});
     const config=el('div',{class:'span-2 form-grid'});let readRule=()=>({} as Record<string,unknown>),readPeople=():PersonAmount[]=>[],readListed=()=>false;
-    let unsupported='';
-    function render(){unsupported='';queueMicrotask(syncStrength);config.replaceChildren();const value=type.input.value;severity.input.disabled=false;allowed.input.disabled=false;readPeople=()=>[];readListed=()=>false;
+    let unsupported='',syncPair=()=>true;
+    function render(){unsupported='';syncPair=()=>true;queueMicrotask(syncStrength);config.replaceChildren();const value=type.input.value;severity.input.disabled=false;allowed.input.disabled=false;readPeople=()=>[];readListed=()=>false;
       if(!value){config.dataset.step='Settings';config.append(el('p',{class:'hint span-2'},'Choose a rule type first: its settings appear here.'));readRule=()=>({kind:''});return;}
       if(catalogue.always_mandatory_kinds.includes(value)){
         severity.input.value='mandatory';severity.input.disabled=true;
@@ -2350,7 +2387,7 @@ export async function policyForm(ctx:Context,rotationTypeId='',scope:RuleScope={
         const overtime=select('Overtime',[{value:'include',label:'Counted with ordinary duties'},{value:'exclude',label:'Not counted'},{value:'only',label:'Only overtime is counted'}],given.overtime||'include');
         const types=multi('Duty types counted',options(all(ctx,'assignment_types')),given.assignment_type_ids||[],'Every duty type');
         const participation=multi('Roles counted',[{value:'staff',label:'Staff'},{value:'trainee',label:'Trainee'},{value:'supervisor',label:'Supervisor'}],given.participation||[],'Every role');
-        const limits=quotaLimits(given);
+        const limits=quotaLimits(given),pair=pairedWindows(ctx,given.paired_windows);
         const blockStart=field('From','date',given.starts_on||dateValue(start.input),{required:true}),blockEnd=field('Until (included)','date',given.ends_on||'',{required:true});lastDayIncluded(blockEnd.input);
         // One rule covers every week or month of the dates: no per-week copies.
         const repeat=select('Repeat',[{value:'once',label:'Once — the whole period'},{value:'calendar_week',label:'Each week'},{value:'calendar_month',label:'Each month'},occurrencePeriod,{value:'fixed',label:'Every block of N days'},{value:'rolling',label:'Every rolling window of N days'}],
@@ -2396,11 +2433,12 @@ export async function policyForm(ctx:Context,rotationTypeId='',scope:RuleScope={
         config.append(limits.wrap,metric.wrap,weekendStart.wrap,weekendDays.wrap,overtime.wrap,types.wrap,participation.wrap,
           el('fieldset',{class:'span-2 form-grid quota-period'},el('legend',{},'Period'),dateRange('Dates',blockStart,blockEnd),repeat.wrap,dateSet.wrap,dateSet.independent.wrap,windowDays.wrap,prorate.wrap,referenceDays.wrap,workloadMode.wrap,prorationBounds.wrap,relief.wrap,prorationBasis.wrap,prorationWeekdays.wrap,rounding.wrap,
             el('p',{class:'hint span-2'},'Weeks start on the department’s first day of the week. Duties count on the day they start.')));
+        config.append(pair.wrap);
         readRule=()=>{
           const basisVal=prorationBasis.input.value;
           const basisDays=prorationWeekdays.values().map(Number).sort((a,b)=>a-b);
           // What other duties change about the number is set on the Rules page; this form keeps it.
-          return {kind:value,...Object.fromEntries(Object.entries(given).filter(([key])=>key.startsWith('adjust_'))),...limits.read(),
+          return {kind:value,...Object.fromEntries(Object.entries(given).filter(([key])=>key.startsWith('adjust_'))),...limits.read(),paired_windows:pair.read(),
             ...(basisVal?{proration_basis:basisVal}:{}),
             ...(!relief.input.disabled&&relief.input.value?{relief_date_set_id:relief.input.value}:{}),
             ...(basisDays.length?{proration_weekdays:basisDays}:{}),
@@ -2412,6 +2450,8 @@ export async function policyForm(ctx:Context,rotationTypeId='',scope:RuleScope={
             starts_on:dateValue(blockStart.input),ends_on:dateValue(blockEnd.input),metric:metric.input.value,overtime:overtime.input.value,assignment_type_ids:types.values(),participation:participation.values(),
             ...(metric.input.value==='weekends'?{weekend_start:Number(weekendStart.input.value),weekend_days:Number(weekendDays.input.value)}:{})};
         };
+        syncPair=()=>pair.sync(readRule(),severity.input.value,allowed.input.checked);
+        syncPair();
       }else if(value==='max_consecutive_duty_days'||value==='rest_after_duty_run'){
         const given=scope.rule?.kind===value?scope.rule:undefined;
         const selected=given?.assignment_type_ids||(scope.assignment_type_id?[scope.assignment_type_id]:[]);
@@ -2526,7 +2566,7 @@ export async function policyForm(ctx:Context,rotationTypeId='',scope:RuleScope={
         return false;
       }
     };
-    const scheduleCheck=()=>{++checkVersion;window.clearTimeout(checkTimer);compatibility.replaceChildren();checkTimer=window.setTimeout(()=>{if(form.isConnected)void checkDefinition();},450);};
+    const scheduleCheck=()=>{++checkVersion;window.clearTimeout(checkTimer);compatibility.replaceChildren();if(!syncPair())return;checkTimer=window.setTimeout(()=>{if(form.isConnected)void checkDefinition();},450);};
     form.addEventListener('input',scheduleCheck);form.addEventListener('change',scheduleCheck);
     const checkRotas=button('Check against rotas',async()=>{
       if(!form.reportValidity()||!await checkDefinition())return;

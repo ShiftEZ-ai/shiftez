@@ -498,6 +498,27 @@ def test_optional_strict_repeat_cannot_take_a_non_strict_request(supervision):
     assert plan['status'] == 'ready' and plan['validation']['weekly_rounds']['decision'] == 'proven'
 
 
+def test_weekly_distinct_trainees_cannot_spend_an_extra_duty(supervision):
+    from tests.scheduler_departments import apply
+
+    data, _, (regular, reserve) = weekly(supervision, 1, 1, days=2, pool=2)
+    quota = {'kind': 'block_quota', 'starts_on': '2027-01-04', 'ends_on': '2027-01-06',
+             'metric': 'duties', 'comparison': 'range', 'amount': 0, 'maximum_amount': 1, 'shortage_only': True}
+    mandatory(data, supervision, reserve, quota)
+    result = generate(data, 5, deterministic=True)
+    assert result['status'] == 'candidate_feasible', result.get('message')
+    assert result['shortage_proof']['minimum'] == 0
+    assert [a['participant']['person_id'] for a in result['additions']] == [regular, regular]
+    draft = apply(data, result)
+    assert evaluate(draft)['weekly_rounds']['decision'] == 'proven'
+    plan = reconcile(data, data, result, [0, 1], [], subset_search_percent=20)
+    assert plan['status'] == 'ready' and plan['addition_indexes'] == [0, 1]
+    assert plan['validation']['weekly_rounds']['decision'] == 'proven'
+    # If both people have zero base, splitting the two duties costs the same total extras.
+    mandatory(draft, supervision, regular, {**quota, 'maximum_amount': 2})
+    assert evaluate(draft)['weekly_rounds']['decision'] == 'avoidable'
+
+
 @pytest.mark.parametrize('requested', range(6))
 def test_individual_minima_only_request_the_bound_trainees(supervision, requested):
     data, _, trainees = weekly(supervision, 5, 2)

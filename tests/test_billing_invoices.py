@@ -130,7 +130,8 @@ def test_unused_days_are_given_back_at_the_tax_rate_they_were_charged_with(h):
     h.command("operator", "billing.settings.save", {**SELLER, "tax_rate_bp": 500, "reason": REASON}, None, row["revision"])
     choose(h, save_plan(h, name="Smaller synthetic plan", price_minor=10000, person_price_minor=0))
     second = account(h)["invoices"][0]
-    assert second["taxes"] == [{"rate_bp": 1500, "amount_minor": -7500}, {"rate_bp": 500, "amount_minor": 500}]
+    assert second["taxes"] == [{"rate_bp": 1500, "amount_minor": -7500, "amount_minor_exact": "-7500"},
+                               {"rate_bp": 500, "amount_minor": 500, "amount_minor_exact": "500"}]
     assert account(h)["balance_minor"] == 10500, "only the new plan is owed"
 
 
@@ -201,8 +202,13 @@ def test_a_payment_counts_once_and_settles_the_oldest_invoice_first(h):
     age(h, 31)
     run_worker(h)
     assert [row["status"] for row in account(h)["invoices"]] == ["open", "overdue"]
-    pay(h, 60000)
-    assert [(row["paid_minor"], row["status"]) for row in account(h)["invoices"]] == [(10000, "open"), (50000, "paid")]
+    recorded = pay(h, 60000)
+    for view in (account(h), h.get("operator", platform_path(h) + "/billing")):
+        assert view["invoices"] == recorded["invoices"]
+        assert view["payments"] == recorded["payments"]
+    assert recorded["payments"][0]["amount_minor_exact"] == "60000"
+    assert [(row["paid_minor"], row["paid_minor_exact"], row["status"]) for row in recorded["invoices"]] == [
+        (10000, "10000", "open"), (50000, "50000", "paid")]
     assert pay(h, 60000, status=409)["error"]["code"] == "PAYMENT_RECORDED"
     assert pay(h, 1, "SYNTHETIC-2", status=422, received_on="2099-01-01")["error"]["code"] == "PAYMENT_DATE"
     pay(h, 0, "SYNTHETIC-3", status=422)

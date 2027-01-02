@@ -25,7 +25,7 @@ from ortools.sat.python import cp_model
 from .assignment_override import booking_stays_allowed
 from .candidate_evidence import PrepareCandidateEvidence, candidate_evidence, direct_coverage_shortages, focused_candidate_people
 from . import candidate_evidence as evidence_module
-from . import leadership, validation
+from . import leadership, shortage_only, validation
 from .handover import handover_issue, handovers
 from .validation import (_authority_intervals, _midnight, answers_for_rest, chosen_role, effective_type_definition, forbidden_transition_pairs, is_open_extra_cover, pair_matches, pair_scope, role_on_duty,
                          staffing_peers, staffing_policy_key)
@@ -1366,6 +1366,9 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
     from .conditions import resolved_rule_context
     # Tags and rules are resolved: from here on only participants and private tables change, never a fact.
     data = EvaluationSnapshot(resolved_rule_context(data))
+    reserve_extras = shortage_only.required(data, active=data['policies'])
+    if reserve_extras:
+        data['_preserve_manual'] = True
     order_rules = allocation_order_rules(data['policies'])
     if snapshot.get('_repair_first_stage_bound') is not None:
         ranked = any(trainee_place_ordinal(p['definition']['rule']) for p in order_rules)
@@ -3868,14 +3871,15 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                              staffing_demand=place_demand if staffing_limits else None)
     control.check()
     from .cp_sat_quotas import add_quotas
-    quota_shortfalls = []
+    quota_shortfalls, shortage_extras = [], []
     issues = add_quotas(model, data, by_person, penalise, diagnostic_proposal=diagnostic_proposal, leads=lead_terms,
                         score_items=None if feasibility_only else quota_items,
                         score_strengths=quota_strengths, target_group=fill_priority.target if fill_priority.enabled else None, strict_minima=strict_constraints,
                         diagnostic_domains=diagnostic_domains if variable_minima else None,
                         staffing_targets=staffing_targets if options.scoring.weights.rules else None,
                         staffing_demand=place_demand if staffing_limits else None,
-                        structural_shortfalls=quota_shortfalls, candidates=evidence)
+                        structural_shortfalls=quota_shortfalls, candidates=evidence,
+                        shortage_extras=shortage_extras if reserve_extras and variable_minima else None)
     if quota_shortfalls:
         shortages.extend(quota_shortfalls)
         publish_issues(quota_shortfalls, 'unresolved', 'preparing')
@@ -4046,6 +4050,9 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                          if diagnostic_proposal else []),
         STAGE_ORDER[2]: [('desired_coverage', desired_coverage, 0)] if desired_coverage else [],
     }
+    if reserve_extras and not feasibility_only:
+        # No person in scope still has a well-defined minimum of zero. Obtain a literal solver receipt.
+        stage_tiers[STAGE_ORDER[1]].append((shortage_only.STAGE, shortage_extras or [0], 0))
     if rounds and round_pools:
         # Measure the smallest joint roster that supplies the explicit requests.
         # These two temporary source scores measure quantity only. The search
@@ -4206,6 +4213,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
         # Reconciliation uses these constraints and does its own validation and reporting.
         if _round_check:
             placement_model['comparison_excess'] = comparison_excess
+            placement_model['shortage_extras'] = shortage_extras
             placement_model['round_scores'] = rounds
             placement_model['round_cell_counts'] = round_cell_counts
         if _ranked_check:
@@ -4748,7 +4756,7 @@ def _generate(snapshot, time_budget_seconds, workers, control, options, feasibil
     try:
         result = _search(snapshot, time_budget_seconds, workers, control, options, feasibility_only,
                          diagnostic_proposal, deterministic, hint=hint, has_solution=has_solution,
-                         checkpoint_fixations=checkpoint_fixations,
+                         preparation_key=key, checkpoint_fixations=checkpoint_fixations,
                          hint_verified=state.get('provisional') is False,
                          confirmed_hint=(confirmed or {}).get('hint'),
                          saved_staffing=saved_staffing, discard_model=discard_model, save_validated=save_validated,
@@ -4824,7 +4832,7 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
             before_score, scoring, model, live_coverage, diagnostic_domains, diagnostic_objectives,
             coverage_floor_rows, repair_shortfalls, round_pools, coverage_deficits, order_inputs=None, ranked_constants=None,
             ranked_eligible=(), record_strict_attempts=False, score_program=None,
-            hint_verified=False, confirmed_hint=None, checkpoint_fixations=None, saved_staffing=(), discard_model=None,
+            preparation_key=None, hint_verified=False, confirmed_hint=None, checkpoint_fixations=None, saved_staffing=(), discard_model=None,
             save_validated=None):
     from .cp_sat_score import SCORE_SCALE
     from .ranked_turns import KEPT_LINKS, VOLUME_PREFIX, order_reserve, start_order, unnamed_links
@@ -5107,7 +5115,9 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
     # Every rule is in the model in both passes; the shortlist only narrows who the first pass may choose.
     shortlist_started = time.monotonic()
     # A completed incumbent goes straight to the full model or, after Stop, to validation.
-    width = options.shortlist_width if values is None and not control.stopped and not strict_rounds else 0
+    shortage_tier = names.index(shortage_only.STAGE) if shortage_only.STAGE in names else None
+    width = (options.shortlist_width if values is None and not control.stopped
+             and not strict_rounds and shortage_tier is None else 0)
     if width:
         control.phase('preparation')
     shortlist_shifts = sorted(shifts, key=lambda s: (aware(s['start']), s['id'])) if width else ()
@@ -5336,7 +5346,7 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
             if values is not None:
                 bound(tier, objective, current())
                 control.check()
-            if values is not None and current() <= floor():
+            if values is not None and tier != shortage_tier and current() <= floor():
                 best = round(current())
                 outcome[tier] = {'tier': tier, 'name': names[tier], 'value': best, 'proven_optimal': True,
                                  'stopped_without_improvement': False}
@@ -5373,7 +5383,7 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
             deficit = names[tier] in {'coverage', 'desired_coverage', 'rules'}
             diagnostic_desired = diagnostic_proposal and names[tier] == 'desired_coverage'
             limit = (shared * (.5 if shortlist else 1)
-                     if names[tier] in {'coverage', 'desired_coverage'} or values is None
+                     if names[tier] in {'coverage', 'desired_coverage', shortage_only.STAGE} or values is None
                      # An unproven order is no result, so it never waits for the priorities that run again after it.
                      or names[tier].startswith('ranked_') else share)
             if names[tier] == 'desired_coverage' and fill_budget is not None:
@@ -5440,7 +5450,8 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
                 control.context.update(tier=tier, candidates='shortlist' if shortlist else 'all')
                 control.stage("finding" if values is None else "improving", tier=tier)
                 # Give diagnostic desired cover its allocated slice so the inherited hint cannot trigger a plateau.
-                control.stall_seconds = (None if feasibility_only or deterministic or names[tier] == 'coverage' or diagnostic_desired
+                control.stall_seconds = (None if feasibility_only or deterministic or tier == shortage_tier
+                                         or names[tier] == 'coverage' or diagnostic_desired
                                          else options.stop_without_improvement_seconds or None)
                 # Widen the provisional shortlist on its ordinary plateau. Spend the fairness extension
                 # comparing every eligible candidate, not polishing an artificially restricted audience.
@@ -5583,6 +5594,8 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
                 # Coverage at its floor stays proven even when the operator stopped the search.
                 proven = status == cp_model.OPTIMAL and not shortlist or best <= floor() and (
                     not control.stopped or names[tier] == 'coverage')
+                if tier == shortage_tier:
+                    proven = status == cp_model.OPTIMAL and not shortlist
                 outcome[tier] = {'tier': tier, 'name': names[tier], 'value': best, 'proven_optimal': proven,
                                  'stopped_without_improvement': control.stalled, 'search_status': solver.status_name(status)}
             if attempted and control.fairness_plateau:
@@ -5606,7 +5619,9 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
             if not shortlist and managed_search and timed_out and not proven:
                 # Keep the earliest unfinished priority while later tiers use this allocation.
                 exhausted = exhausted or (tier, used_budget)
-            if names[tier] == 'coverage' and not proven and (not feasible or pending_tiers):
+            if tier == shortage_tier and not proven:
+                pending_tiers.clear()
+            elif names[tier] == 'coverage' and not proven and (not feasible or pending_tiers):
                 if not shortlist or not feasible and not timed_out:
                     coverage_gate_blocked = True
                 pending_tiers.clear()
@@ -5762,6 +5777,9 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
         scoped_cover_gaps.append({**finding, '_scoped_cover_key': key, '_lead_source': lead})
         return True
 
+    if shortage_tier is not None and not outcome.get(shortage_tier, {}).get('proven_optimal'):
+        return {**result, 'status': 'needs_more_time', 'additions': [], 'removals': [], 'optimality_proven': False,
+                'message': 'The minimum number of duties above base is unverified. Allow more search time.'}
     round_proof = None
     if strict_rounds:
         last_round = max(t for t, name in enumerate(names) if name.startswith('weekly_round:'))
@@ -5897,6 +5915,17 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
         proposal.update(status='candidate_with_gaps', optimality_proven=False,
                         message=(DIAGNOSTIC_PROPOSAL_MESSAGE if diagnostic_proposal else
                                  'Locked sessions still have open places. The editable sessions have been scheduled; no locked assignments were changed.'))
+    if shortage_tier is not None:
+        if (proposal['status'] == 'candidate_feasible' and '_minimum_repair_people' not in snapshot
+                and '_group_witness_population' not in snapshot):
+            receipt = shortage_only.proof(result, preparation_key)
+            if receipt is None:
+                return {**result, 'status': 'translation_error', 'additions': [], 'removals': [],
+                        'optimality_proven': False, 'message': 'The minimum extra duties disagree with the rota check.'}
+            result['shortage_proof'] = receipt
+        else:
+            result.setdefault('warnings', []).append(
+                'Only a complete, verified run can apply shortage-only staffing. Resolve the gaps and rerun.')
     control.validated_result = {**result, **proposal, **({'warnings': result['warnings'].copy()} if 'warnings' in result else {})}
     if not feasibility_only:
         from .solver_diagnostics import explain_unmet_requirements

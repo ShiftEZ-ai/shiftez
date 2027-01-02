@@ -1708,21 +1708,21 @@ def on_reviewed(db, actor, workspace, reason, *, fresh=False, notify_reviewers=T
     if row and any(c['workspace_id'] == workspace.id for c in row.changes):
         note = workspace.return_note if workspace.status == 'draft' else None
         # Reopen, Return and Withdraw come here with a draft that an older version sent with a taken-back change.
-        undone = {ident for ident, where in taken_back(db, row, workspace).items() if where == row.id}
+        approved_before = set()
+        taken = taken_back(db, row, workspace, approved_before)
+        undone = {ident for ident, where in taken.items() if where == row.id}
         row.changes = [{**c, 'status': 'withdrawn' if c['id'] in undone else workspace.status,
                         'return_note': None if c['id'] in undone else note}
                        if c['workspace_id'] == workspace.id else c for c in row.changes]
         row.revision += 1
         history(db, actor, 'publication_change_lists', row, reason)
         if workspace.status == 'approved':
-            # SW3-B-08: one notice per person per amendment naming each absence (one per changed duty read as duplicates).
-            # A change approved again after it was reopened or restored names the same absences: that notice stands.
-            for person, spans in absences_by_person(row, workspace).items():
-                key = f"absence-approved:{workspace.id}:{person}"
-                if db.scalar(select(m.Outbox.id).where(m.Outbox.event_key == key)) is None:
-                    outbox(db, actor, key, 'absence_approved',
-                           {'person_id': person, 'workspace_id': workspace.id,
-                            'start': spans[0]['start'], 'end': spans[-1]['end'], 'spans': spans})
+            # Withdrawal creates a new candidate. Change IDs survive it and a move to a later publication.
+            # Group only newly approved duties per person, even when old and new changes were sent together.
+            for person, spans in absences_by_person(row, workspace, exclude=approved_before).items():
+                outbox(db, actor, f"absence-approved:{workspace.id}:{person}", 'absence_approved',
+                       {'person_id': person, 'workspace_id': workspace.id,
+                        'start': spans[0]['start'], 'end': spans[-1]['end'], 'spans': spans})
 
     if workspace.status in {'draft', 'approved'}:
         # A return, final approval, withdrawal, or archive settles every pending seat notice.
@@ -1769,23 +1769,24 @@ def on_reviewed(db, actor, workspace, reason, *, fresh=False, notify_reviewers=T
 
 
 
-def absences_by_person(row, workspace, status=None):
+def absences_by_person(row, workspace, *, exclude=()):
     """The amendment's staged absences per person, earliest first (start/end only: never a private reason)."""
     spans = {}
     for change in row.changes:
-        if change['workspace_id'] == workspace.id and (status is None or change['status'] == status):
+        if change['workspace_id'] == workspace.id and change['status'] == 'approved' and change['id'] not in exclude:
             for absence in change.get('absences', []):
                 spans.setdefault(absence['person_id'], []).append({'start': str(absence['start']), 'end': str(absence['end'])})
     return {person: sorted(rows, key=lambda r: r['start']) for person, rows in spans.items()}
 
 
-def taken_back(db, row, draft=None):
+def taken_back(db, row, draft=None, approved_before=None):
     """The one answer to "did Undo take this change back": change id -> the list where it did, this list first, or None
     where it did here and the list's own draft holds the change again (`back_in_draft`).
 
     Asked for the changes a `draft` was sent with, else for the unsent ones of the list, by everything that sends, approves,
     publishes, restores or carries on a change. A change keeps its id in the next publication's list, so the lists it came
-    from count too. The status alone is not enough: an older version made a taken-back change unsent or sent again. It did
+    from count too. Collect prior approvals by that same ID when requested, without reading those versions twice.
+    The status alone is not enough: an older version made a taken-back change unsent or sent again. It did
     so with a draft that was sent before, so a change that was never sent needs no look at the history."""
     if draft is None:
         ids = {c['id'] for c in row.changes if c['status'] == 'draft' and c.get('submitted_session_ids')}
@@ -1793,17 +1794,73 @@ def taken_back(db, row, draft=None):
     else:
         listed = list_history(db, row)
         ids = {c['id'] for c in listed if c['workspace_id'] == draft.id}
-    undone, own = {}, row
+
+    def previous(current):
+        return change_list(db, select(m.Publication.supersedes_id).where(
+            m.Publication.id == current.publication_id).scalar_subquery())
+
+    undone = _historical_undo(row, ids, listed, previous, lambda current: list_history(db, current), approved_before)
+    here = {ident for ident, where in undone.items() if where == row.id}
+    return undone | dict.fromkeys(back_in_draft(db, row, here)) if here else undone
+
+
+def _historical_undo(row, ids, listed, previous, history_of, approved_before=None):
+    """Follow only changes that were sent, stopping at the first Undo for each change."""
+    undone = {}
     while ids:
         for change in listed:
-            if change['id'] in ids and change['status'] == 'withdrawn':
+            if change['id'] not in ids:
+                continue
+            if approved_before is not None and change['status'] == 'approved':
+                approved_before.add(change['id'])
+            if change['status'] == 'withdrawn':
                 undone[change['id']] = row.id
-        row = change_list(db, select(m.Publication.supersedes_id).where(m.Publication.id == row.publication_id).scalar_subquery())
+        remaining = ids - undone.keys()
+        if not remaining:
+            break
+        row = previous(row)
         # Not only the ones it shows as moved: an older draft of that list, once restored, gave them its own state again.
-        ids = {c['id'] for c in row.changes if c['id'] in ids - undone.keys() and c.get('submitted_session_ids')} if row else set()
-        listed = list_history(db, row) if ids else []
-    here = {ident for ident, where in undone.items() if where == own.id}
-    return undone | dict.fromkeys(back_in_draft(db, own, here)) if here else undone
+        ids = {c['id'] for c in row.changes if c['id'] in remaining and c.get('submitted_session_ids')} if row else set()
+        listed = history_of(row) if ids else []
+    return undone
+
+
+def taken_back_for_display(db, department_id, lists):
+    """Read Undo for many lists at once. Only commands need to check what the draft still holds after Undo."""
+    if not lists:
+        return set()
+    pub, changes = m.Publication, m.PublicationChangeList
+    rows = {row.id: row for row, _, _ in lists}
+    prior = {row.id: parent for row, parent, _ in lists if parent}
+    ancestors = {}
+    if prior:
+        # A carried change keeps its id across publications. Stop at a break in the chain of change lists.
+        parents = select(pub.id, pub.supersedes_id).join(changes, changes.publication_id == pub.id).where(
+            pub.department_id == department_id, changes.department_id == department_id)
+        chain = parents.where(pub.id.in_(set(prior.values()))).cte(recursive=True)
+        chain = chain.union_all(parents.join(chain, pub.id == chain.c.supersedes_id))
+        wanted = set().union(*(ids for _, _, ids in lists))
+        for row, parent in db.execute(select(changes, chain.c.supersedes_id).join(
+                chain, changes.publication_id == chain.c.id).where(changes.department_id == department_id)):
+            if any(c['id'] in wanted and c.get('submitted_session_ids') for c in row.changes):
+                rows[row.id] = ancestors[row.publication_id] = row
+                prior[row.id] = parent
+
+    histories = {row.id: list(row.changes) for row in rows.values()}
+    version = m.DefinitionHistory
+    for ident, snapshot in db.execute(select(version.object_id, version.snapshot)
+            .join(changes, changes.id == version.object_id).where(changes.department_id == department_id,
+                changes.id.in_(rows), *_since_first_send(changes))):
+        histories[ident].extend(snapshot['changes'])
+
+    def previous(row):
+        return ancestors.get(prior.get(row.id))
+
+    def history_of(row):
+        return histories[row.id]
+
+    return {(row.id, ident) for row, _, ids in lists
+            for ident in _historical_undo(row, ids, history_of(row), previous, history_of)}
 
 
 def back_in_draft(db, row, undone):
@@ -1832,18 +1889,24 @@ def list_history(db, row):
     """The changes as this list held them, now and in each version since the first of its drafts was sent.
 
     Every version holds the whole list, so older ones are not read."""
+    versions = db.scalars(select(m.DefinitionHistory.snapshot).where(*_since_first_send(row)))
+    return [*row.changes, *(c for snapshot in versions for c in snapshot['changes'])]
+
+
+def _since_first_send(row):
+    """The same revision boundary for one list or a join against all lists on Home."""
     version = m.DefinitionHistory
     own = (version.department_id == row.department_id, version.kind == 'publication_change_lists', version.object_id == row.id)
     sent = select(func.min(m.Workspace.created_at)).where(
         m.Workspace.department_id == row.department_id, m.Workspace.base_publication_id == row.publication_id,
         m.Workspace.id != row.workspace_id,
-        ~select(m.SwapRequest.id).where(m.SwapRequest.workspace_id == m.Workspace.id).exists()).scalar_subquery()
+        ~select(m.SwapRequest.id).where(m.SwapRequest.workspace_id == m.Workspace.id).exists()
+    ).correlate(m.PublicationChangeList).scalar_subquery()
     # The time only finds the version that was written together with the draft. From there the list's own order counts,
     # so another server's clock cannot hide an Undo.
-    first = select(func.min(version.object_revision)).where(*own, version.created_at >= sent).scalar_subquery()
-    versions = [row.changes, *(snapshot['changes'] for snapshot in db.scalars(
-        select(version.snapshot).where(*own, version.object_revision >= first)))]
-    return [c for listed in versions for c in listed]
+    first = select(func.min(version.object_revision)).where(
+        *own, version.created_at >= sent).correlate(m.PublicationChangeList).scalar_subquery()
+    return *own, version.object_revision >= first
 
 
 def leave_out(row, undone):
@@ -1886,7 +1949,7 @@ def materialize_absences(db, actor, workspace, row, reason):
                 history(db, actor, 'availability', absence, reason)
                 bump_inputs(db, actor, availability=True)
     # SW3-B-08: one "recorded" notice per person per amendment, naming each absence.
-    for person, spans in (absences_by_person(row, workspace, 'approved') if row else {}).items():
+    for person, spans in (absences_by_person(row, workspace) if row else {}).items():
         outbox(db, actor, f"availability-published:{workspace.id}:{person}", 'availability', {'person_id': person, 'spans': spans})
     return changed
 

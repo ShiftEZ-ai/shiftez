@@ -10,6 +10,7 @@ from packages.domain import candidate_evidence, cp_sat, validation
 from packages.domain.solver_control import Cancelled, SolverControl
 from packages.domain.time import aware
 from tests.rota_strategies import CLINIC, DEPARTMENT, participant, policy, snapshot, uid
+from tests.test_golden_department import _instrument_preparation
 
 
 def _rota():
@@ -279,3 +280,25 @@ def test_deterministic_search_preserves_status_and_assignments(monkeypatch):
     assert actual['additions']
     for key in ('status', 'solver_status', 'weighted_status', 'optimality_proven', 'additions', 'removals'):
         assert actual[key] == expected[key], key
+
+
+@pytest.mark.parametrize(('mode', 'shared'), [('any', True), ('regular', False)])
+def test_golden_preparation_timing_keeps_the_same_qualification_path(monkeypatch, mode, shared):
+    data = _rota()
+    data['eligibilities'][0]['duty_mode'] = mode
+    decisions = []
+    can_share = cp_sat._can_share_mode_qualification
+
+    def decide(view):
+        decisions.append(can_share(view))
+        return decisions[-1]
+
+    monkeypatch.setattr(cp_sat, '_can_share_mode_qualification', decide)
+    _, *work = _profile(data)
+    phases = {}
+    _instrument_preparation(monkeypatch, phases)
+    _, *timed_work = _profile(data)
+    assert decisions == [shared, shared]
+    assert timed_work == work
+    assert len(phases['prepare_candidates']) == 1
+    assert 'prepare_other' not in phases

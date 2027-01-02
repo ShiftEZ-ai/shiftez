@@ -1,10 +1,12 @@
 """Authenticated external monitor evidence and bounded host status observations."""
 from collections import deque
+from datetime import datetime
 import hashlib
 from io import BytesIO
 import json
 import os
 from pathlib import Path
+import re
 import secrets
 import stat
 from sqlalchemy import select
@@ -13,6 +15,39 @@ from apps.api.auth import ORGANISATION_PAUSED, ORGANISATION_PAUSED_MESSAGE, dige
 from apps.api.errors import Problem, require
 from apps.api.serialization import json_value
 from packages.contracts import schemas as s
+
+
+SERVICE_ALERTS = frozenset({
+    "ShiftEZReadinessUnknown", "ShiftEZApiUnavailable", "ShiftEZServiceUnavailable",
+    "ShiftEZApiTelemetryMissing", "ShiftEZApiErrors", "ShiftEZApiSlow",
+    "ShiftEZPoolSaturated", "ShiftEZTrafficSkew", "ShiftEZWorkerTelemetryMissing",
+    "ShiftEZDeliveryFailures", "ShiftEZDeliveryRetries",
+    "ShiftEZWorkerHeartbeatStale", "ShiftEZQueueLag", "ShiftEZWorkerRetries",
+})
+
+
+def _service_alert(envelope):
+    """One Alertmanager v4 notification per group. Discard all untrusted evidence."""
+    alerts = envelope.get("alerts")
+    if (envelope.get("version") != "4" or type(envelope.get("truncatedAlerts")) is not int
+            or envelope["truncatedAlerts"] != 0 or not isinstance(alerts, list) or len(alerts) != 1
+            or not isinstance(alerts[0], dict)):
+        raise ValueError("Expected a single complete notification")
+    alert = alerts[0]
+    labels = alert.get("labels")
+    status = alert.get("status")
+    started = alert.get("startsAt")
+    if (not isinstance(labels, dict) or labels.get("service") != "shiftez"
+            or not isinstance(labels.get("alertname"), str) or labels["alertname"] not in SERVICE_ALERTS
+            or status not in ("firing", "resolved") or status != envelope.get("status")
+            or not isinstance(started, str)
+            or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,9})?(?:Z|[+-][0-9]{2}:[0-9]{2})", started)):
+        raise ValueError("Invalid service notification")
+    # Rule labels are constant per environment. End time and annotations change on resend.
+    instant = datetime.fromisoformat(started)
+    state = "down" if status == "firing" else "up"
+    event_id = hashlib.sha256(f"{instant.timestamp()}:{state}".encode()).hexdigest()
+    return {"source": "slo:" + labels["alertname"], "state": state, "event_id": event_id}
 
 
 def integration(db, actor):
@@ -56,7 +91,13 @@ def parse_payload(raw):
     try:
         payload = json.loads(raw, parse_constant=invalid_constant)
         require(isinstance(payload, dict), "MONITOR_EVENT_INVALID", "A JSON monitor event is required")
-        if "monitor_status" in payload and not ("source" in payload and "state" in payload):
+        # A provider may report truncatedAlerts alone as ordinary monitor evidence.
+        if (("truncatedAlerts" in payload and payload.keys() & {"alerts", "groupKey", "version"})
+                or ("groupKey" in payload and "version" in payload)
+                or ("alerts" in payload and payload.get("version") == "4")):
+            payload = _service_alert(payload)
+            source, state, event_id = payload["source"], payload["state"], payload["event_id"]
+        elif "monitor_status" in payload and not ("source" in payload and "state" in payload):
             require(payload.get("monitor_status") in ("online", "offline")
                     and isinstance(payload.get("monitor_id"), str) and 1 <= len(payload["monitor_id"]) <= 160
                     and type(payload.get("timestamp")) is int and payload["timestamp"] >= 0,
@@ -64,6 +105,7 @@ def parse_payload(raw):
             source, state, event_id = "hetrixtools", {"online": "up", "offline": "down"}[payload["monitor_status"]], None
         else:
             event = s.MonitorEvent.model_validate(payload)
+            require(not event.source.startswith("slo:"), "MONITOR_EVENT_INVALID", "Reserved service alert source")
             source, state, event_id = event.source, event.state, event.event_id
         canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
         require(len(canonical.encode("utf-8")) <= s.MONITOR_LIMITS["body_bytes"],

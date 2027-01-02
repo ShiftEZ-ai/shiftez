@@ -28,7 +28,7 @@ def checkout(tmp_path):
 @pytest.mark.parametrize('name', ['apps/web/src/a.ts', 'apps/web/src/new.ts', 'apps/web/tsconfig.json',
                                  'apps/web/public/index.html', 'package-lock.json',
                                  'requirements/ci-runtimes.json', 'scripts/compiled_client.py',
-                                 'scripts/bundle_web.mjs'])
+                                 'scripts/transpile_web.mjs', 'scripts/bundle_web.mjs'])
 def test_key_changes_for_source_tree_toolchain_or_builder_but_not_build_output(checkout, name):
     before = client.source_key(checkout)
     bundle = checkout / 'apps/web/dist/assets'

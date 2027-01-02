@@ -1,6 +1,7 @@
 """Candidate rows that were not all stored ahead are completed before the finish takes the lock every save needs."""
 from contextlib import ExitStack
 from dataclasses import replace
+from math import ceil
 from threading import Semaphore, get_ident
 from time import monotonic, sleep
 from types import SimpleNamespace
@@ -253,11 +254,17 @@ def test_a_sign_that_cannot_be_written_takes_little_time_from_the_finish(run, mo
     assert_delivered(run.h, run.job_id, run.rows())
 
 
+def _whole_second(value):
+    """Round `value` up to a whole second so adding integer budgets never loses a float64 ULP across 2**k."""
+    return ceil(value)
+
+
 @pytest.mark.parametrize('h', [pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
 def test_a_finish_that_waits_for_the_lock_of_all_saves_again_and_again_shows_a_living_worker(run, monkeypatch):
     """Each try gives up after its time. The sign needs no shared lock, and the lease is not renewed by waiting."""
-    # Only the simulated waits advance time. A slow initial claim must not spend the short write budget.
-    start = monotonic()
+    # Only the simulated waits advance time, from a whole second so adding 2 s never loses a float64 ULP across 2**k
+    # (which made database._remaining truncate 1999.9999999999432 ms to 1999 ms and stop 1 ms early).
+    start = _whole_second(monotonic())
     monkeypatch.setattr(run.clock, 'monotonic', lambda: start + run.offset[0])
     settings = replace(run.h.settings, command_write_budget_ms=2000)
     engine = run.engine.execution_options(rota_write_settings=settings)
@@ -286,6 +293,32 @@ def test_a_finish_that_waits_for_the_lock_of_all_saves_again_and_again_shows_a_l
     assert len(tries) == 5 and len(run.finishes) == 1 and get_ident() not in run.renewals
     assert longest_silence(signs, tries[0], tries[-1]) < SILENT
     assert_delivered(run.h, run.job_id, run.rows())
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize('reading', [255.066579202, 449.066579202, 511.066579202, 511.0, 1023.066579202])
+def test_frozen_finish_clock_stays_exact_across_power_of_two_boundaries(monkeypatch, reading):
+    """A fractional monotonic() reading just below 2**k rounds (start + 2.0) - start down by 1 ULP, causing
+    database._remaining() to truncate 1999.9999999999432 ms to 1999 ms. Anchoring on a whole second prevents that."""
+    budget_s = 2000 / 1000
+    # Prove the exact boundary condition that failed in CI on raw fractional readings below 2**k.
+    if reading == 511.066579202:
+        monkeypatch.setattr(database, 'time', SimpleNamespace(monotonic=lambda: reading))
+        assert database._remaining(reading + budget_s) == 1999
+
+    start, offset = _whole_second(reading), [0.0]
+    assert start >= reading
+    monkeypatch.setattr(database, 'time', SimpleNamespace(monotonic=lambda: start + offset[0]))
+    for _ in range(4):
+        started = start + offset[0]
+        deadline = started + budget_s
+        remaining_ms = database._remaining(deadline)
+        assert remaining_ms == 2000
+        offset[0] += min(2, remaining_ms / 1000)
+        assert start + offset[0] == started + budget_s
+        with pytest.raises(DatabaseWriteTimeout):
+            database._remaining(deadline)
+        offset[0] += SILENT * 2 / 3
 
 
 @pytest.fixture

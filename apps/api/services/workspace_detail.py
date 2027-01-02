@@ -213,21 +213,39 @@ def _window(db, actor, workspace, query, settings):
     return select(m.Shift).where(m.Shift.workspace_id == workspace.id, m.Shift.start < hi, m.Shift.end > lo), lo, hi, org.timezone
 
 
-def _sessions(db, workspace, shifts, lo, hi):
+def _sessions(db, workspace, shifts, lo, hi, *, page=None):
+    """Projected sessions and the total before paging. Edits need the entire window."""
     columns = shift_select_columns(db)
     selected = list(db.execute(shifts.with_only_columns(*columns).order_by(m.Shift.start, m.Shift.id)).mappings())
-    focus = {row['id'] for row in selected}
+    total = len(selected)
+    if not total:
+        return [], 0
+    # Issued rows can disappear in projection. Only an ordinary draft pages one-to-one.
+    partial = (page is not None and (page.start > 0 or page.stop < total)
+               and workspace.status == 'draft' and workspace.base_publication_id is None
+               and workspace.replaces_publication_id is None and workspace.context_draft_id is None
+               and workspace.archived_at is None and access_record(db, workspace)['purpose'] == 'alternative')
+    focus = {row['id'] for row in (selected[page] if partial else selected)}
+    if not focus:
+        return [], total
     peers = []
-    if selected:
-        first = min(aware(row['start']) for row in selected)
-        last = max(aware(row['end']) for row in selected)
-        if first < lo or last > hi:
-            # Overnight tails can meet an own session outside the displayed day, just as external ones can.
-            peers = list(db.execute(select(*columns).where(m.Shift.workspace_id == workspace.id,
-                m.Shift.start < last, m.Shift.end > first, or_(m.Shift.start >= hi, m.Shift.end <= lo))).mappings())
-    # Project all overlapping sessions before paging so a page edge cannot hide a conflict.
-    projected = project_series_shifts(db, workspace, shift_records(db, [*selected, *peers]), window=(lo, hi))
-    return [row for row in projected if row['id'] in focus]
+    first = min(aware(row['start']) for row in selected)
+    last = max(aware(row['end']) for row in selected)
+    required = focus if partial else None
+    if first < lo or last > hi:
+        # Overnight tails can meet an own session outside the displayed day, just as external ones can.
+        peers = list(db.execute(select(*columns).where(m.Shift.workspace_id == workspace.id,
+            m.Shift.start < last, m.Shift.end > first, or_(m.Shift.start >= hi, m.Shift.end <= lo))).mappings())
+        if partial:
+            # Even empty overnight duties can extend the external work and absence lookup.
+            required = focus.union(row['id'] for row in selected if aware(row['start']) < lo or aware(row['end']) > hi)
+            required.update(row['id'] for row in peers)
+    records = shift_records(db, [*selected, *peers], draft_page=required)
+    projected = project_series_shifts(db, workspace, records, window=(lo, hi))
+    rows = [row for row in projected if row['id'] in focus]
+    if partial:
+        return rows, total
+    return (rows if page is None else rows[page]), len(rows)
 
 
 def _labelled(db, actor, workspace, rows, query, timezone):
@@ -296,13 +314,13 @@ def part(db, actor, workspace, query, settings):
     page = slice(query.offset, query.offset + limit)
     coverage, wishes = [], []
     if query.part == 'shifts':
-        rows = _sessions(db, workspace, shifts, lo, hi)
-        items, wishes = _labelled(db, actor, workspace, rows[page], query, timezone)
+        rows, total = _sessions(db, workspace, shifts, lo, hi, page=page)
+        items, wishes = _labelled(db, actor, workspace, rows, query, timezone)
         wishes = [] if query.offset else wishes
     else:
         rows, coverage, own = _checks(db, workspace, shifts, lo, hi)
         items = _disclosed(db, actor, rows[page], own)
-    total = len(rows)
+        total = len(rows)
     return {'workspace_id': workspace.id, 'revision': workspace.revision, 'part': query.part,
         'start': query.start.isoformat(), 'end': query.end.isoformat(), 'items': items, 'total': total, 'offset': query.offset,
         'limit': limit, 'has_more': query.offset + len(items) < total,
@@ -317,7 +335,8 @@ def edited(db, actor, workspace, query, settings, shift_ids):
     # First: once the rota's check is loaded, `stored_checks` no longer takes the display kept while a check is pending.
     detail = compact(db, actor, workspace)
     shifts, lo, hi, timezone = _window(db, actor, workspace, query, settings)
-    rows, named = _sessions(db, workspace, shifts, lo, hi), set(shift_ids)
+    rows, _ = _sessions(db, workspace, shifts, lo, hi)
+    named = set(shift_ids)
     # A session these now overlap with shows it too, though nothing in it was edited.
     named |= {conflict['other_shift_id'] for row in rows if row['id'] in named
               for conflict in row.get('double_booking_conflicts', ()) if conflict.get('other_shift_id')}

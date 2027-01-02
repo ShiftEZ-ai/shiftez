@@ -1,5 +1,6 @@
 """The review-gate check, run against a synthetic GitHub API, and its workflow, review-gate.yml."""
 from email.message import Message
+from http.client import BadStatusLine
 import io
 import json
 from pathlib import Path
@@ -328,9 +329,23 @@ def test_ready_pull_request_milestone_mismatching_linked_issue_fails(gate, verb)
     assert 'gh pr edit 42 --milestone "v0.1.8"' in output
 
 
-def test_ready_pull_request_checks_first_non_commented_same_repo_issue(gate):
+@pytest.mark.parametrize("closing_verb", ["Closes", "Fixes", "Resolves"])
+def test_ready_pull_request_prefers_closing_issue_over_refs(gate, closing_verb):
     code, output, _, requests = gate(
-        body="<!-- Closes #99 -->\nRefs #12\nCloses #88",
+        body=f"<!-- Closes #99 -->\nRefs #12\n{closing_verb} #88",
+        milestone="v0.2.0",
+        issues={
+            12: {"state": "open", "milestone": {"title": "v0.2.0"}},
+            88: {"state": "open", "milestone": {"title": "v0.1.8"}},
+            99: {"state": "open", "milestone": {"title": "v0.9.9"}},
+        },
+    )
+    assert code == 1 and "#88" in output and requests == ["/pulls/42/files", "/pulls/42", "/issues/88"]
+
+
+def test_ready_pull_request_checks_first_non_commented_refs_when_no_closing_issue(gate):
+    code, output, _, requests = gate(
+        body="<!-- Closes #99 -->\nRefs #12\nRefs #88",
         milestone="v0.2.0",
         issues={
             12: {"state": "open", "milestone": {"title": "v0.1.8"}},
@@ -353,13 +368,15 @@ def test_linked_non_open_or_non_issue_or_unmilestoned_item_is_ignored(gate, link
     assert code == 0 and "Routine PR" in output
 
 
-@pytest.mark.parametrize("failure", [404, 403, 429, "network", "json"])
+@pytest.mark.parametrize("failure", [404, 403, 429, "http_exception", "network", "json"])
 def test_linked_issue_lookup_failure_is_ignored_gracefully(gate, failure):
     def answer(path):
         if path != "/issues/12":
             return None
         if isinstance(failure, int):
             raise HTTPError(API, failure, "Failed", Message(), None)
+        if failure == "http_exception":
+            raise BadStatusLine("malformed status line")
         if failure == "network":
             raise OSError("timeout")
         raw = io.BytesIO(b"not-json")
@@ -402,11 +419,13 @@ def test_frozen_legacy_v1_blocks_non_exempt_edits_on_draft_and_ready(gate, label
         assert "Legacy `apps/web/src/` is frozen" in text
         assert "`apps/web-v2/`" in text
         assert f"`{FROZEN_V1}`" in text
-        assert "`kind:bug`" in text and "`kind:safety`" in text and "`kind:security`" in text
+        assert "bug/safety/privacy/security fixes" in text
+        assert "`kind:bug`" in text and "`kind:privacy`" in text and "`kind:safety`" in text and "`kind:security`" in text
 
 
 @pytest.mark.parametrize("labels", [
     ("kind:bug",),
+    ("kind:privacy",),
     ("kind:safety",),
     ("kind:security",),
     ("kind:feat", "v1-exception"),
@@ -841,7 +860,7 @@ def test_the_check_is_fast_and_read_only():
     job = workflow()["jobs"]["review-gate"]
     assert job["name"] == "review-gate" and job["if"] == "github.event_name == 'pull_request'"
     assert job["runs-on"] == "ubuntu-24.04" and job["timeout-minutes"] == 5 and "needs" not in job
-    assert job["permissions"] == {"contents": "read", "pull-requests": "read"}
+    assert job["permissions"] == {"contents": "read", "issues": "read", "pull-requests": "read"}
     checkout, check = job["steps"]
     assert checkout["uses"] == "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"
     assert checkout["with"] == {"ref": "main", "persist-credentials": False}

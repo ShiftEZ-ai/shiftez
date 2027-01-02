@@ -10,6 +10,7 @@ again.
 import argparse
 from dataclasses import dataclass
 from functools import cache
+from http.client import HTTPException
 import json
 import os
 import re
@@ -114,7 +115,7 @@ CRITICAL_PATHS = (
 REVIEWERS = {"OWNER", "MEMBER", "COLLABORATOR"}
 WRITERS = {"admin", "maintain", "write"}
 LOGIN = re.compile(r"[a-z0-9][a-z0-9_-]*")
-ISSUE_REFERENCE = re.compile(r"(?i)\b(?:closes|fixes|resolves|refs)[ \t]+#([1-9][0-9]*)\b")
+ISSUE_REFERENCE = re.compile(r"(?i)\b(closes|fixes|resolves|refs)[ \t]+#([1-9][0-9]*)\b")
 NO_ISSUE = re.compile(r"(?i)\bno issue:[ \t]*(?!<reason>)\S")
 BOT_AUTHORS = {"dependabot[bot]", "renovate[bot]", "github-actions[bot]"}
 
@@ -136,7 +137,7 @@ FROZEN_PATH_RULES = (
             "apps/web/src/generated.ts",
             "apps/web/src/generated_tables.ts",
         ),
-        allowed_labels=frozenset({"kind:bug", "kind:safety", "kind:security", "v1-exception"}),
+        allowed_labels=frozenset({"kind:bug", "kind:privacy", "kind:safety", "kind:security", "v1-exception"}),
         replacement="apps/web-v2/",
     ),
 )
@@ -222,11 +223,23 @@ def critical_files(files):
                                      for name in (file["filename"], file.get("previous_filename")) if name])
 
 
+def primary_linked_issue(body, pr_number=None):
+    """The primary linked issue number from body, preferring closing verbs over Refs."""
+    matches = ISSUE_REFERENCE.findall(body)
+    for verb, issue_number in matches:
+        if verb.lower() != "refs" and issue_number != pr_number:
+            return issue_number
+    for _, issue_number in matches:
+        if issue_number != pr_number:
+            return issue_number
+    return None
+
+
 def linked_issue_milestone(root, token, issue_number):
     """The milestone title of an open same-repo issue, or None when absent, closed, a PR, or unreadable."""
     try:
         issue, _ = request(f"{root}/issues/{issue_number}", token)
-    except (HTTPError, OSError, ValueError):
+    except (HTTPError, HTTPException, OSError, ValueError):
         return None
     if not isinstance(issue, dict) or issue.get("pull_request") is not None or issue.get("state") != "open":
         return None
@@ -256,7 +269,7 @@ def frozen_path_errors(files, labels, title):
             extra = f" (+{len(matched) - 5} more)" if len(matched) > 5 else ""
             errors.append(
                 f"Legacy `{rule.prefix}` is frozen for new features/perf — build new UI in `{rule.replacement}` "
-                f"(bug/safety/security fixes or approved exceptions with {allowed}, or `Revert ...` PRs, are allowed): "
+                f"(bug/safety/privacy/security fixes or approved exceptions with {allowed}, or `Revert ...` PRs, are allowed): "
                 f"{sample}{extra}"
             )
     return errors
@@ -366,8 +379,7 @@ def check(environment):
                 metadata_missing.append(
                     f'Ready PR must set a milestone (run `gh pr edit {number} --milestone "<milestone>"`)'
                 )
-            elif issue_match and issue_match.group(1) != number:
-                linked_number = issue_match.group(1)
+            elif linked_number := primary_linked_issue(body, number):
                 issue_milestone = linked_issue_milestone(root, token, linked_number)
                 if issue_milestone and issue_milestone != pr_milestone:
                     metadata_missing.append(

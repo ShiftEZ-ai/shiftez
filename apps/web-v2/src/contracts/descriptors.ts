@@ -151,6 +151,8 @@ export const DESCRIPTORS = {
     "organisation_feature_flags": "organisation",
     "organisation_policy_blueprints": "organisation",
     "organisation_settings": "organisation",
+    "organisation_signup_audits": "platform",
+    "organisation_signups": "platform",
     "organisation_subscriptions": "organisation",
     "organisations": "organisation",
     "outbox": "organisation",

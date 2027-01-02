@@ -2873,6 +2873,7 @@ def prune_security_state(engine, batch=500, *, settings=None):
         from apps.api import stream_leases
         from apps.api.auth import pending_activity_clause
         from apps.api.services import agent_oauth, mailboxes
+        from apps.api.services import organisation_signup
         mailboxes.prune(conn, settings)
         cutoff = moment - timedelta(days=EXPIRED_SESSION_DAYS)
         consent = select(m.MailboxOAuthFlow.id).where(m.MailboxOAuthFlow.session_id == m.Session.id).exists()
@@ -2886,7 +2887,8 @@ def prune_security_state(engine, batch=500, *, settings=None):
                    + conn.execute(delete(m.LoginAttempt).where(m.LoginAttempt.id.in_(attempts.scalar_subquery()))).rowcount
                    + conn.execute(delete(m.RateLimit).where(m.RateLimit.key_hash.in_(expired_limits.scalar_subquery()))).rowcount
                    + agent_oauth.prune_expired_consents(conn, moment, batch)
-                   + stream_leases.prune_expired(conn, batch))
+                   + stream_leases.prune_expired(conn, batch)
+                   + organisation_signup.prune_expired(conn, batch, settings=settings))
     # Commit disposable state even if separately privileged audit retention is unavailable.
     from apps.api.session_activity import prune_orphans
     with transaction(engine) as conn:

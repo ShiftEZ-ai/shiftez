@@ -16,13 +16,13 @@ import stat
 from typing import Literal
 from urllib.parse import urlparse
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
-from pydantic import ValidationError
+from pydantic import TypeAdapter, ValidationError
 from .data_crypto import data_key_from_secret  # noqa: F401  the one key parser (GitHub and mailbox secrets)
 from packages.contracts.release_version import (
     validate_commit_sha,
     validate_release_version,
 )
-from packages.contracts.schemas import (AGENT_GRANT_DEFAULTS, BulkSettings, DeploymentSessionSettingsInput, DisplaySettingsInput,
+from packages.contracts.schemas import (AGENT_GRANT_DEFAULTS, ID, BulkSettings, DeploymentSessionSettingsInput, DisplaySettingsInput,
                                         SESSION_IDLE_MINUTES_MIN,
                                         SESSION_IDLE_MINUTES_DEFAULT, SESSION_MAX_HOURS_DEFAULT,
                                         valid_feedback_github_repo)
@@ -371,6 +371,8 @@ class Settings:
     # JSON mapping owned by the deployment.  X-Application selects a key, and
     # unknown applications fall back to default.  Callers cannot select a tier.
     public_api_application_tiers: str = '{"default": 120}'
+    signup_verification_hours: int = 24
+    signup_trial_plan_id: str | None = None
     agent_access_enabled: bool = False
     agent_clients_file: str = ""
     agent_client_hosts: str = ""
@@ -457,6 +459,7 @@ class Settings:
             oidc_allowed_hosts=os.getenv("OIDC_ALLOWED_HOSTS", ""),
             agent_access_enabled=os.getenv("ROTA_AGENT_ACCESS_ENABLED", "false") == "true",
             public_api_application_tiers=os.getenv("ROTA_PUBLIC_API_APPLICATION_TIERS", cls.public_api_application_tiers),
+            signup_trial_plan_id=os.getenv("ROTA_SIGNUP_TRIAL_PLAN_ID"),
             agent_clients_file=os.getenv("ROTA_AGENT_CLIENTS_FILE", ""),
             agent_client_hosts=os.getenv("ROTA_AGENT_CLIENT_HOSTS", ""),
             forwarded_allow_ips=os.getenv("FORWARDED_ALLOW_IPS", ""),
@@ -501,6 +504,7 @@ class Settings:
                             "worker_supersession_interval_seconds", "worker_supersession_workspaces", "worker_supersession_batch_size",
                             "worker_supersession_retry_max_seconds",
                             "password_login_account_limit", "password_login_pair_limit", "password_login_address_limit", "password_login_window_seconds", "password_login_audit_retention_days",
+                            "signup_verification_hours",
                             "rate_agent_person_per_minute", "rate_agent_department_per_minute", "agent_call_retention_days",
                             "command_lock_timeout_ms", "command_statement_timeout_ms", "read_statement_timeout_ms", "command_write_budget_ms", "command_lock_diagnostic_timeout_ms", "command_lock_diagnostic_interval_seconds",
                             "db_pool_timeout_seconds", "db_pool_size", "db_max_overflow", "db_max_waiting_writers",
@@ -547,6 +551,11 @@ class Settings:
         return (self.worker_cpu_cap - self.worker_interactive_slots) // self.worker_long_solve_slots
 
     def check(self, *, require_authentication: bool = True, require_proxy: bool = False) -> None:
+        if self.signup_trial_plan_id is not None:
+            try:
+                TypeAdapter(ID).validate_python(self.signup_trial_plan_id, strict=True)
+            except ValidationError:
+                raise RuntimeError("ROTA_SIGNUP_TRIAL_PLAN_ID must be a plan UUID or unset") from None
         if self.database_url.startswith("sqlite"):
             self.check_sqlite_synchronous()
         if self.legacy_client_prefix and (not LEGACY_CLIENT_PREFIX.fullmatch(self.legacy_client_prefix)

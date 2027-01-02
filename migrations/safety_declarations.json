@@ -921,5 +921,10 @@
     "class": "additive",
     "sha256": "e08ac4492d9ed6c49b537096ba0c76ae85691f59c69b7e4833bc2dd5447fb17b",
     "review": "Adds a nullable JSON field to workspaces. Existing drafts retain unknown selection history and previous writers can omit the field."
+  },
+  "0202_organisation_signups": {
+    "class": "additive",
+    "sha256": "b13f62b4bf77dde6d277afd375ad9448c98591950e7f2d6fc0051b5fa0a0b1d8",
+    "review": "Creates empty platform-owned signup and audit tables with one pending signup per normalized email. No existing rows or tables change."
   }
 }

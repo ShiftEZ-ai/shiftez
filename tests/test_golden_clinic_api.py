@@ -1,6 +1,7 @@
 """Golden clinic, seed zero. Each workflow starts on its own copy of the same open rota."""
 import gzip
 from collections import Counter, defaultdict
+from datetime import date, timedelta
 from functools import partial
 from time import perf_counter
 from uuid import uuid4
@@ -23,6 +24,7 @@ from tests.conftest import sqlite_harness
 from tests.synthetic_departments import seed_synthetic
 from tests.test_backend_scale import measure
 from tests.test_be18_command_latency import worker_up
+from tests.test_draft_edit_scale import same_check
 from tests.test_shift_update_currency import edit_payload
 from tests.unit_seed import seed_sqlite_scenario
 
@@ -215,6 +217,34 @@ def test_compact_schedule(rota, record_property):
     assert {s['id'] for s in result['shifts']} == set(data['focus_ids'])
 
 
+def week_validation(h, record, phase, workspace, start):
+    """Every page of the Week's validation read, one after the other. Each number is the pages' total."""
+    pages, totals = [], Counter()
+    path = f"/api/workspaces/{workspace['id']}/parts?part=validation&start={start}&end={start + timedelta(days=7)}"
+    while not pages or pages[-1]['has_more'] or pages[-1]['coverage_has_more']:
+        offset = sum(page['limit'] for page in pages)
+        pages.append(request(h, lambda key, value: totals.update({key: value}), phase, 'GET', f'{path}&offset={offset}'))
+        assert pages[-1]['revision'] == workspace['revision'] and pages[-1]['offset'] == offset
+    for key, value in {f'{phase}_pages': len(pages), **totals}.items():
+        record(key, value)
+    rows = {key: [row for page in pages for row in page[key]] for key in ('items', 'coverage')}
+    assert [len(rows['items']), len(rows['coverage'])] == [pages[0]['total'], pages[0]['coverage_total']]
+    return rows
+
+
+def test_week_validation(rota, record_property):
+    h, workspace, _, sessions, data = rota
+    wednesday = date.fromisoformat(day(2))  # The Week the browser benchmark opens.
+    start = wednesday - timedelta(days=(wednesday.weekday() - data['organisation']['week_start']) % 7)
+    first, warm = [week_validation(h, record_property, phase, workspace, start) for phase in ('first', 'warm')]
+    if first != warm:
+        pytest.fail('Repeated read changed the response')
+    assert first['items'] and sessions['clinic-0-mid', day(2)]['id'] in {row['shift_id'] for row in first['coverage']}
+    for name, rows in first.items():
+        record_property(f'{name}_count', len(rows))
+        record_property(f'{name}_json_bytes', len(fast_json_bytes(rows)))
+
+
 def test_rule_map(rota, record_property):
     h, workspace, _, _, data = rota
     result = read_twice(h, record_property, 'GET', f"/api/workspaces/{workspace['id']}/rule-map")
@@ -322,6 +352,29 @@ def test_supervisor_options(rota, record_property):
         assert db.scalar(select(m.Assignment.id).where(m.Assignment.shift_id == shift['id'])) is None
 
 
+def duties_of(db, workspace):
+    a = m.Assignment
+    return {row.id: tuple(row) for row in db.execute(select(a.id, a.shift_id, a.start, a.end, a.person_id).join(
+        m.Shift, m.Shift.id == a.shift_id).where(m.Shift.workspace_id == workspace['id']))}
+
+
+def apply_and_undo(h, record, result, keys):
+    """Commit the previewed plan, then take it back. Returns the duties after each."""
+    workspace, states = {'id': result['workspace_id'], 'revision': result['workspace_revision']}, []
+    for name, body in (('apply', {'kind': 'issues.resolve', 'payload': {
+            'workspace_id': workspace['id'], 'action': 'replace', 'keys': keys, 'plan_hash': result['plan_hash'],
+            'reason': 'Cover synthetic leave'}}),
+            ('undo', {'kind': 'workspace.undo', 'target_id': workspace['id'], 'payload': {'reason': 'Undo synthetic cover'}})):
+        reply = request(h, record, name, 'POST', '/api/commands', headers={'Idempotency-Key': str(uuid4())},
+                        json={**body, 'expected_revision': workspace['revision']})
+        assert name == 'undo' or reply['plan'] == result['plan']
+        assert reply['workspace']['revision'] == workspace['revision'] + 1
+        workspace = reply['workspace']
+        with transaction(h.app.state.engine) as db:
+            states.append(duties_of(db, workspace))
+    return states
+
+
 def test_replace_preview(rota, record_property):
     h, workspace, ids, sessions, _ = rota
     # The clinic opens unstaffed. Create 50 actual leave conflicts, then use
@@ -338,7 +391,8 @@ def test_replace_preview(rota, record_property):
     h.command('coordinator', 'workspace.validate', {'reason': 'Check synthetic leave conflicts'},
               target=workspace['id'], revision=workspace['revision'], hydrate_validation=False)
     with transaction(h.app.state.engine) as db:
-        findings = stored_findings(db.get(m.Workspace, workspace['id']))
+        draft = db.get(m.Workspace, workspace['id'])
+        findings, check, before = stored_findings(draft), draft.validation, duties_of(db, workspace)
     keys = [k for k, f in findings.items() if f['code'] == 'UNAVAILABLE' and f['person_id'] == person]
     assert len(keys) == len(duties) == 50
     result = read_twice(h, record_property, 'POST', '/api/planner/issues/replace-preview', json={
@@ -346,6 +400,13 @@ def test_replace_preview(rota, record_property):
     assert {row['shift_id'] for row in result['plan']} == {s['id'] for s in duties}
     assert result['replaceable'] == sum(bool(row['replacement_id']) for row in result['plan']) > 0
     record_property('replacements', result['replaceable'])
+    chosen = {row['assignment_id']: row['replacement_id'] for row in result['plan'] if row['replacement_id']}
+    applied, undone = apply_and_undo(h, record_property, result, keys)
+    assert applied == {key: (*duty[:-1], chosen.get(key, duty[-1])) for key, duty in before.items()}
+    assert undone == before
+    with transaction(h.app.state.engine) as db:
+        restored = db.get(m.Workspace, workspace['id']).validation
+        assert same_check(restored, check) and restored['score'] == check['score']
 
 
 def issued_rota(h, workspace, data):

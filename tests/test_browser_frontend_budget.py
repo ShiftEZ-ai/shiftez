@@ -3,7 +3,7 @@
 - A page opened again shows what this tab last read for it at once (api.ts keptReads): it is drawn while every one of
   its reads to the server is still held unanswered, within RE_OPEN_MS.
 - The Planner's first open draws a usable December-sized week within PLANNER_FIRST_MS (a fresh tab, nothing kept).
-- Golden clinics report a single return to each view in the same tab, without a time budget.
+- Golden clinics report a single return to each view in the same tab and its long tasks, without a time budget.
 
 Budgets are the owner's targets, without an allowance for a slow machine: the nightly report gives the machine's own
 speed beside a failure. A time near its limit is taken five times and the middle one counts. No fixed waits.
@@ -67,7 +67,9 @@ OPEN = r"""([hash, view, selector, limit, visibleDOM]) => {
     await new Promise(done => { if (ready()) return done(); const o = new MutationObserver(() => { if (ready()) { o.disconnect(); done(); } });
       o.observe(document.body, {subtree: true, childList: true, attributeFilter}); });
     if (!visibleDOM) await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
-    return now() - t0;
+    const end = now();
+    if (visibleDOM) window.sample = {start: t0, end};
+    return end - t0;
   })();
   return Promise.race([drawn, new Promise((_, fail) => setTimeout(() => fail(new Error(
     `${hash} not drawn within ${limit} ms: data-loaded-view=${main()?.getAttribute('data-loaded-view')}, ` +
@@ -181,6 +183,35 @@ def test_the_december_sized_planner_is_usable_within_its_budget_on_first_open(br
     within_limit(measure, PLANNER_FIRST_MS, record_property)
 
 
+# Whole tasks over 50 ms that overlap window.sample, on the same native clock. The one that made the content visible is
+# only reported once it has ended: a message posted now runs after it.
+WATCH_LONG_TASKS = """() => {
+  if (window.longTasks) return;
+  const entries = [], observer = new PerformanceObserver(list => entries.push(...list.getEntries()));
+  observer.observe({type: 'longtask', buffered: true});
+  window.longTasks = async ({start, end}) => {
+    const {port1, port2} = new MessageChannel();
+    await new Promise(done => { port1.onmessage = done; port2.postMessage(null); });
+    port1.close();
+    entries.push(...observer.takeRecords());
+    const ms = entries.filter(e => e.duration > 50 && e.startTime < end && e.startTime + e.duration > start).map(e => e.duration);
+    return {count: ms.length, max_ms: Math.max(0, ...ms), sum_ms: ms.reduce((sum, each) => sum + each, 0)};
+  };
+}"""
+
+
+def record_long_tasks(page, name, record_property):
+    assert page.evaluate("() => PerformanceObserver.supportedEntryTypes.includes('longtask')")
+    for key, value in page.evaluate('() => window.longTasks(window.sample)').items():
+        record_property(f'{name}_long_tasks_{key}', value)
+
+
+def record_open(page, name, route, selector, record_property):
+    page.evaluate(WATCH_LONG_TASKS)
+    record_property(f'{name}_ms', visible_open_ms(page, route, selector))
+    record_long_tasks(page, name, record_property)
+
+
 def visible_open_ms(page, route, selector):
     view = loaded_page(route)
     assert page.locator('#main').get_attribute('data-loaded-view') != view, route
@@ -217,7 +248,7 @@ def test_golden_clinic_warm_navigation(browser, live_server, h, record_property,
             expect(page.locator('#main ' + selector).first).to_be_visible(timeout=PAGE_LOAD_MS)
             reads_settled(page)
         for name, route, selector in routes:
-            record_property(f'warm_{name}_ms', visible_open_ms(page, route, selector))
+            record_open(page, f'warm_{name}', route, selector, record_property)
     finally:
         context.close()
 
@@ -226,9 +257,9 @@ def test_golden_clinic_warm_navigation(browser, live_server, h, record_property,
     try:
         settings = ('configuration/department', '.config-pane[data-kind=department] [data-setting=department_name] input')
         reads_settled(page)
-        record_property('first_admin_configuration_ms', visible_open_ms(page, *settings))
+        record_open(page, 'first_admin_configuration', *settings, record_property)
         navigate(page, 'home')
         reads_settled(page)
-        record_property('warm_admin_configuration_ms', visible_open_ms(page, *settings))
+        record_open(page, 'warm_admin_configuration', *settings, record_property)
     finally:
         context.close()

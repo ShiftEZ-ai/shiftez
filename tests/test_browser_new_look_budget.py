@@ -3,7 +3,8 @@ part of the page is painted within 2.5 s of loading its address, and the first p
 the browser's own figures (largest-contentful-paint, event timing), taken five times; the middle one counts. There is no
 allowance for a slow machine: the nightly report gives the machine's own speed beside a failure.
 
-Golden clinics also report single-sample navigation and assignment times to visible DOM at three sizes.
+Golden clinics also report single-sample navigation, assignment and Why times to visible DOM at three sizes, with the
+reads, long tasks and save phases behind them.
 The six-month staffing journey reports individual click times against nightly history.
 Neither benchmark has a pass/fail time budget."""
 import json
@@ -31,7 +32,7 @@ from .synthetic_departments import seed_synthetic
 from .test_browser import (  # noqa: F401
     PAGE_LOAD_MS, browser, drawn_duty, live_server, loaded_page, new_context, open_app, reads_settled, sign_in, wait_until,
 )
-from .test_browser_frontend_budget import department  # noqa: F401 -- a fixture
+from .test_browser_frontend_budget import WATCH_LONG_TASKS, department, record_long_tasks  # noqa: F401 -- a fixture
 from .test_browser_rule_catalogue import flag
 from .test_browser_schedule import checked
 from .golden_worker_timings import observe_worker, phase_times
@@ -165,11 +166,16 @@ def put_first(page, shift, record_property, index=1):
     reads_settled(page)
     result = page.evaluate("""() => {
       const {view, cells} = window.beforeSave;
-      const reply = window.timings().find(r => r.startTime >= window.sample.start &&
-        new URL(r.name).pathname === '/api/commands');
+      const {start, end} = window.sample, ms = n => Math.round(n * 10) / 10;
+      const replies = window.timings().filter(r => r.startTime >= start && r.startTime <= end &&
+        new URL(r.name).pathname === '/api/commands'), [reply] = replies;
+      // The phases add up to the save. The server's own times overlap the wait, and its app time includes the database.
       return {same: view === document.querySelector('#schedule-view'), total: cells.length,
-              response_to_dom_ms: reply && Math.round((window.sample.end - reply.responseEnd) * 10) / 10,
-              kept: cells.filter(c => c.isConnected).length};
+              kept: cells.filter(c => c.isConnected).length, commands: replies.length,
+              ...reply && {click_to_request_ms: ms(reply.requestStart - start),
+                request_to_response_ms: ms(reply.responseStart - reply.requestStart),
+                response_transfer_ms: ms(reply.responseEnd - reply.responseStart), response_to_dom_ms: ms(end - reply.responseEnd),
+                ...Object.fromEntries(reply.serverTiming.map(t => [`server_${t.name}_ms`, t.duration]))}};
     }""")
     assert result['total'] > 1
     assert result.get('response_to_dom_ms', -1) >= 0, result
@@ -185,16 +191,14 @@ def visible_ms(page, selector):
     return round(sample['end'] - sample['start'], 1)
 
 
-def cold_resources(page, name, record_property):
-    """One snapshot for scripts and Rules reads: timings() drains pending observer records."""
-    metrics = page.evaluate("""rules => {
+def cold_resources(page, name, record_property, draft=None):
+    """One snapshot for scripts, a draft's reads and Rules reads: timings() drains pending observer records."""
+    metrics = page.evaluate("""([rules, draft]) => {
       const end = window.sample.end;
       const entries = window.timings().filter(r => r.responseEnd <= end).map(r => [r, new URL(r.name)]);
-      const metrics = {scripts: entries.filter(([, url]) => url.pathname.endsWith('.js')).length};
-      if (!rules) return metrics;
-
       // Keep URLs here. Count every completed attempt, reporting phases for the last to finish.
       const reads = entries.filter(([, url]) => url.origin === location.origin && url.pathname.startsWith('/api/'));
+      const metrics = {scripts: entries.filter(([, url]) => url.pathname.endsWith('.js')).length, api_reads: reads.length};
       const ms = n => Math.round(n * 10) / 10;
       function read(key, path, matches = () => true, detail = false) {
         const hits = reads.filter(([, url]) => url.pathname === path && matches(url.searchParams));
@@ -210,6 +214,14 @@ def cold_resources(page, name, record_property):
         }
         return last.responseEnd;
       }
+      if (draft) {
+        // A window counts every page of its parts. Which reply the page used is not observable here.
+        const rota = '/api/workspaces/' + draft, part = name => q => q.get('part') === name;
+        metrics.data_to_visible_ms = ms(end - Math.max(
+          read('list', '/api/workspaces'), read('draft', rota), read('published', '/api/schedule/sessions'),
+          read('shifts', rota + '/parts', part('shifts')), read('validation', rota + '/parts', part('validation'))));
+      }
+      if (!rules) return metrics;
       // Boot, store.ready and the live list are awaited. This gap includes any other work before visibility.
       const live = q => !q.has('workspace_id') && !q.has('baseline_id');
       const lastData = Math.max(
@@ -227,10 +239,11 @@ def cold_resources(page, name, record_property):
       read('floors', '/api/organisation/compliance-floors');
       read('conversions', '/api/rules/catalogue/conversions');
       return metrics;
-    }""", name == 'rules')
+    }""", [name == 'rules', draft])
     for key, value in metrics.items():
         record_property(f'cold_{name}_{key}', value)
     assert metrics['scripts'] > 0
+    assert not draft or metrics['draft_count'] > 0
     if name == 'rules':
         for key in ('catalogue', 'questions'):
             assert metrics[f'{key}_count'] > 0, key
@@ -243,11 +256,43 @@ def assign_twice(page, targets, record_property):
     for index, shift in enumerate(targets, 1):
         watched_gap(page, shift).click()
         record_property(f'tray_{index}_ms', visible_ms(page, PUT))
+        record_long_tasks(page, f'tray_{index}', record_property)
         saved[shift], _, _ = put_first(page, shift, record_property, index)
+        record_long_tasks(page, f'save_{index}', record_property)
         everyone = page.locator('.wg-bench').get_by_role('button', name='Everyone', exact=True)
         if everyone.is_visible():
             everyone.click()
     return saved
+
+
+def why_twice(page, shift, record_property):
+    """Why for one open place, asked once, then shown again from the panel that kept the answer."""
+    watched_gap(page, shift).click()
+    expect(page.locator(PUT).first).to_be_visible(timeout=PAGE_LOAD_MS)
+    page.locator('.wg-bench button.wg-name[aria-label$="Open the session"]').click()
+    panel = page.locator('.wk-panel')
+    # The tab keeps its rows mounted while hidden: only an exposed explanation ends a sample.
+    answer = ('.wk-panel [role=tabpanel]:not([hidden]) .why-group[aria-label^="Could work here ("] '
+              '.why-row > .why-text:not(:empty)')
+    asked, shown = [], []
+    page.on('request', lambda r: asked.append(r) if r.url.partition('?')[0].endswith('/api/planner/why') else None)
+    for name in ('first', 'repeat'):
+        panel.get_by_role('tab', name='Session', exact=True).click()
+        expect(page.locator(answer)).to_have_count(0)
+        reads_settled(page)
+        page.evaluate(WATCH_DOM, answer)
+        panel.get_by_role('tab', name='Why', exact=True).click()
+        record_property(f'why_{name}_ms', visible_ms(page, answer))
+        record_long_tasks(page, f'why_{name}', record_property)
+        reads_settled(page)
+        shown.append(panel.locator('.why-list').inner_text())
+    request, = asked
+    assert request.post_data_json['shift_ids'] == [shift]
+    session, = request.response().json()['sessions']
+    free = [row['display_name'] for row in session['rows'] if row['group'] == 'free']
+    group = panel.get_by_role('region', name=f'Could work here ({len(free)})', exact=True)
+    expect(group.locator('.why-row strong').first).to_have_text(free[0])
+    assert shown[0] == shown[1]
 
 
 def golden_clinic(h, size, record_property):
@@ -262,18 +307,20 @@ def golden_clinic(h, size, record_property):
 
 @pytest.mark.parametrize('size', ['s', 'm', 'l'])
 def test_golden_clinic_routes_and_consecutive_saves(browser, live_server, h, record_property, size):  # noqa: F811
-    """Fresh signed-in contexts (browser cold, server shared), then two edits in the same Week."""
+    """Fresh signed-in contexts (browser cold, server shared), then two edits and one Why in the same Week."""
     draft, sessions = golden_clinic(h, size, record_property)
     # Wednesday has two places so the next edit also exercises leaving the filtered People tray.
     targets = [sessions['clinic-0-mid', day(offset)]['id'] for offset in (2, 3)]
-    auth = storage_state(live_server, h.client('coordinator').cookies, harness=h, role='coordinator')
-    assert auth is not None
+    auth = {role: storage_state(live_server, h.client(role).cookies, harness=h, role=role) for role in ('coordinator', 'admin')}
+    assert all(auth.values())
     grid = '#schedule-view:not([data-reading])'
     edit = f"{day(2)}?edit={draft['id']}&look=new"
     routes = [
         ('month', f'schedule/month/{edit}', f'{grid} .wl-month .wl-line[data-session]'),
         ('people_days', f'schedule/people/{edit}', f'{grid} .people-grid [data-row-person]'),
         ('settings', 'configuration', '.setup-steps'),
+        ('admin_settings', 'configuration/department',
+         '.config-pane[data-kind=department] [data-setting=department_name] input:read-write:valid'),
         ('requests', 'requests', '.requests .dt-body[aria-busy=false]'),
         ('rules', 'rules?look=new', '.wr-item[data-rule]'),
         ('people', 'people', 'tbody tr[data-row]'),
@@ -282,16 +329,20 @@ def test_golden_clinic_routes_and_consecutive_saves(browser, live_server, h, rec
     ]
     for name, route, content in routes:
         selector = f'#main[data-loaded-view="{loaded_page(route)}"] {content}'
-        context = new_context(browser, storage_state=auth, todays_look=False)
+        role = 'admin' if name == 'admin_settings' else 'coordinator'
+        context = new_context(browser, storage_state=auth[role], todays_look=False)
         try:
+            context.add_init_script(f'({WATCH_LONG_TASKS})()')
             context.add_init_script(f'({WATCH_DOM})({json.dumps(selector)}, false)')
             page = open_app(context, live_server, route)
             record_property(f'cold_{name}_ms', visible_ms(page, selector))
-            cold_resources(page, name, record_property)
+            record_long_tasks(page, f'cold_{name}', record_property)
+            cold_resources(page, name, record_property, draft['id'] if route.startswith('schedule/') else None)
             expect(page.locator('#main [role=alert]')).to_have_count(0)
             if name == 'week':
                 reads_settled(page)
                 saved = assign_twice(page, targets, record_property)
+                why_twice(page, sessions['clinic-0-mid', day(1)]['id'], record_property)
         finally:
             context.close()
     actual = {s['id']: [p['person_id'] for p in s['participants']] for s in h.detail(draft)['shifts']}

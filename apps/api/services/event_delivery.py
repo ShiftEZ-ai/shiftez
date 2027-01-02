@@ -83,7 +83,7 @@ def sync_receipts(db, occurrence, context=None, *, identity_id=None, identity_id
     _insert(db, m.AnnouncementReceipt.__table__,
         ["id", "revision", "created_at", "event_occurrence_id", "identity_id", "person_id"],
         select(_id(db), literal(1), literal(m.now()), literal(occurrence.id), m.Identity.id, m.Identity.person_id)
-            .where(m.Identity.id.in_(selected)), ["event_occurrence_id", "identity_id"])
+            .where(audiences.recipient_in(db, m.Identity.id, selected)), ["event_occurrence_id", "identity_id"])
     return recipients
 
 
@@ -134,7 +134,7 @@ def deliver(db, event):
         title = (("Cancelled: " if occurrence.cancelled else "") + occurrence.data.get("heading", ""))[:160]
         message = occurrence.data.get("description") or "Open Home for the details."
         pending = recipients - already
-        in_audience = receipt.identity_id.in_(current_targets)
+        in_audience = audiences.recipient_in(db, receipt.identity_id, current_targets)
         _insert(db, m.Notification.__table__,
             ["id", "revision", "created_at", "outbox_id", "identity_id", "title", "message", "read_at",
              "acknowledged_at", "source_kind", "source_id"],
@@ -143,7 +143,8 @@ def deliver(db, event):
                    case((in_audience, message[:500]), else_="An event previously shared with you has been cancelled."),
                    receipt.read_at, receipt.acknowledged_at,
                    literal("event"), literal(occurrence.id)).where(
-                       receipt.event_occurrence_id == occurrence.id, receipt.identity_id.in_(pending)),
+                       receipt.event_occurrence_id == occurrence.id,
+                       audiences.recipient_in(db, receipt.identity_id, pending)),
             ["outbox_id", "identity_id"])
         already |= pending
         # The revision notification covers this event's occurrences, even though its link opens the first one.
@@ -152,7 +153,8 @@ def deliver(db, event):
             m.Outbox.id == event.id, m.Outbox.department_id == event.department_id,
             valid_notice_source(db, m.Notification, m.Outbox))
         db.execute(update(receipt).where(receipt.event_occurrence_id == occurrence.id,
-            receipt.identity_id.in_(recipients), receipt.identity_id.in_(delivered), receipt.delivered_at.is_(None))
+            audiences.recipient_in(db, receipt.identity_id, recipients), receipt.identity_id.in_(delivered),
+            receipt.delivered_at.is_(None))
             .values(delivered_at=m.now(), revision=receipt.revision + 1))
     if more:
         last = occurrences[-1]

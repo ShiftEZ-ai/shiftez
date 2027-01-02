@@ -44,14 +44,14 @@ def _is_simple_audience(audience):
 
 def _simple_recipient_context(db, department_id, day, *, identity_ids=None):
     bindings = role_bindings(db, department_id) if identity_ids is None else list(db.scalars(select(m.RoleBinding).where(
-        m.RoleBinding.department_id == department_id, m.RoleBinding.identity_id.in_(identity_ids))))
+        m.RoleBinding.department_id == department_id, audiences.recipient_in(db, m.RoleBinding.identity_id, identity_ids))))
     active_roles = department_roles(db, department_id, effective=False, day=day, bindings=bindings)
     if not active_roles:
         return active_roles, []
     identities = [
         SimpleNamespace(id=iid, person_id=pid)
         for iid, pid in db.execute(select(m.Identity.id, m.Identity.person_id).where(
-            m.Identity.id.in_(list(active_roles)), m.Identity.disabled.is_(False)))
+            audiences.recipient_in(db, m.Identity.id, active_roles), m.Identity.disabled.is_(False)))
     ]
     return active_roles, identities
 
@@ -137,7 +137,7 @@ def sync_receipts(db, row, day=None, *, recipient_context=None, deliver=True, id
         inserted += _insert(db, m.AnnouncementReceipt.__table__,
             ["id", "revision", "created_at", "content_id", "identity_id", "person_id"],
             select(_id(db), literal(1), literal(m.now()), literal(row.id), m.Identity.id, m.Identity.person_id)
-                .where(m.Identity.id.in_(targets)), ["content_id", "identity_id"]).rowcount
+                .where(audiences.recipient_in(db, m.Identity.id, targets)), ["content_id", "identity_id"]).rowcount
     row.receipts_checked_on = day
     if deliver and row.sent_outbox_id and targets:
         event = outbox_event if outbox_event is not None else db.get(m.Outbox, row.sent_outbox_id)
@@ -183,7 +183,7 @@ def _deliver(db, row, event, targets):
         literal(title), literal(message),
         literal(None) if event.payload.get("reminder") else receipt.read_at,
         receipt.acknowledged_at, literal("department_content"), literal(row.id)).where(
-            receipt.content_id == row.id, receipt.identity_id.in_(targets))
+            receipt.content_id == row.id, audiences.recipient_in(db, receipt.identity_id, targets))
     if event.payload.get("reminder"):
         query = query.where(_pending(row))
     inserted = _insert(db, m.Notification.__table__,
@@ -340,7 +340,8 @@ def queue_reminder(db, row, *, actor_id=None, automatic=False, day=None, recipie
     if targets is None:
         targets, _ = sync_receipts(db, row, day, recipient_context=recipient_context)
     pending = db.scalar(select(func.count()).select_from(m.AnnouncementReceipt).where(
-        m.AnnouncementReceipt.content_id == row.id, m.AnnouncementReceipt.identity_id.in_(targets), _pending(row)))
+        m.AnnouncementReceipt.content_id == row.id,
+        audiences.recipient_in(db, m.AnnouncementReceipt.identity_id, targets), _pending(row)))
     if not pending:
         if automatic:
             row.reminder_empty_checked_on = day

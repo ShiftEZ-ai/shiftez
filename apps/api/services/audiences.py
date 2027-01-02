@@ -7,19 +7,32 @@ administrator (who may do everything) is not swept into every "staff" message.
 `profile` gathers what one person holds; `matches` is the single rule, used both for one viewer (Overview) and for
 every recipient of a delivery.
 """
+from collections.abc import Sized
 from datetime import timedelta
 import json
-from sqlalchemy import String, cast, inspect, select
+from sqlalchemy import ClauseElement, String, cast, inspect, select
 from apps.api import models as m
 from apps.api.auth import department_roles, held_roles, role_bindings
 from packages.domain import conditions
 from packages.domain.time import local_midnight, week_start_of
 from packages.domain.validation import index_person_rows
 from apps.api.serialization import record
-from apps.api.snapshots import tag_data
+from apps.api.snapshots import _id_in, tag_data
 
 GROUPS = (("category_ids", m.Membership, "category_id"), ("service_ids", m.Eligibility, "service_id"),
           ("programme_ids", m.ProgrammeMembership, "programme_id"), ("capability_ids", m.CapabilityGrant, "capability_id"))
+
+
+def recipient_in(db, column, ids):
+    """Leave SQL subqueries in the database and bound parameters for computed audiences."""
+    if isinstance(ids, ClauseElement):
+        return column.in_(ids)
+    if not isinstance(ids, Sized):
+        ids = list(ids)
+    # Inline binds cost about the same up to 16 recipients. Event inserts bind two sets.
+    if len(ids) <= 16:
+        return column.in_(ids)
+    return _id_in(db, column, ids)
 
 
 def evaluate(group, roles, person_id, holds):
@@ -89,11 +102,11 @@ def profile_context(db, department_id, organisation_id, person_ids):
     if not person_ids:
         return data
     data['people'] = {p.id: record(p) for p in db.scalars(select(m.Person).where(
-        m.Person.organisation_id == organisation_id, m.Person.id.in_(person_ids)))}
+        m.Person.organisation_id == organisation_id, recipient_in(db, m.Person.id, person_ids)))}
     for name, cls in (('memberships', m.Membership), ('eligibilities', m.Eligibility),
                       ('programme_memberships', m.ProgrammeMembership), ('grants', m.CapabilityGrant)):
         data[name] = [record(r) for r in db.scalars(select(cls).where(
-            cls.department_id == department_id, cls.person_id.in_(person_ids)))]
+            cls.department_id == department_id, recipient_in(db, cls.person_id, person_ids)))]
     for name, cls in (('categories', m.Category), ('capabilities', m.Capability), ('programmes', m.Programme)):
         data[name] = {r.id: record(r) for r in db.scalars(select(cls).where(cls.department_id == department_id))}
     data['_person_rows'] = index_person_rows(data)
@@ -122,7 +135,8 @@ def person_role_context(db, department_id, person_ids):
     """Load enabled person links and dated grants once for a window of audience dates."""
     bindings = role_bindings(db, department_id)
     identities = list(db.execute(select(m.Identity.id, m.Identity.person_id).where(
-        m.Identity.id.in_({b.identity_id for b in bindings}), m.Identity.disabled.is_(False), m.Identity.person_id.in_(person_ids))))
+        recipient_in(db, m.Identity.id, {b.identity_id for b in bindings}), m.Identity.disabled.is_(False),
+        recipient_in(db, m.Identity.person_id, person_ids))))
     return bindings, identities
 
 
@@ -141,9 +155,9 @@ def recipient_facts(db, department_id, *, identity_ids=None):
     """Load immutable audience inputs once for a request spanning several dates."""
     department = db.get(m.Department, department_id)
     bindings = role_bindings(db, department_id) if identity_ids is None else list(db.scalars(select(m.RoleBinding).where(
-        m.RoleBinding.department_id == department_id, m.RoleBinding.identity_id.in_(identity_ids))))
+        m.RoleBinding.department_id == department_id, recipient_in(db, m.RoleBinding.identity_id, identity_ids))))
     identities = list(db.scalars(select(m.Identity).where(
-        m.Identity.id.in_({b.identity_id for b in bindings}), m.Identity.disabled.is_(False))))
+        recipient_in(db, m.Identity.id, {b.identity_id for b in bindings}), m.Identity.disabled.is_(False))))
     people = {i.person_id for i in identities if i.person_id}
     context = profile_context(db, department_id, department.organisation_id, people)
     return bindings, identities, context, tag_data(db, [department_id])

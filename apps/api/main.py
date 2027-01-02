@@ -50,7 +50,7 @@ from .data_crypto import decrypt_secret, encrypt_secret
 from .auth import (authenticate, password_login, password_login_enabled, login_event, login_digest, purpose_key, digest, require_permission, require_role, current_roles, effective_roles, revoke_session, revoke_session_installations, require_catalogue_read,
                    session_event, session_cookie_max_age, identifier_method, rotate_session, department_person, ended_session,
                    session_actor, refuse_support_change)
-from .commands import execute, authorize_receipt, logged_command_kind, command_roles, receipt_result
+from .commands import execute, authorize_receipt, logged_command_kind, command_roles, receipt_result, command_deadline
 from .db import (DatabaseReadTimeout, DatabaseWriteTimeout, DatabaseWriterBusy, RequestDatabase, allow_long_idle,
                  liveness_write, make_engine, operational_faults, request_database, retry_write, transaction)
 from .version import __version__, build
@@ -6480,10 +6480,9 @@ def create_app(settings: Settings | None = None, engine=None):
 
         def handle():
             log.info("command_handler_started", extra={**fields, "threadpool_wait_ms": round((time.monotonic() - queued) * 1000, 2)})
-            from .services.planning_preparation import may_stage, write_deadline
             # A command that prepares its checks has one deadline from its session lookup and rate limit, before
             # authentication, to its save.
-            deadline = write_deadline(engine) if may_stage(command) else None
+            deadline = command_deadline(engine, command)
             limit_command_request(request.cookies.get(cookie_name), account=command.kind.startswith("account."),
                                   deadline=deadline)
             result = execute(engine, settings, request.cookies.get(cookie_name), request.headers.get("x-csrf-token"),

@@ -28,9 +28,13 @@ const setChecked=async(b,checked)=>{b.checked=checked;b.dispatchEvent(new Event(
 """
 
 
+def _run(client_modules, *parts):
+    run(client_modules, "\n".join((PANEL, *parts)))
+
+
 @pytest.mark.parametrize('mandatory', [0, 10])
 def test_no_ready_sessions_when_only_policy_denials_and_requirements_remain(client_modules, mandatory):
-    run(client_modules, PANEL + f"const mandatory={mandatory};" + r"""
+    _run(client_modules, f"const mandatory={mandatory};", r"""
 const protectedRows=Array.from({length:10},(_,i)=>({...denied,shift_id:'blocked'+i}));
 await open([...protectedRows,...Array.from({length:mandatory},(_,i)=>({...required,shift_id:'required'+i}))],
   {reopen_shift_ids:['reopen'],closure_review_shift_ids:['review']});
@@ -51,7 +55,7 @@ assert.deepEqual(writes,[]);
 
 
 def test_only_permitted_sessions_join_select_all_or_the_confirmed_close(client_modules):
-    run(client_modules, PANEL + r"""
+    _run(client_modules, r"""
 await open([{...session,shift_id:'legacy',selected:true},{...denied,selected:true},required,
   {...session,shift_id:'optional',closure_allowed:true}]);
 assert.equal(primary().textContent,'Close 1 session');

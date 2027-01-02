@@ -769,10 +769,13 @@ def test_a_refresh_that_fails_during_a_press_moves_nothing_and_the_next_one_draw
         button.evaluate("(n, stay) => n.addEventListener('click', e => {window.clicks = (window.clicks || 0) + 1; if (stay) e.stopImmediatePropagation();}, true)",
                         where == 'the open panel')
         press, before = Press(page, pointer, button), box(button)
+        page.evaluate("""() => {window.stripShown = 0; const strip = document.querySelector('.global-status-strip');
+            new MutationObserver(() => {if (!strip.hidden) window.stripShown++;}).observe(strip, {attributes: true, attributeFilter: ['hidden']});}""")
         page.route(DAYS, FAILURES['unavailable'])
         ask()
         wait_until(page, lambda: old.count() or step_clock(page), 'the failed refresh was not said')
         assert box(button) == before
+        assert page.evaluate('window.stripShown') == 0  # nor did it move and come back: the next answer hides the strip again
         press.release()
         page.clock.resume()
         page.wait_for_function('() => window.clicks')
@@ -809,6 +812,23 @@ def test_a_refresh_that_fails_during_a_press_moves_nothing_and_the_next_one_draw
             settle(page)
             settle(page)
         assert (len(asked), page.evaluate('window.draws')) == (1, 1)
+
+
+@pytest.mark.parametrize('pointer', INPUTS)
+def test_the_status_strip_above_the_page_comes_and_goes_only_after_the_press(browser, live_server, h, pointer):
+    with published_days(browser, live_server, h, pointer) as (page, duty, _):
+        duty.evaluate("n => n.addEventListener('click', e => {window.clicks = (window.clicks || 0) + 1; e.stopImmediatePropagation();}, true)")
+        pause_clock(page)
+        reads_settled_in_press(page)
+        for count, (name, detail, shown) in enumerate([('api-status', '{status: 503}', 1), ('api-status-clear', '{}', 0)], 1):
+            press, before = Press(page, pointer, duty), box(duty)
+            page.evaluate(f"() => {{dispatchEvent(new CustomEvent('{name}', {{detail: {detail}}}))}}")
+            page.clock.run_for(40)
+            assert box(duty) == before
+            press.release()
+            page.clock.run_for(40)
+            expect(page.locator('.global-status-strip:visible')).to_have_count(shown)
+            assert page.evaluate('window.clicks') == count
 
 
 @pytest.mark.parametrize('pointer', INPUTS)

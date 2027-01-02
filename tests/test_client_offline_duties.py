@@ -492,6 +492,32 @@ console.log(JSON.stringify(results));
     }
 
 
+def test_pending_clear_holds_no_account_data_and_never_blocks_the_next_accounts_own_save(client_modules):
+    """The marker is the tab's and outlives a sign-out: it may hide a copy, but never shows one to another account."""
+    got = _storage_scenario(client_modules, """
+const next = {...me, identity_id:'id2', person_id:'p2', organisation:{id:'org2'},
+              department:{...me.department, id:'dept2'}};
+const nextDuty = {...duty, id:'next', person_id:'p2'};
+const results = {};
+for (const mode of ['identified', 'unreadable']) {
+  account(me.identity_id);
+  const saved = m.saveOfflineDuties(me, [duty]);
+  Object.assign(storageApi, {removeItem:deny, setItem:deny, ...(mode === 'unreadable' ? {getItem:deny} : {})});
+  m.clearOfflineDuties();
+  Object.assign(storageApi, working);
+  const marker = [...session.values()];
+  const opaque = marker.length === 1 && marker[0] === (mode === 'identified' ? saved.snapshot_id : '*');
+  account(next.identity_id);
+  const leaked = (await import(url + '?next-' + mode)).readOfflineDuties();
+  m.saveOfflineDuties(next, [nextDuty]);
+  const own = (await import(url + '?own-' + mode)).readOfflineDuties()?.duties[0].id;
+  results[mode] = [opaque, leaked, own, session.size];
+}
+console.log(JSON.stringify(results));
+""")
+    assert got == {mode: [True, None, 'next', 0] for mode in ('identified', 'unreadable')}
+
+
 def test_pruning_does_not_create_a_replacement_and_unidentified_copies_fail_closed(client_modules):
     got = _storage_scenario(client_modules, """
 const base = now;

@@ -8,7 +8,7 @@ from itertools import groupby
 from math import floor, lcm
 
 from . import leadership
-from .conditions import eligible_supervisors, scope_tree
+from .conditions import _SCOPE_CACHE_LIMIT, eligible_supervisors, scope_tree
 from .generation import (allocation_policy_matches, allocation_overtime_allowed, allocation_supervisor_present,
                          has_supervisor_preference, lead_preference_rules, lead_priority_weight, preference_window,
                          preferred_supervisors, assignment_fixed, can_promote_usual_assignee, least_used_lead_goals,
@@ -287,11 +287,27 @@ def least_used_lead_items(data, goals, *, choices=None, participants=None, leads
             totals[key] = q.var(totals[key] + q.any(terms))
 
 
+class _PlacementSessions:
+    """One placement batch keeps its expanded rule objects alive and its focused duty setup fixed."""
+
+    def __init__(self):
+        self.by_policy = {}
+        self.remaining = _SCOPE_CACHE_LIMIT
+
+    def remember(self, policy, matches):
+        # Charge for each expanded line (even an empty selection) and every retained session ID.
+        cost = 1 + len(matches)
+        if cost <= self.remaining:
+            self.by_policy[id(policy)] = tuple(matches)
+            self.remaining -= cost
+
+
 def allocation_score_items(data, choices=None, participants=None, pairings=None, overtime_choices=None, *, leads=None,
                            math=None, strengths=None, lead_objectives=None):
     """Return {person_id, policy, label, weight, loss ticks, active}; no choices evaluates the observed rota."""
     from packages.contracts.schemas import StrengthMultipliers
     check = data.get('_check_budget', lambda: None)
+    placement = data.get('_placement_sessions') if choices is None and math is None and '_check_budget' not in data else None
     q = math or _Numbers()
     strengths = strengths or StrengthMultipliers().model_dump()
     data = {**data, '_allocation_match_cache': data.get('_allocation_match_cache', {})}
@@ -463,7 +479,11 @@ def allocation_score_items(data, choices=None, participants=None, pairings=None,
         tree = scope_tree(scope)
         can_static_session = _pure_static_session_tree(tree)
         matching_shifts = {}
-        if can_static_session:
+        # Copies of a rule share its public ID. Keep their group order, but read this trial's seats.
+        selected = placement.by_policy.get(id(policy)) if placement is not None and can_static_session else None
+        if selected is not None:
+            matching_shifts = {sid: shifts[sid] for sid in selected}
+        elif can_static_session:
             for group_rows in static_groups.values():
                 check()
                 matched = session_matches(data, scope, group_rows[0][1])
@@ -472,6 +492,8 @@ def allocation_score_items(data, choices=None, participants=None, pairings=None,
                 if matched:
                     for sid, shift in group_rows:
                         matching_shifts[sid] = shift
+            if placement is not None:
+                placement.remember(policy, matching_shifts)
         else:
             for sid, shift in focused_shifts:
                 check()

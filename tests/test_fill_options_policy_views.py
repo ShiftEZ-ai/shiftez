@@ -1,10 +1,12 @@
 """Assignment trials with separate person and session passes share only identical policy views."""
 from datetime import UTC, datetime
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 from apps.api.services import staffing
 from packages.contracts.schemas import FillOptionsInput
-from packages.domain import ranked_turns
+from packages.domain import ranked_turns, validation
+from packages.domain.conditions import EvaluationSnapshot
 from tests.clock_support import freeze_clock
 from tests.rota_strategies import DEPARTMENT, policy, snapshot, uid
 
@@ -75,3 +77,30 @@ def test_fill_options_reuses_person_policy_views_without_changing_pages(monkeypa
     assert len({tuple(p['id'] for p in entry[0]) for entry in indexes}) == 2
     assert len({id(entry) for entry in indexes}) <= 3  # shared rules, named cap, then shared rules again
     assert repeated - probes >= len(indexes)
+
+
+def test_alternating_person_and_session_passes_keep_their_own_prepared_setup(monkeypatch):
+    """Both passes share one set of facts. Each keeps its rule index and setup, and neither answers for the other."""
+    data = snapshot({'zone': 'UTC', 'first': '2027-06-14', 'people': 4, 'duties': [[0, 'day'], [1, 'day']],
+                     'placed': [[0, 1]], 'cover': {'day': [1, 2]}, 'rules': [], 'leave': []})
+    data['policies'] = [
+        policy('cover', {'kind': 'minimum_cover', 'minimum': 3}),
+        policy('closed', {'kind': 'restriction'}, {'person_ids': [uid('p1')]}),
+    ]
+    facts = EvaluationSnapshot(validation.prepare_assignment_trials(data))
+    personal = [row for row in facts['_counted_policies'] if row['id'] == uid('closed')]
+    views = facts.view(_counted_policies=personal, skip_coverage=True), facts.view()
+    cache = {'policy_setup_token': facts.fact_token}
+    setup = Mock(wraps=validation.SetupPolicies)
+    codes = []
+    for view in views * 3:
+        expected = validation.evaluate(view, trial_cache={}, explain_findings=False)
+        with monkeypatch.context() as m:
+            m.setattr(validation, 'SetupPolicies', setup)
+            actual = validation.evaluate(view, trial_cache=cache, explain_findings=False)
+        assert actual == expected
+        codes.append({row['code'] for row in actual['findings']})
+    assert codes == codes[:2] * 3
+    assert 'RESTRICTION' in codes[0] & codes[1]
+    assert 'COVERAGE_GAP' in codes[1] - codes[0]
+    assert setup.call_count == 4  # restrictions and cover, prepared once for each pass

@@ -601,7 +601,10 @@ def _get_staffing_bundle(db, actor, workspace, *, precomputed_key=None, index_bu
     dept_ids = event_meta[1] if event_meta is not None else None
     baseline_hint = event_meta[2] if event_meta is not None and len(event_meta) > 2 else None
     any_recurring_event = event_meta[3] if event_meta is not None and len(event_meta) > 3 else True
-    event_window = _snapshot_event_window(workspace, source) if can_cache else None
+    # Only the full currency result can rule out blockers before computing the padded window.
+    no_blockers = (event_meta is not None and len(event_meta) == 5
+                   and any_recurring_event is False and event_local_date is None)
+    event_window = _snapshot_event_window(workspace, source) if can_cache and not no_blockers else None
     has_recurring_events = bool(
         can_cache and any_recurring_event and (
             event_local_date is not None
@@ -4789,7 +4792,6 @@ def prepare_why(db, actor, value: s.WhyInput):
         source = domain_snapshot(db, workspace)
         if can_cache_why:
             stored = _shallow_snapshot_copy(source)
-            event_window = _snapshot_event_window(workspace, source)
             # `projection_expiry` already queried all active recurring blockers across the organisation:
             # reuse its result here instead of running an extra SELECT on cold miss.
             has_recurring_events = bool(
@@ -4803,7 +4805,7 @@ def prepare_why(db, actor, value: s.WhyInput):
                 'validation_cache': {},
                 'base_score_cache': {},
                 'cached_at': cached_at,
-                'event_window': event_window,
+                'event_window': _snapshot_event_window(workspace, source) if has_recurring_events else None,
                 'has_recurring_events': has_recurring_events,
                 'weight_bytes': _estimate_snapshot_bytes(stored, with_index=True),
             }

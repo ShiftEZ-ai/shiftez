@@ -1,6 +1,5 @@
 """Real Chromium, real HTTP API and migrated database. No network mocks."""
 from contextlib import contextmanager
-import gc
 import json
 import os
 import re
@@ -18,7 +17,7 @@ import httpx
 import pytest
 from playwright._impl._sync_base import SyncBase
 from playwright.sync_api import expect, Error as PlaywrightError, TimeoutError as PlaywrightTimeoutError
-from .conftest import BROWSER_CLEANUP_SECONDS, TEST_PASSWORD, browser_cleanup_call
+from .conftest import BROWSER_CLEANUP_SECONDS, TEST_PASSWORD, browser_cleanup_call, hold_collections
 from .governance_support import identity
 from . import two_api_processes
 from packages.contracts.schemas import ROLE_NAMES
@@ -534,18 +533,8 @@ def browser(chromium,request,schedule_look):
     # A route a test holds unanswered leaves Playwright's route coroutine suspended. Collected by the GC on another thread
     # with a running asyncio loop (e.g. a TestClient portal), its `finally` sends from there and the main thread reads the reply
     # before its callback exists: KeyError '<call id>' in Connection.dispatch kills the driver connection (PR #642, G62).
-    # Cyclic GC therefore runs only here, on Playwright's own thread, after the test's contexts are closed.
-    gc_was_enabled=gc.isenabled()
-    gc.disable()
-    def collect():
-        gc.collect()
-        if not chromium.settled:
-            # The app's modules are loaded by now and stay until the worker ends: later collections need not walk them.
-            gc.freeze()
-            chromium.settled=True
-        if gc_was_enabled:
-            gc.enable()
-    request.addfinalizer(collect)
+    # Cyclic GC therefore stays off from here until the test has ended and its contexts are closed (conftest.py).
+    hold_collections()
     coverage=None
     if coverage_folder:=os.getenv("UI_COVERAGE_DIR"):
         from .ui_coverage import UICoverage

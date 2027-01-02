@@ -9,7 +9,7 @@ import hmac
 import re
 from copy import deepcopy
 import json
-from datetime import date, datetime, timedelta, timezone
+from datetime import UTC, date, datetime, timedelta, timezone
 from types import SimpleNamespace
 from typing import Literal
 from uuid import UUID
@@ -28,6 +28,7 @@ from apps.api.serialization import bulk_result_rows, json_array_rows, json_value
 from packages.contracts.audit import (AUDIT_ACTION_CATALOGUE, AUDIT_GROUP_ACTIONS, ORGANISATION_AUDIT_GROUP,
                                       SYSTEM_ROLE_GRANT_LABELS, audit_summary)
 from packages.contracts import schemas as s
+from packages.domain.serialization import json_default
 from packages.domain.time import aware
 
 AUDIT_CURSOR_OVERLAP_SECONDS = 60
@@ -36,6 +37,8 @@ AUDIT_SIEM_LINE_MAX_BYTES = 64 * 1024
 _server_only_transport = ContextVar("server_only_audit_transport", default=False)
 _AUDIT_EXPORT_CURSOR_VERSION = "v1"
 _AUDIT_EXPORT_CURSOR_PURPOSE = b"audit-export-cursor:v1"
+_RAW_CURSOR_VERSION = "v1"
+_RAW_CURSOR_PURPOSE = f"audit-raw-cursor:{_RAW_CURSOR_VERSION}".encode()
 FORMER_STAFF_MEMBER = "Former staff member"
 _PERSON_ID_DETAIL_KEYS = (
     'person_id', 'previous_person_id', 'recipient_person_id', 'proposer_person_id', 'invitee_person_id',
@@ -61,19 +64,19 @@ class AuditExportCursor:
     rescan_from: datetime | None = None
 
 
-def _export_cursor_key(settings) -> bytes:
+def _cursor_key(settings, purpose: bytes) -> bytes:
     key = configured_data_key(settings)
     if key is None:
         require(settings.environment in {"development", "test"}, "AUDIT_CURSOR_UNCONFIGURED",
-                "Audit export cursor signing is unavailable; contact the administrator", 503)
+                "Audit cursor signing is unavailable; contact the administrator", 503)
         key = b"audit-export-cursor:development:v1"
-    return hmac.digest(key, _AUDIT_EXPORT_CURSOR_PURPOSE, "sha256")
+    return hmac.digest(key, purpose, "sha256")
 
 
-def _export_cursor_mac(key: bytes, organisation_id: str, department_id: str, payload_bytes: bytes) -> bytes:
+def _export_cursor_mac(settings, organisation_id: str, department_id: str, payload_bytes: bytes) -> bytes:
     context = (_AUDIT_EXPORT_CURSOR_PURPOSE + b"\x00" + organisation_id.encode("utf-8")
                + b"\x00" + department_id.encode("utf-8") + b"\x00" + payload_bytes)
-    return hmac.digest(key, context, "sha256")
+    return hmac.digest(_cursor_key(settings, _AUDIT_EXPORT_CURSOR_PURPOSE), context, "sha256")
 
 
 def _b64u_encode(data: bytes) -> str:
@@ -89,6 +92,34 @@ def _b64u_decode(text: str) -> bytes:
     return raw
 
 
+def raw_cursor_key(settings, actor, filters, zone: ZoneInfo) -> bytes:
+    """Bind the applied query and live reader to the signature without putting either in the token."""
+    reader = [actor.organisation_id, actor.department_id, actor.identity_id, actor.person_id,
+              sorted(actor.roles), actor.agent_grant_id, actor.support_grant_id]
+    applied = {**filters, "action": sorted(set(filters["action"])), "actor_id": filters["actor_id"] or None,
+               "collection_filter": filters["collection_filter"].model_dump(mode="json")}
+    context = json.dumps([reader, zone.key, applied], sort_keys=True, separators=(",", ":"), default=json_default)
+    return hmac.digest(_cursor_key(settings, _RAW_CURSOR_PURPOSE), context.encode(), "sha256")
+
+
+def encode_raw_cursor(boundary: dict, key: bytes) -> str:
+    """Only the existing public time and event ID travel with the signature, never a global sequence."""
+    payload = json.dumps(boundary, separators=(",", ":")).encode()
+    signature = hmac.digest(key, payload, "sha256")
+    return f"{_RAW_CURSOR_VERSION}.{_b64u_encode(payload)}.{_b64u_encode(signature)}"
+
+
+def decode_raw_cursor(token: str, key: bytes) -> s.AuditCursor:
+    try:
+        version, encoded, signed = token.split(".")
+        payload = _b64u_decode(encoded)
+        if version != _RAW_CURSOR_VERSION or not hmac.compare_digest(_b64u_decode(signed), hmac.digest(key, payload, "sha256")):
+            raise ValueError
+        return s.AuditCursor.model_validate_json(payload)
+    except (TypeError, ValueError):
+        require(False, "INVALID_CURSOR", "Reload the audit log to continue paging")
+
+
 def encode_export_cursor(state: AuditExportCursor, organisation_id: str, department_id: str, settings) -> str:
     """Seal an audit export cursor bound to one organisation and department."""
     if state.mode == "tail":
@@ -102,7 +133,7 @@ def encode_export_cursor(state: AuditExportCursor, organisation_id: str, departm
             "r": aware(state.rescan_from).astimezone(timezone.utc).isoformat(),
         }
     payload_bytes = json.dumps(payload, separators=(",", ":"), sort_keys=True).encode("utf-8")
-    sig = _export_cursor_mac(_export_cursor_key(settings), organisation_id, department_id, payload_bytes)
+    sig = _export_cursor_mac(settings, organisation_id, department_id, payload_bytes)
     return f"{_AUDIT_EXPORT_CURSOR_VERSION}.{_b64u_encode(payload_bytes)}.{_b64u_encode(sig)}"
 
 
@@ -116,7 +147,7 @@ def decode_export_cursor(token: str, organisation_id: str, department_id: str, s
             raise ValueError
         payload_bytes = _b64u_decode(parts[1])
         sig = _b64u_decode(parts[2])
-        expected = _export_cursor_mac(_export_cursor_key(settings), organisation_id, department_id, payload_bytes)
+        expected = _export_cursor_mac(settings, organisation_id, department_id, payload_bytes)
         if not hmac.compare_digest(sig, expected):
             raise ValueError
         payload = json.loads(payload_bytes.decode("utf-8"))
@@ -827,11 +858,26 @@ def _bounds(token, size):
         require(False, 'INVALID_CURSOR', 'Reload the audit log to continue paging')
 
 
+def _before_position(stamp, seq):
+    e = m.AuditEvent
+    return or_(e.created_at < stamp, and_(e.created_at == stamp, e.seq < seq))
+
+
+def apply_raw_cursor(db, query, visible, boundary: s.AuditCursor):
+    """A signed boundary must still be visible, even if a rename changed which rows match search."""
+    e = m.AuditEvent
+    stamp = aware(boundary.before_at).astimezone(UTC)
+    seq = db.scalar(visible.order_by(None).with_only_columns(e.seq).where(
+        e.id == boundary.before_id, e.created_at == stamp))
+    require(seq is not None, "INVALID_CURSOR", "Reload the audit log to continue paging")
+    return query.where(e.created_at <= stamp, _before_position(stamp, seq))
+
+
 def _older(query, stamp, ident):
     e = m.AuditEvent
     # A cursor supplied by the caller must use a visible row's insertion order.
     seq = query.order_by(None).with_only_columns(e.seq).where(e.id == ident).correlate(None).scalar_subquery()
-    return or_(e.created_at < stamp, and_(e.created_at == stamp, e.seq < seq))
+    return _before_position(stamp, seq)
 
 
 def expand(query, run_id):

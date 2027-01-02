@@ -90839,6 +90839,21 @@
         "default": null,
         "title": "Next Cursor"
       },
+      "next_raw_cursor": {
+        "anyOf": [
+          {
+            "maxLength": 1000,
+            "minLength": 1,
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "Only for opaque=true on raw newest-first pages. Repeat opaque=true and the same filters, passing this value as cursor. Null on the last page. The legacy next_cursor is unchanged.",
+        "title": "Next Raw Cursor"
+      },
       "changes": {
         "anyOf": [
           {

@@ -320,6 +320,7 @@ export type AuditPage = {
   "person_id": string | null;
   "has_more": boolean;
   "next_cursor"?: string | AuditCursor | null;
+  "next_raw_cursor"?: string | null;
   "changes"?: number | null;
 };
 

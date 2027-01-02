@@ -6236,6 +6236,18 @@ def create_app(settings: Settings | None = None, engine=None):
             *(field for field, _ in filter(None, (collection.sort, *collection.then_sort))),
             *(collection.conditions.fields() if collection.conditions else ())}
 
+    def audit_reader_events(actor, f):
+        """Include the forced actor and self-approval constraints for readers without audit access."""
+        from .services import audit_log
+        e = m.AuditEvent
+        person_acted = audit_log.system_role_grant_source(e).is_(None)
+        query, display_name = audit_events(actor, f["group"])
+        if f["actor_id"]:
+            query = query.where(e.actor_id == f["actor_id"], person_acted)
+        if f["self_approved"]:
+            query = query.where(e.detail["self_approved"].as_string().is_not(None))
+        return query, display_name, person_acted
+
     def audit_query(db, actor, f, *, ids_only=False):
         """The matching events. `ids_only` is for choosing a page of them (then read with chosen_audit_events): it leaves
         out the shown reason unless a search, condition or sort reads it, so its order follows the newest-first index."""
@@ -6244,8 +6256,7 @@ def create_app(settings: Settings | None = None, engine=None):
         from .services import audit_log
         zone = ZoneInfo(db.get(m.Organisation, actor.organisation_id).timezone)
         e = m.AuditEvent
-        person_acted = audit_log.system_role_grant_source(e).is_(None)
-        query, display_name = audit_events(actor, f["group"])
+        query, display_name, person_acted = audit_reader_events(actor, f)
         if f["person_id"]:
             from .services.person_history import for_person
             query = for_person(db, actor, query, f["person_id"])
@@ -6253,14 +6264,10 @@ def create_app(settings: Settings | None = None, engine=None):
             query = query.where(e.created_at >= datetime.combine(f["start"], clock(), zone).astimezone(UTC))
         if f["end"]:
             query = query.where(e.created_at < datetime.combine(f["end"] + timedelta(days=1), clock(), zone).astimezone(UTC))
-        if f["actor_id"]:
-            query = query.where(e.actor_id == f["actor_id"], person_acted)
         if f['target_id']:
             query = query.where(e.target_id == f['target_id'])
         if f["action"]:
             query = query.where(or_(*(e.action.startswith(a + ".", autoescape=True) for a in f["action"])))
-        if f["self_approved"]:
-            query = query.where(e.detail["self_approved"].as_string().is_not(None))
         collection = f['collection_filter']
         if ids_only and not reads_reason(f):
             masked = audit_log.masked_reason(e, actor=actor)
@@ -6284,18 +6291,24 @@ def create_app(settings: Settings | None = None, engine=None):
         query = collection_filters.order_by(query, f['collection_filter'], columns, default=(e.created_at.desc(), e.seq.desc()))
         return (query.with_only_columns(e.id) if ids_only else query), zone, masked
 
-    @app.get("/api/audit")
+    @app.get("/api/audit", responses={200: {"model": s.AuditPage}})
     def audit(request: Request, offset: int = 0, limit: int = Query(100, ge=1, le=100), people: bool = True,
               before_at: s.datetime | None = None, before_id: s.ID | None = None,
-              fold: bool = False, cursor: str | None = Query(None, max_length=1000),
+              fold: bool = False, opaque: bool = False, cursor: str | None = Query(None, max_length=s.AUDIT_CURSOR_MAX_LENGTH),
               run_id: str | None = Query(None, max_length=1000), f: dict = Depends(audit_filters)):
+        """Read newest changes first. With opaque=true, use next_raw_cursor as cursor on the next
+        request with the same filters and opaque=true. Stop at null. Limit and people may change.
+        Otherwise use next_cursor as before_at and before_id for raw pages, or as cursor for fold=true.
+        A run expansion and the JSONL export each keep their own paging protocol."""
         from .services import audit_log
         require(0 <= offset <= 1_000_000, "INVALID_OFFSET", "Invalid pagination offset")
         require((before_at is None) == (before_id is None), 'INVALID_CURSOR', 'Use both cursor fields')
         ordered = not f['collection_filter'].sort and not f['collection_filter'].then_sort
         require(before_at is None or not fold and ordered and offset == 0, 'INVALID_CURSOR',
                 'Cursor paging requires raw newest-first order without an offset')
-        require(not cursor or fold, "INVALID_CURSOR", "Run cursors require folded history")
+        require(not opaque or (not fold and run_id is None and ordered and offset == 0 and before_at is None),
+                "INVALID_CURSOR", "Signed paging requires raw newest-first history without another page boundary")
+        require(cursor is None or fold or opaque, "INVALID_CURSOR", "Use a cursor with folded or signed history")
         require(not run_id or not fold, "INVALID_RUN", "Expand a run using raw history")
         require(not fold or not offset, "INVALID_OFFSET", "Use a cursor for folded history")
         require(not fold or ordered, "INVALID_SORT", "Folded history uses newest changes first")
@@ -6309,12 +6322,18 @@ def create_app(settings: Settings | None = None, engine=None):
             # A read of every reason gains nothing from a growing window: it would only repeat that work, one inside the other.
             whole = fold and reads_reason(f)
             ids, zone, reason = audit_query(db, actor, f, ids_only=not whole)
+            if opaque:
+                cursor_key = audit_log.raw_cursor_key(settings, actor, f, zone)
+                if cursor is not None:
+                    boundary = audit_log.decode_raw_cursor(cursor, cursor_key)
+                    ids = audit_log.apply_raw_cursor(db, ids, audit_reader_events(actor, f)[0], boundary)
             if run_id:
                 ids = audit_log.expand(ids, run_id)
             if before_at is not None:
                 from packages.domain.time import aware
                 instant = aware(before_at).astimezone(UTC)
-                ids = ids.where(audit_log._older(ids, instant, before_id))
+                # Give the department/time index a range bound even across insertion-order ties.
+                ids = ids.where(m.AuditEvent.created_at <= instant, audit_log._older(ids, instant, before_id))
             if fold:
                 if whole:
                     page = audit_log.folded(db, ids, zone, limit, cursor, reason=reason, actor=actor)
@@ -6331,6 +6350,8 @@ def create_app(settings: Settings | None = None, engine=None):
                                     "actor_display_name": display_name, "actor_person_id": actor_pid}
                                    for e, display_name, actor_pid, visible_reason in events[:limit]], "has_more": len(events) > limit,
                         "next_cursor": {"before_at": json_value(last.created_at), "before_id": last.id} if last and ordered else None}
+                if opaque:
+                    page["next_raw_cursor"] = audit_log.encode_raw_cursor(page["next_cursor"], cursor_key) if last else None
             # Probe the actor index once per identity instead of grouping years of event history.
             from sqlalchemy.orm import aliased
             actor_person = aliased(m.Person)

@@ -21,6 +21,10 @@ export type AllocationRoundScope = { "available": number; "count_bucket"?: Array
 export type AnnouncementCounts = { "acknowledged": number; "audience": number; "delivered": number; "read": number; };
 export type AnnouncementReceiptList = { "counts": AnnouncementCounts; "page": number; "page_size": number; "receipts": Array<AnnouncementReceiptRow>; "total": number; };
 export type AnnouncementReceiptRow = { "acknowledged_at": string | null; "content_id": string; "created_at": string; "delivered_at": string | null; "email_deliveries"?: Array<{ [key: string]: unknown; }>; "id": string; "identity": { [key: string]: string; }; "identity_id": string; "in_audience": boolean; "person": { [key: string]: string; } | null; "person_id": string | null; "read_at": string | null; "revision": number; };
+export type AuditActor = { "display_name": string | null; "id": string; "person_id"?: string | null; };
+export type AuditCursor = { "before_at": string; "before_id": string; };
+export type AuditPage = { "changes"?: number | null; "events": Array<AuditRow>; "has_more": boolean; "limit": number; "next_cursor"?: string | AuditCursor | null; "next_raw_cursor"?: string | null; "offset": number; "people": Array<AuditActor>; "people_has_more"?: boolean; "person_id": string | null; "target_id"?: string | null; };
+export type AuditRow = { "action": string; "actor_display_name": string | null; "actor_id": string; "actor_person_id"?: string | null; "correlation_id": string; "count"?: number | null; "created_at": string; "department"?: string | null; "department_id": string; "detail": { [key: string]: unknown; }; "first_at"?: string | null; "first_id"?: string | null; "id": string; "kind": string; "last_at"?: string | null; "last_id"?: string | null; "outcome"?: "success" | "denied" | "failure" | null; "reason": string; "revision": number; "run_id"?: string | null; "schema_version"?: number | null; "summary"?: string | null; "target_id": string | null; "target_label"?: string | null; "target_type"?: string | null; };
 export type AuthConfig = { "deployment": string; "development_login": boolean; "environment": "development" | "test" | "production"; "institutional_login": boolean; "mode"?: "password_only" | "institutional_only" | "both"; "password_login": boolean; };
 export type AuthConfigChange = { "confirmed": true; "expected_revision": number; "reason": string; };
 export type AuthConfigInput = { "allowed_domains"?: Array<string>; "allowed_hosts"?: Array<string>; "client_id"?: string; "client_secret"?: string | null; "confirmed": true; "discovery_url"?: string; "email_claim"?: string; "expected_revision": number; "groups_claim"?: string; "institutional_bindings"?: Array<AuthInstitutionalBinding>; "institutional_enabled"?: boolean; "issuer"?: string; "mode"?: "password_only" | "institutional_only" | "both"; "reason": string; "remember_me_days"?: number; "scopes"?: Array<string>; "username_claim"?: string; };
@@ -603,7 +607,7 @@ export interface ApiPaths {
     GET: { parameters: Array<{ [key: string]: unknown; }>; request: undefined; response: undefined; };
   };
   "/api/audit": {
-    GET: { parameters: Array<{ [key: string]: unknown; }>; request: undefined; response: HTTPValidationError; };
+    GET: { parameters: Array<{ [key: string]: unknown; }>; request: undefined; response: AuditPage | HTTPValidationError; };
   };
   "/api/audit.csv": {
     GET: { parameters: Array<{ [key: string]: unknown; }>; request: undefined; response: HTTPValidationError; };

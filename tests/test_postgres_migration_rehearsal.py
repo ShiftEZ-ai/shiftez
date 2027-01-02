@@ -634,8 +634,9 @@ def test_postgres_upgrade_from_0198_keeps_rows_and_isolates_new_settings():
             with engine.connect() as db:
                 assert db.scalars(text("SELECT series_selection FROM workspaces")).all() == [None] * 4
                 assert db.scalars(text("SELECT training_years FROM programme_memberships")).all() == [[]] * 4
+                assert db.execute(text("SELECT (SELECT count(*) FROM hierarchical_settings), "
+                                       "(SELECT count(*) FROM installation_settings)")).one() == (0, 0)
                 for table in ("hierarchical_settings", "installation_settings"):
-                    assert db.scalar(text(f"SELECT count(*) FROM {table}")) == 0
                     assert db.execute(text("SELECT relrowsecurity, relforcerowsecurity FROM pg_class "
                                            "WHERE oid = to_regclass(:name)"), {"name": table}).one() == (True, True)
 

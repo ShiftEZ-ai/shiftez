@@ -7,7 +7,7 @@ from fractions import Fraction
 from .assignment_override import limit_excuse
 from .quota_capacity import DutyCapacity
 from .conditions import both_readings, numbers_beside, reported_rule_id
-from .quotas import (QUOTA_DEVIATION_CODES, conflicting_occurrence_credit, evaluate_quotas, membership_overlaps, period_bounds, quota_contribution, adds_to_count,
+from .quotas import (QUOTA_DEVIATION_CODES, independent_minimum, evaluate_quotas, membership_overlaps, period_bounds, quota_contribution, adds_to_count,
                      quota_loss_terms, quota_window_amount, adjusted_amount, adjustment_selector, adjusts_quota)
 from .session_units import participant_session_units_exact
 from .fairness import quota_target_key
@@ -120,7 +120,7 @@ def add_quotas(model, data, by_person, penalise, *, diagnostic_proposal=False, l
                     closed_const = model.new_constant(1)
                 closed_by_person[participant['person_id']].append(
                     (shift, participant, aware(participant['start']), aware(participant['end']), closed_const))
-    occurrence_claims = {}
+    occurrence_claims = defaultdict(list)
     readings, limits, answers, beside_loss = {}, [], {}, None
     for row in report['rows']:
         if row.get('amount') is not None and (policy := row.pop('_evaluation_policy', None)) is not None:
@@ -170,6 +170,7 @@ def add_quotas(model, data, by_person, penalise, *, diagnostic_proposal=False, l
         potential_hours = Fraction(0)
         potential_weekends = 0
         target = quota_window_amount(policy, row['amount'])
+        separate_credit = independent_minimum(policy) and target > 0
         # `adjusted`: 1 once the person has a duty that changes this number, then `changed` holds (None: no number).
         adjusted, changed = 0, target
         selector = adjustment_selector(data, rule) if 'override_amount' not in row.get('target_calculation', {}) else None
@@ -195,6 +196,11 @@ def add_quotas(model, data, by_person, penalise, *, diagnostic_proposal=False, l
         needs_staff = staffing_demand is not None and row['comparison'] in {'minimum', 'target'} and max(target, changed or 0) > 0
         for n, (shift, participant, _, _, x) in enumerate((*by_person.get(pid, ()), *closed_by_person.get(pid, ()))):
             check()
+            if (row['comparison'] == 'maximum' and (off := policy.get('_paired_off')) and not inactive(shift)
+                    and overlaps(aware(participant['start']), aware(participant['end']), *off)):
+                # Kept assignments with an availability override must still leave the whole window off.
+                model.add(x == 0)
+                continue
             if data['types'][shift['assignment_type_id']]['department_id'] != data['workspace']['department_id']:
                 continue
             if excused is not None and excused(shift['id'], participant, kept=(
@@ -258,11 +264,13 @@ def add_quotas(model, data, by_person, penalise, *, diagnostic_proposal=False, l
                 presence = sum((hi - lo) // timedelta(microseconds=1) for lo, hi in contribution['presence'])
                 weight = Fraction(presence, 3_600_000_000) * Fraction(str(definition[metric + '_per_hour']))
             if weight:
-                if ('_occurrence' in policy and target
-                        and conflicting_occurrence_credit(occurrence_claims, (pid, n), policy)):
-                    # The same candidate cannot receive two independent credits, even across different sets.
-                    model.add(x == 0)
-                terms.append((weight, x))
+                # Credit is a choice conditional on working. Maxima and ordinary workload still use x.
+                term = x
+                if separate_credit:
+                    term = model.new_bool_var('occurrence_credit')
+                    occurrence_claims[pid, n].append(term)
+                    model.add(term <= x)
+                terms.append((weight, term))
                 if kept([x]):
                     kept_terms.append(weight)
                 if check_shortfall and (x > 0 if isinstance(x, int) else x.domain.max() > 0):
@@ -272,7 +280,7 @@ def add_quotas(model, data, by_person, penalise, *, diagnostic_proposal=False, l
                 if shift['id'] not in editable and hasattr(x, 'domain') and x.domain.min() == x.domain.max() == 1:
                     context_terms.append(weight)
                 if target_group:
-                    priority_terms.append((weight, x, [((shift['id'], pid), x)]))
+                    priority_terms.append((weight, term, [((shift['id'], pid), term)]))
         if '_beside' in policy and own and len(own) >= len(decides) and not any(end > min(end for _, end in own) for _, end in elsewhere):
             continue  # its last work is always the last one: the limit for all of the work says it already
         for covered in weekends.values():
@@ -458,6 +466,9 @@ def add_quotas(model, data, by_person, penalise, *, diagnostic_proposal=False, l
                     staffing_targets.append(score_weight * loss)
                 if score_strengths is not None:
                     score_strengths.append(score_strength)
+    for credits in occurrence_claims.values():
+        if len(credits) > 1:
+            model.add_at_most_one(credits)
     for rows in targets.values():
         if len(rows) < 2:
             continue

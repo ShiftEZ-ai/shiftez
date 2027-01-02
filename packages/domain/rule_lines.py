@@ -15,7 +15,7 @@ import json
 import uuid
 from collections import Counter
 from copy import deepcopy
-from functools import lru_cache
+from functools import cached_property, lru_cache
 from typing import get_args
 
 from pydantic import ValidationError
@@ -787,6 +787,7 @@ def _strictness_qualifier(kind, rule):
             str(rule.get('ends_on') or ''),
             rule.get('window_alignment') or 'rolling',
             rule.get('date_set_id'),
+            bool(rule.get('independent_minimum')),
             rule.get('window_days'),
             str(rule.get('window_anchor_on') or ''),
             bool(rule.get('repeat')),
@@ -807,6 +808,7 @@ def _strictness_qualifier(kind, rule):
             rule.get('relief_date_set_id'),
             rule.get('proration_bounds'),
             rule.get('rounding') if rule.get('proration_bounds') is not None else None,
+            *((json.dumps(rule['paired_windows'], sort_keys=True),) if rule.get('paired_windows') else ()),
         )
     if kind == 'supervision_limit':
         return (
@@ -929,18 +931,58 @@ def _lifecycle_scope_atoms(scope):
     return atoms, unknown
 
 
+class _LifecycleCopy:
+    """Prepare predicates once per expanded copy, never by policy id or across reads."""
+
+    def __init__(self, row):
+        self.row = row
+        self.ident = row['id']
+        definition = row.get('definition') or {}
+        self.workspace_id = definition.get('workspace_id')
+        self.interval = _lifecycle_interval(row)
+        self.strictnesses = _lifecycle_strictnesses(row)
+
+    @cached_property
+    def scope(self):
+        # As in the full scan, only interpret predicates for overlapping dates.
+        return _LifecycleScope(self.row['definition'].get('scope') or {})
+
+
+class _LifecycleScope:
+    def __init__(self, scope):
+        self.raw = scope
+        self.atoms, self.unknown = _lifecycle_scope_atoms(scope)
+        self.empty = any(not values for values in self.atoms.values())
+        self.weekdays = frozenset(scope.get('weekdays') or range(7))
+        self.start = scope.get('start_time') or '00:00'
+        self.end = scope.get('end_time') or '24:00'
+        schedule_narrow = self.weekdays != frozenset(range(7)) or self.start != '00:00' or self.end != '24:00'
+        if self.atoms.get('person_ids'):
+            self.tier = 3
+        else:
+            self.tier = 2 if self.atoms or self.unknown or schedule_narrow else 1
+
+    @cached_property
+    def _canonical(self):
+        from .rule_groups import _canonical_scope
+        return _canonical_scope(self.raw)
+
+    def evidence(self):
+        # Each finding owns its lists even when many pairs share this copy.
+        requirements, days, start, end = self._canonical
+        return requirements.copy(), days.copy(), start, end
+
+
 def _lifecycle_scope_relation(left, right):
     """Compare two copies conservatively. Unknown predicates are treated as overlapping."""
-    left_atoms, left_unknown = _lifecycle_scope_atoms(left)
-    right_atoms, right_unknown = _lifecycle_scope_atoms(right)
-    if any(not values for values in left_atoms.values()) or any(not values for values in right_atoms.values()):
+    left_atoms, right_atoms = left.atoms, right.atoms
+    if left.empty or right.empty:
         return 'disjoint'
-    left_weekdays = frozenset(left.get('weekdays') or range(7))
-    right_weekdays = frozenset(right.get('weekdays') or range(7))
+    left_weekdays, right_weekdays = left.weekdays, right.weekdays
     if left_weekdays.isdisjoint(right_weekdays):
         return 'disjoint'
-    left_start, left_end = left.get('start_time') or '00:00', left.get('end_time') or '24:00'
-    right_start, right_end = right.get('start_time') or '00:00', right.get('end_time') or '24:00'
+    left_start, left_end = left.start, left.end
+    right_start, right_end = right.start, right.end
     if left_start <= left_end and right_start <= right_end:
         if left_end <= right_start or right_end <= left_start:
             return 'disjoint'
@@ -952,7 +994,7 @@ def _lifecycle_scope_relation(left, right):
     for field in set(left_atoms) & set(right_atoms):
         if left_atoms[field].isdisjoint(right_atoms[field]):
             return 'disjoint'
-    if left_unknown or right_unknown:
+    if left.unknown or right.unknown:
         return 'overlap'
     fields = set(left_atoms) | set(right_atoms)
 
@@ -986,51 +1028,49 @@ def _lifecycle_interval(copy):
     return max(starts, default=''), min(ends, default='\uffff')
 
 
-def _lifecycle_overlap(left, right):
-    a, b = _lifecycle_interval(left), _lifecycle_interval(right)
-    return max(a[0], b[0]) < min(a[1], b[1]), (max(a[0], b[0]), min(a[1], b[1]))
-
-
-def _lifecycle_tier(copy):
-    scope = copy.get('definition', {}).get('scope') or {}
-    atoms, unknown = _lifecycle_scope_atoms(scope)
-    if atoms.get('person_ids'):
-        return 3
-    weekdays = frozenset(scope.get('weekdays') or range(7))
-    schedule_narrow = (
-        weekdays != frozenset(range(7))
-        or (scope.get('start_time') or '00:00') != '00:00'
-        or (scope.get('end_time') or '24:00') != '24:00'
-    )
-    return 2 if (atoms or unknown or schedule_narrow) else 1
+def _lifecycle_comparisons(members, only_id):
+    """Keep the full scan's left/right order, including ties between copies of the same rule."""
+    if only_id is None:
+        for index, left in enumerate(members):
+            yield left, members[index + 1:]
+        return
+    # Members are sorted by id first. Earlier copies meet all candidate copies,
+    # then each candidate meets all later copies. No other pair involves it.
+    candidates = [item for item in members if item.ident == only_id]
+    later = [item for item in members if item.ident > only_id]
+    for left in members:
+        if left.ident < only_id:
+            yield left, candidates
+        elif left.ident == only_id:
+            yield left, later
 
 
 def _lifecycle_semantic_key(copy):
-    infos = _lifecycle_strictnesses(copy)
+    infos = copy.strictnesses
     if infos:
         kind, _field, direction, _value, qualifier = infos[0]
         if kind == 'block_quota':
             return ('numeric', kind, direction, qualifier)
         return ('numeric', kind, qualifier)
-    rule = copy.get('definition', {}).get('rule') or {}
+    rule = copy.row.get('definition', {}).get('rule') or {}
     ignored = {'amount', 'maximum', 'minimum', 'hours', 'value', 'target_amount', 'maximum_amount'}
     shape = {key: value for key, value in rule.items() if key not in ignored}
     return ('rule', rule.get('kind'), json.dumps(shape, sort_keys=True, default=str))
 
 
 def cross_policy_rule_findings(policies, *, candidate_id=None, tenant_id=None, department_id=None,
-                               workspace_id=None, replaces_ids=()):
+                               workspace_id=None, replaces_ids=(), candidate_only=False):
     """Find deterministic lifecycle conflicts across effective rules.
 
     ``policies`` is a tenant-scoped snapshot. Active and proposed rows are resolved as
     active for this comparison, while organisation-floor projections may have no
     department. The input is copied before expansion and is never mutated. Findings are
     informational for ordinary overlap, and blocking for duplicate, precedence, or
-    mandatory-floor weakening conflicts.
+    mandatory-floor weakening conflicts. With candidate_only, still bind and expand
+    the entire snapshot but only compare pairs involving candidate_id.
     """
     from packages.contracts.schemas import ALWAYS_MANDATORY_KINDS, safety_rule
     from .conditions import effective_severity
-    from .rule_groups import _canonical_scope
 
     raw_rows = deepcopy(list(policies or ()))
     inferred_workspace_id = workspace_id
@@ -1070,7 +1110,8 @@ def cross_policy_rule_findings(policies, *, candidate_id=None, tenant_id=None, d
     for copy in copies:
         if copy.get('id') not in by_id:
             continue
-        grouped.setdefault(_lifecycle_semantic_key(copy), []).append(copy)
+        item = _LifecycleCopy(copy)
+        grouped.setdefault(_lifecycle_semantic_key(item), []).append(item)
 
     def is_org_floor(copy):
         definition = copy.get('definition') or {}
@@ -1109,25 +1150,27 @@ def cross_policy_rule_findings(policies, *, candidate_id=None, tenant_id=None, d
 
     findings = []
     for semantic_key, members in grouped.items():
-        members.sort(key=lambda item: (item['id'], (item.get('template_line') or {}).get('line', -1),
-                                       (item.get('template_line') or {}).get('slot', '')))
-        for index, left in enumerate(members):
-            for right in members[index + 1:]:
-                if left['id'] == right['id']:
+        if candidate_only and not any(item.ident == candidate_id for item in members):
+            continue
+        members.sort(key=lambda item: (item.ident, (item.row.get('template_line') or {}).get('line', -1),
+                                       (item.row.get('template_line') or {}).get('slot', '')))
+        for first, others in _lifecycle_comparisons(members, candidate_id if candidate_only else None):
+            for second in others:
+                if first.ident == second.ident:
                     continue
-                left_ws = (left.get('definition') or {}).get('workspace_id')
-                right_ws = (right.get('definition') or {}).get('workspace_id')
-                if left_ws is not None and right_ws is not None and left_ws != right_ws:
+                if (first.workspace_id is not None and second.workspace_id is not None
+                        and first.workspace_id != second.workspace_id):
                     continue
-                intervals_overlap, interval = _lifecycle_overlap(left, right)
-                if not intervals_overlap:
+                start = max(first.interval[0], second.interval[0])
+                end = min(first.interval[1], second.interval[1])
+                if start >= end:
                     continue
-                scope_left = left.get('definition', {}).get('scope') or {}
-                scope_right = right.get('definition', {}).get('scope') or {}
-                relation = _lifecycle_scope_relation(scope_left, scope_right)
+                relation = _lifecycle_scope_relation(first.scope, second.scope)
                 if relation == 'disjoint':
                     continue
+                left, right = first.row, second.row
                 predecessor, successor = side(left, right, relation)
+                prior, following = (first, second) if predecessor is left else (second, first)
                 predecessor_strictly_broader = (
                     (relation == 'left_contains' and predecessor is left)
                     or (relation == 'right_contains' and predecessor is right)
@@ -1136,10 +1179,7 @@ def cross_policy_rule_findings(policies, *, candidate_id=None, tenant_id=None, d
                     (relation == 'left_contains' and successor is left)
                     or (relation == 'right_contains' and successor is right)
                 )
-                predecessor_scope = predecessor.get('definition', {}).get('scope') or {}
-                successor_scope = successor.get('definition', {}).get('scope') or {}
-                before_values = _lifecycle_strictnesses(predecessor)
-                after_values = _lifecycle_strictnesses(successor)
+                before_values, after_values = prior.strictnesses, following.strictnesses
                 comparisons = [
                     (old, next((item for item in after_values if item[:2] == old[:2] and item[4] == old[4]), None))
                     for old in before_values
@@ -1155,7 +1195,7 @@ def cross_policy_rule_findings(policies, *, candidate_id=None, tenant_id=None, d
                     and len(after_values) == len(before_values)
                     and all(old[3] == new[3] for old, new in comparable)
                 )
-                tier_before, tier_after = _lifecycle_tier(predecessor), _lifecycle_tier(successor)
+                tier_before, tier_after = prior.scope.tier, following.scope.tier
                 predecessor_definition = predecessor.get('definition') or {}
                 predecessor_org_floor = is_org_floor(predecessor)
                 explicit_successor = replaces(successor, predecessor)
@@ -1213,10 +1253,10 @@ def cross_policy_rule_findings(policies, *, candidate_id=None, tenant_id=None, d
                     'predecessor_org_floor': predecessor_org_floor,
                     'predecessor_strictly_broader': predecessor_strictly_broader,
                     'explicit_replacement': replaces_predecessor,
-                    'scope': {'predecessor': _canonical_scope(predecessor_scope),
-                              'successor': _canonical_scope(successor_scope)},
-                    'overlapping_effective_interval': {'starts_on': interval[0] or None,
-                                                       'ends_on': None if interval[1] == '\uffff' else interval[1]},
+                    'scope': {'predecessor': prior.scope.evidence(),
+                              'successor': following.scope.evidence()},
+                    'overlapping_effective_interval': {'starts_on': start or None,
+                                                       'ends_on': None if end == '\uffff' else end},
                     'semantic_rule_key': semantic_key,
                     'precedence_tier': {'predecessor': tier_before, 'successor': tier_after},
                     'before_numeric_strictness': (before and {'kind': before[0], 'field': before[1],

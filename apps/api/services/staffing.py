@@ -1,10 +1,12 @@
 """Bounded coordinator decision support; never authority, assignment or consent."""
 
 import copy
+import json
 import math
 from collections import OrderedDict, defaultdict
 from contextlib import contextmanager
 from hashlib import sha256
+from sys import getsizeof
 from threading import Lock
 from weakref import ref
 from packages.domain.recurrence import inactive
@@ -15,9 +17,9 @@ from sqlalchemy.orm import defer
 from apps.api import models as m
 from apps.api.auth import require_role
 from apps.api.errors import require
-from apps.api.snapshots import (context_draft_hint, currency_match, domain_snapshot, fingerprints,
-                                 hint_with_event_local_date, occurrences_unchanged_since, preparation_stamp,
-                                 snapshot_hash)
+from apps.api.snapshots import (cheap_fingerprints, context_draft_hint, currency_match, domain_snapshot, fingerprints,
+                                 hint_with_event_local_date, holds_escaped_nul, occurrences_unchanged_since,
+                                 preparation_stamp, snapshot_hash)
 from packages.contracts import schemas as s
 from packages.domain.solver_summary import REASON_KIND  # reason tags shared with the auto-schedule summary
 from packages.domain.assignment_override import assignment_override_allowed
@@ -37,7 +39,7 @@ from packages.domain.participation import depends_on, hand_over
 from packages.domain.validation import evaluate, finding_observations, prepare_assignment_trials
 from packages.domain.validation_scope import edit_scope, reason_peers
 from .common import scoped, expected
-from .planner_tools import PLANNER_ROLES, assignment_stamp
+from .planner_tools import PLANNER_ROLES, assignment_stamp, assignment_stamp_available
 
 MAX_SCOPE_SHIFTS = 1000
 MAX_DIRECTORY_MATCHES = 10000
@@ -450,8 +452,7 @@ def _staffing_index_key(db, actor, workspace, *, allow_read_only_in_write_tx=Fal
         stamp['change_list_revision'] = base_pub_cl_rev
     policy_rows.sort(key=lambda r: r[0])
     pub_rows.sort(key=lambda r: r[0])
-    quota_limits = (quota_policy_limit(), _quotas.MAX_POLICIES, _quotas.MAX_ROWS,
-                    _quotas.MAX_SUBJECTS, _quotas.MAX_SUBJECT_CONTEXTS)
+    quota_limits = _quotas.cache_limits(quota_policy_limit())
     engine_ref, pool_ref = _engine_refs(db)
     key = (
         engine_ref,
@@ -601,7 +602,10 @@ def _get_staffing_bundle(db, actor, workspace, *, precomputed_key=None, index_bu
     dept_ids = event_meta[1] if event_meta is not None else None
     baseline_hint = event_meta[2] if event_meta is not None and len(event_meta) > 2 else None
     any_recurring_event = event_meta[3] if event_meta is not None and len(event_meta) > 3 else True
-    event_window = _snapshot_event_window(workspace, source) if can_cache else None
+    # Only the full currency result can rule out blockers before computing the padded window.
+    no_blockers = (event_meta is not None and len(event_meta) == 5
+                   and any_recurring_event is False and event_local_date is None)
+    event_window = _snapshot_event_window(workspace, source) if can_cache and not no_blockers else None
     has_recurring_events = bool(
         can_cache and any_recurring_event and (
             event_local_date is not None
@@ -1292,7 +1296,7 @@ def fill_options_workspace(db, actor, value, *, queued=False):
 
 def _fill_options_scope(db, workspace, value):
     """Read one snapshot and resolve the exact replacement seat."""
-    source = domain_snapshot(db, workspace, include_manifest_sources=False)
+    source = domain_snapshot(db, workspace, include_manifest_sources=False, cache_write=False)
     focus_ids = [row['id'] for row in source['shifts'] if row.get('workspace_id') == workspace.id]
     require(len(focus_ids) <= MAX_SCOPE_SHIFTS * 2, 'STAFFING_SCOPE_LIMIT',
             'Narrow the planning period to use staffing options.', 409)
@@ -1312,14 +1316,31 @@ def _fill_options_scope(db, workspace, value):
     return source, shift, replaced, focus_ids
 
 
+def _queued_fingerprint(db, workspace):
+    """A cold projection can still have a current whole-rota check. Leave its findings deferred."""
+    from packages.domain.input_manifest import is_digest, matches_check_manifest
+
+    tokens = fingerprints(db, [workspace], checks={workspace.id: {}}, rebuild=lambda _: False, reload=False)
+    token = tokens.get(workspace.id)
+    if token is not None and is_digest(token):
+        return token
+    check = m.Workspace.validation
+    row = db.execute(select(check['input_manifest'], check['fingerprint'].as_string(), check['scope'].as_string())
+                     .where(m.Workspace.id == workspace.id, m.Workspace.department_id == workspace.department_id,
+                            ~holds_escaped_nul(db, check))).one_or_none()
+    if row is None:
+        return None
+    manifest, fingerprint, scope = row
+    if scope or not matches_check_manifest(manifest, fingerprint):
+        return None
+    return cheap_fingerprints(db, [workspace], checks={workspace.id: {'input_manifest': manifest}}).get(workspace.id)
+
+
 def fill_options_job_scope(db, actor, value: s.FillOptionsInput, *, reuse_projection=False):
     """Validate the queued request and bind it to its semantic fingerprint."""
     workspace = fill_options_workspace(db, actor, value, queued=True)
-    # The opened schedule has already projected this fingerprint. Recurring
-    # protected events may change the snapshot on the clock alone.
-    if reuse_projection and assignment_stamp(db, workspace, value.shift_id):
-        token = fingerprints(db, [workspace], checks={workspace.id: {}}, rebuild=lambda _: False, reload=False)
-        if fingerprint := token.get(workspace.id):
+    if reuse_projection and assignment_stamp_available(db, workspace):
+        if fingerprint := _queued_fingerprint(db, workspace):
             shift = m.Shift
             own = shift.workspace_id == workspace.id
             # The draft snapshot's own sessions are exactly the stored draft rows.
@@ -4617,7 +4638,6 @@ _WHY_CACHE_LOCK = Lock()
 
 def why_runner_up(source, shift, selected, checked, validation, options, selected_score):
     """Rank only this session's eligible alternatives, with one exact trial per alternative."""
-    import json
     from packages.domain.generation import COVERAGE_CODES, citation_finding_key
     from packages.domain.score import schedule_score
     from packages.domain.time import aware
@@ -4727,7 +4747,11 @@ def prepare_why(db, actor, value: s.WhyInput):
                 m.Workspace.validation['_rounds_pending'].as_string(),
                 m.Workspace.validation['_ranked_pending'].as_string(),
                 m.Workspace.validation['scope'].as_string(),
-                func.length(cast(m.Workspace.validation, String)),
+                # A cleared check can be SQL NULL or JSON null. No other value means absent.
+                func.length(func.nullif(cast(m.Workspace.validation, String), 'null')),
+                select(m.Job.id).where(
+                    m.Job.department_id == actor.department_id, m.Job.workspace_id == workspace.id,
+                    m.Job.kind == 'validation', m.Job.status.in_(('queued', 'running'))).exists(),
             )
             .join(m.Organisation, m.Organisation.id == m.Department.organisation_id)
             .join(m.Workspace, m.Workspace.department_id == m.Department.id)
@@ -4736,7 +4760,8 @@ def prepare_why(db, actor, value: s.WhyInput):
         department, organisation = meta_row[0], meta_row[1]
         val_is_none = bool(meta_row[2])
         val_evaluated_at = None if val_is_none else meta_row[3]
-        val_stamp = None if val_is_none else tuple(meta_row[3:])
+        val_stamp = None if val_is_none else tuple(meta_row[3:-1])
+        unchecked = meta_row[-2] is None and meta_row[-1] is False
     else:
         department = db.get(m.Department, workspace.department_id)
         organisation = db.get(m.Organisation, department.organisation_id)
@@ -4778,13 +4803,13 @@ def prepare_why(db, actor, value: s.WhyInput):
                     source['_why_base_index'] = cached['base_index']
             else:
                 with _WHY_CACHE_LOCK:
-                    _WHY_SOURCE_CACHE.pop(source_key, None)
+                    if _WHY_SOURCE_CACHE.get(source_key) is cached:
+                        _WHY_SOURCE_CACHE.pop(source_key)
     if source is None:
         cached_at = m.now() if can_cache_why else None
         source = domain_snapshot(db, workspace)
         if can_cache_why:
             stored = _shallow_snapshot_copy(source)
-            event_window = _snapshot_event_window(workspace, source)
             # `projection_expiry` already queried all active recurring blockers across the organisation:
             # reuse its result here instead of running an extra SELECT on cold miss.
             has_recurring_events = bool(
@@ -4798,7 +4823,7 @@ def prepare_why(db, actor, value: s.WhyInput):
                 'validation_cache': {},
                 'base_score_cache': {},
                 'cached_at': cached_at,
-                'event_window': event_window,
+                'event_window': _snapshot_event_window(workspace, source) if has_recurring_events else None,
                 'has_recurring_events': has_recurring_events,
                 'weight_bytes': _estimate_snapshot_bytes(stored, with_index=True),
             }
@@ -4843,7 +4868,71 @@ def prepare_why(db, actor, value: s.WhyInput):
     # A check can be stored without a new revision; the answer is made from it.
     if can_cache_why and source_key is not None:
         source['_why_key'] = source_key, val_evaluated_at
+        source['_why_entry'] = cached_entry
+        # Never promote a rejected stored check, a pending job, or clock-dependent projections.
+        eligible = (unchecked and workspace.status == 'draft' and not workspace.base_publication_id
+                    and not cached_entry['has_recurring_events'])
+        # A check can arrive without a workspace revision. Retire even in-flight producers
+        # when the observed stamp changes, including a return to the same absent state.
+        generation = (val_stamp, source['fingerprint']) if eligible else None
+        with _WHY_CACHE_LOCK:
+            if cached_entry.get('unchecked') != generation:
+                cached_entry['unchecked'] = generation
+                if old := cached_entry.pop('fallback', None):
+                    cached_entry['weight_bytes'] -= _fallback_bytes(old)
+            source['_why_unchecked'] = cached_entry.get('unchecked')
     return source, defaults
+
+
+def _fallback_bytes(saved):
+    return getsizeof(saved) + getsizeof(saved[0]) + getsizeof(saved[1])
+
+
+def _why_fallback(source, options, entry, key, generation, option_hash):
+    """Retain one immutable check and score. Each reader gets its own mutable values."""
+    from packages.domain.score import schedule_score
+
+    fingerprint = source.get('fingerprint')
+
+    def current():
+        return (_WHY_SOURCE_CACHE.get(key) is entry and entry.get('unchecked') is generation
+                and key[0]() is not None and key[-1]() is not None
+                and fingerprint and entry['source'].get('fingerprint') == generation[1] == fingerprint)
+
+    if generation is not None:
+        with _WHY_CACHE_LOCK:
+            if not current():
+                generation = None
+            saved = entry.get('fallback') if generation is not None else None
+        if saved is not None and saved[0] == option_hash:
+            return json.loads(saved[1])
+        if saved is not None:
+            generation = None  # A different option set cannot replace the entry's one pair.
+
+    check = evaluate(source, explain_findings=False, session_parts=True)
+    score = schedule_score(source, check, options, limit=0)
+    quota = check.get('quota_report')
+    if (generation is None or check.get('fingerprint') != fingerprint or _reusable_parts(check) is None
+            or check.get('scope') is not None or check.get('display_pending') or check.get('checking')
+            or check.get('_rounds_pending', False) is not False or check.get('_ranked_pending', False) is not False
+            or ('quota_report' in check and (not isinstance(quota, dict) or quota.get('complete') is not True))
+            or {row['shift_id'] for row in check.get('coverage', ())} != set(source['focus_ids'])):
+        return check, score
+    pair = [check, score]
+    try:
+        packed = json.dumps(pair, separators=(',', ':'), allow_nan=False).encode()
+    except (TypeError, ValueError):
+        return check, score  # Non-JSON evidence is usable only in this request.
+    saved = (option_hash, packed)
+    weight = _fallback_bytes(saved)
+    if weight + entry['weight_bytes'] <= WHY_SOURCE_CACHE_MAX_BYTES and json.loads(packed) == pair:
+        with _WHY_CACHE_LOCK:
+            if current() and 'fallback' not in entry:
+                entry['fallback'] = saved
+                entry['weight_bytes'] += weight
+                _lru_set(_WHY_SOURCE_CACHE, key, entry, WHY_SOURCE_CACHE_LIMIT,
+                         max_weight=WHY_SOURCE_CACHE_MAX_BYTES, weight_fn=lambda e: e['weight_bytes'])
+    return check, score
 
 
 def why(source, options, value: s.WhyInput) -> dict:
@@ -4884,6 +4973,12 @@ def why(source, options, value: s.WhyInput) -> dict:
     validation = (raw_validation if source.get('_why_validation_immutable')
                   else copy.deepcopy(raw_validation) if raw_validation else None)
     val_stamp = source.get('_why_validation_stamp')
+    entry = source.get('_why_entry')
+    generation = source.get('_why_unchecked')
+    if (why_key is None or why_key[1] is not None or entry is None or value.runner_up or raw_validation is not None
+            or '_why_validation_stamp' not in source or generation != (val_stamp, source.get('fingerprint'))
+            or '_partial' in source or source.get('operational')):
+        generation = None
     if validation and {row['shift_id'] for row in validation.get('coverage', ())} != focus:
         validation = None
     if value.runner_up and value.person_id:
@@ -4904,7 +4999,7 @@ def why(source, options, value: s.WhyInput) -> dict:
         index_source = {
             k: v for k, v in source.items()
             if k not in {'_why_validation', '_why_validation_immutable', '_why_validation_stamp',
-                         '_why_issued_roles', '_why_key', '_why_base_index'}
+                         '_why_issued_roles', '_why_key', '_why_base_index', '_why_entry', '_why_unchecked'}
         }
         base_index = people_index(index_source)
         _prewarm_immutable_base_index(base_index, department_people)
@@ -4912,10 +5007,8 @@ def why(source, options, value: s.WhyInput) -> dict:
             source_key, _ = why_key
             with _WHY_CACHE_LOCK:
                 cached_entry = _lru_get(_WHY_SOURCE_CACHE, source_key)
-                if cached_entry is not None and cached_entry.get('base_index') is None:
+                if cached_entry is not None and cached_entry is entry and cached_entry.get('base_index') is None:
                     cached_entry['base_index'] = base_index
-                    cached_entry['weight_bytes'] = _estimate_snapshot_bytes(
-                        cached_entry['source'], with_index=True)
         cached_base_index = base_index
     index = _checkout_staffing_index(cached_base_index)
     source = index['fast']
@@ -4951,8 +5044,8 @@ def why(source, options, value: s.WhyInput) -> dict:
             budget -= len(scored)
             if base_score is None:
                 if validation is None:
-                    validation = evaluate(source, explain_findings=False, session_parts=True)
-                    base_score = schedule_score(source, validation, options, limit=0)
+                    validation, base_score = _why_fallback(
+                        source, options, entry, why_key[0] if why_key else None, generation, option_hash)
                 elif why_key is not None and val_stamp is not None:
                     bs_key = (val_stamp, option_hash)
                     cached_bs = None

@@ -15,9 +15,11 @@ import {type OverlapValue,type Overlaps} from './schedule.js';
 import {overlapChoice} from './schedule_data.js';
 import {archivedHolds,restoreRefused} from './rota_lifecycle.js';
 import {operatingCalendarFields,resourceRequirementsBuilder} from './resource_forms.js';
+import {twoEditors} from './two_editors.js';
 import {configurationImpact,notifyPublishedImpact,type Impacts} from './configuration_impact.js';
 import {compensationFields} from './mandatory_compensation.js';
 import {pendingDutyStaffing} from './duty_staffing.js';
+import {bulkWords} from './bulk_change.js';
 import {renderPager} from './table_view.js';
 import {warningLines} from './findings.js';
 import {TERMS,onlyRotaCoordinator} from './terms.js';
@@ -327,7 +329,7 @@ export function catalogueForm(ctx:Context,kind:string,row?:Row,preset?:Record<st
       const many=multi('People',choices,value?[value]:[],'Choose one or more people');many.wrap.classList.add('span-2');forEachPerson=many;return {wrap:many.wrap,ids:many.values,names:many.labels,get:()=>who};
     };
     let forEachPerson:{values:()=>string[];labels:()=>string[]}|null=null;
-    let clashes:ReturnType<typeof liveClashCheck>|null=null;
+    let clashes:ReturnType<typeof liveClashCheck>|null=null,both:ReturnType<typeof twoEditors>|null=null;
     let value:()=>Record<string,unknown>=()=>({name:name.input.value,description:description.input.value,starts_on:dateValue(start.input),ends_on:dateValue(end.input)||null,active:active.input.checked});
     if(kind==='people'){
       const own=!!ctx.me.person_id&&row?.id===ctx.me.person_id;
@@ -717,10 +719,10 @@ export function catalogueForm(ctx:Context,kind:string,row?:Row,preset?:Record<st
           excluded.wrap.querySelectorAll<HTMLButtonElement>('.date-chip button')[excluded.values().indexOf(day)]?.focus();};
         const proposal=(choices?:ClockCorrections)=>{
           const v=value();
-          return {value:choices?{...v,definition:{...(v.definition as object),time_overrides:choices}}:v,series_id:row?.id??null,expected_revision:row?.revision??null};
+          return {value:choices?{...v,definition:{...(v.definition as object),time_overrides:choices}}:v,series_id:row?.id??null,expected_revision:both?.revision()??row?.revision??null};
         };
         const clock=seriesClockEditor(form,seriesZone,days,d.time_overrides||{},row?.id,exclude,proposal);
-        clashes=liveClashCheck(form,proposal,exclude,clock.draw);
+        clashes=liveClashCheck(form,proposal,exclude,clock.draw,async e=>{const was=both?.revision();return !!both&&await both.refused(e)&&both.revision()!==was;});
         clashes.box.append(clock.box);form.append(clashes.box);
         value=()=>({name:name.input.value,description:description.input.value,active:active.input.checked,starts_on:dateValue(start.input),ends_on:dateValue(end.input)||null,assignment_type_id:typ.input.value,location_id:location.input.value,definition:{schema_version:1,timezone:seriesZone,anchor:dateValue(anchor.input),interval_weeks:Number(interval.input.value),month_occurrence:occurrence.input.value?Number(occurrence.input.value):null,excluded_dates:excluded.values(),excluded_date_set_ids:skip.values(),suspend_default_date_set_ids:release.values(),service_ids:services.values(),default_person_ids:assignees.values(),
           // Always sent: what the form shows is what is saved (the server's default for a new series is Keep).
@@ -731,20 +733,27 @@ export function catalogueForm(ctx:Context,kind:string,row?:Row,preset?:Record<st
     }
     reason.wrap.classList.add('span-2');form.append(reason.wrap);
     if(then?.note){const next=note(then.note,'info');next.classList.add('span-2');form.append(next);}
+    // Someone else saved this record while it was open here: their changes beside one's own, then both are saved.
+    const mine=value,pair=both=twoEditors(form,kind,row,()=>mine(),bulkWords,{department:kind==='people'&&ctx.permits(CAPABILITY.ADMIN,CAPABILITY.COORDINATOR),meant:Object.keys(preset||{})});
+    if(row)value=pair.value;
+    const shown=async(e:unknown):Promise<never>=>{if(await pair.refused(e))throw new Error('');throw e;};
     // Announcements change no rota, so there is no impact to preview: save and say who is told.
     if(kind==='department_content')return async()=>{
-      const result=await command(row?'catalogue.update':'catalogue.create',{catalogue:kind,value:value(),reason:routineReason(reason.input.value).replace(/^Routine update$/,'Announcement')},row?.id,row?.revision);
+      pair.settled();
+      const result=await command(row?'catalogue.update':'catalogue.create',{catalogue:kind,value:value(),reason:routineReason(reason.input.value).replace(/^Routine update$/,'Announcement')},row?.id,pair.revision()).catch(shown);
       notify(String(result.message||'Announcement saved.'));await ctx.refresh();};
-    const one=():Command=>({kind:row?'catalogue.update':'catalogue.create',payload:{catalogue:kind,value:value(),reason:routineReason(reason.input.value).replace(/^Routine update$/,'Configuration update')},target_id:row?.id,expected_revision:row?.revision});
+    const one=():Command=>({kind:row?'catalogue.update':'catalogue.create',payload:{catalogue:kind,value:value(),reason:routineReason(reason.input.value).replace(/^Routine update$/,'Configuration update')},target_id:row?.id,expected_revision:pair.revision()});
     const people=forEachPerson as {values:()=>string[];labels:()=>string[]}|null;
     const save=people?configurationImpact(form,()=>people.values().map(id=>{who=id;return one();}),{names:people.labels})
-      :configurationImpact(form,one,{previous:row,series:clashes??undefined,finalize:c=>clashes?{...c,payload:{...c.payload,...clashes.ack()}}:c});
+      :configurationImpact(form,one,{previous:pair.record,stale:pair.refused,series:clashes??undefined,finalize:c=>clashes?{...c,payload:{...c.payload,...clashes.ack()}}:c});
     return async()=>{
       if(people&&!people.values().length)throw new Error('Choose at least one person.');
+      pair.settled();
       // Hours that never open would close every clinic that uses them, without a word.
       const hours=kind==='operating_calendars'?value():null;
       if(hours&&hours.active!==false&&!everOpen(hours.definition as Parameters<typeof everOpen>[0]))throw new Error('Add opening hours on at least one day.');
-      await clashes?.ready();
+      // The check above may be the first to meet a newer version: what it shows is read before it is saved.
+      const seen=pair.revision();await clashes?.ready();if(pair.revision()!==seen)throw new Error('');
       const {count:n,staffingMessage}=await save();
       if(staffingMessage){notify(staffingMessage);await ctx.refresh();return;}
       const saved={...row,...value()} as Row;
@@ -2346,7 +2355,7 @@ export async function policyForm(ctx:Context,rotationTypeId='',scope:RuleScope={
         // One rule covers every week or month of the dates: no per-week copies.
         const repeat=select('Repeat',[{value:'once',label:'Once — the whole period'},{value:'calendar_week',label:'Each week'},{value:'calendar_month',label:'Each month'},occurrencePeriod,{value:'fixed',label:'Every block of N days'},{value:'rolling',label:'Every rolling window of N days'}],
           given.window_days?given.window_alignment:!given.window_alignment||given.window_alignment==='rolling'?'once':given.window_alignment);
-        const dateSet=occurrenceSet(all(ctx,'date_sets'),given.date_set_id);
+        const dateSet=occurrenceSet(all(ctx,'date_sets'),given.date_set_id,given.independent_minimum);
         attachEmptySetup(ctx,dateSet,'date_sets','',false);
         repeat.input.dataset.reviewDisabled='true';  // Prorating fixes the saved period to Once.
         const inBlocks=()=>repeat.input.value==='fixed'||repeat.input.value==='rolling';
@@ -2373,7 +2382,8 @@ export async function policyForm(ctx:Context,rotationTypeId='',scope:RuleScope={
           referenceDays.wrap.hidden=!prorate.input.checked;referenceDays.input.disabled=!prorate.input.checked;
           const showRounding=prorate.input.checked||Boolean(prorationBounds.input.value)||Boolean(prorationBasis.input.value);
           rounding.wrap.hidden=!showRounding;rounding.input.disabled=!showRounding;
-          dateSet.wrap.hidden=dateSet.input.disabled=repeat.input.value!==occurrencePeriod.value;
+          dateSet.sync(repeat.input.value,['minimum','range'].includes(limits.read().comparison));
+          dateSet.input.disabled=dateSet.wrap.hidden;
           windowDays.wrap.hidden=!inBlocks();windowDays.input.disabled=!inBlocks();
           for(const field of [weekendStart,weekendDays])field.wrap.hidden=field.input.disabled=metric.input.value!=='weekends';
           // A target alone is advisory; once a limit is set again the classification goes back to what it was.
@@ -2384,7 +2394,7 @@ export async function policyForm(ctx:Context,rotationTypeId='',scope:RuleScope={
         syncQuota();
         for(const w of [types.wrap,participation.wrap])w.classList.add('span-2');
         config.append(limits.wrap,metric.wrap,weekendStart.wrap,weekendDays.wrap,overtime.wrap,types.wrap,participation.wrap,
-          el('fieldset',{class:'span-2 form-grid quota-period'},el('legend',{},'Period'),dateRange('Dates',blockStart,blockEnd),repeat.wrap,dateSet.wrap,windowDays.wrap,prorate.wrap,referenceDays.wrap,workloadMode.wrap,prorationBounds.wrap,relief.wrap,prorationBasis.wrap,prorationWeekdays.wrap,rounding.wrap,
+          el('fieldset',{class:'span-2 form-grid quota-period'},el('legend',{},'Period'),dateRange('Dates',blockStart,blockEnd),repeat.wrap,dateSet.wrap,dateSet.independent.wrap,windowDays.wrap,prorate.wrap,referenceDays.wrap,workloadMode.wrap,prorationBounds.wrap,relief.wrap,prorationBasis.wrap,prorationWeekdays.wrap,rounding.wrap,
             el('p',{class:'hint span-2'},'Weeks start on the department’s first day of the week. Duties count on the day they start.')));
         readRule=()=>{
           const basisVal=prorationBasis.input.value;
@@ -2397,7 +2407,7 @@ export async function policyForm(ctx:Context,rotationTypeId='',scope:RuleScope={
             ...(workloadMode.input.value?{workload_mode:workloadMode.input.value}:{}),
             ...(prorationBounds.input.value?{proration_bounds:prorationBounds.input.value}:{}),
             prorate_department_days:prorate.input.checked,reference_days:Number(referenceDays.input.value),rounding:rounding.input.value,
-            ...(repeat.input.value===occurrencePeriod.value?{date_set_id:dateSet.input.value}:{}),
+            ...dateSet.read(),
             window_days:inBlocks()?Number(windowDays.input.value):null,window_alignment:repeat.input.value==='once'?'rolling':repeat.input.value,
             starts_on:dateValue(blockStart.input),ends_on:dateValue(blockEnd.input),metric:metric.input.value,overtime:overtime.input.value,assignment_type_ids:types.values(),participation:participation.values(),
             ...(metric.input.value==='weekends'?{weekend_start:Number(weekendStart.input.value),weekend_days:Number(weekendDays.input.value)}:{})};

@@ -154,3 +154,14 @@ def test_logreport_classifies_postgres_with_integration_or_setup_failure(tmp_pat
         ("tests/test_pg.py", "test_param", "postgres", True, True),
         ("tests/test_unit.py", "test_cfg", "unit", False, False),
     ]
+
+
+@pytest.mark.parametrize("row", [[["tests/test_a.py"], "apps/a.py"], *(["tests/test_a.py", *rest] for rest in (
+    [], ["apps/a.py", "apps/b.py"], [None], [7], [["apps/a.py"]], [""], ["README.md"], ["/etc/passwd"], ["../apps/a.py"],
+    ["apps/../../a.py"], ["apps/./a.py"], ["apps//a.py"], ["apps/"], ["apps\\..\\a.py"]))])
+def test_a_use_that_names_no_repository_file_is_dropped_and_the_others_stay(tmp_path, row):
+    rows = [["use", *row], ["use", "tests/test_a.py", "apps/good.py"], ["time", "tests/test_a.py", "test_a", 1.0, "", False, True]]
+    (tmp_path / "1.jsonl").write_text("\n".join(map(json.dumps, rows)), encoding="utf-8")
+    merged = ci_test_history.merge(ci_test_history.empty(), tmp_path, lambda path: "same", lambda path: True)
+    assert merged["sources"] == {"apps/good.py": ["tests/test_a.py"]}
+    assert merged["files"]["tests/test_a.py"]["seconds"] == 1.0

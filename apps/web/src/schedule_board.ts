@@ -6,7 +6,7 @@ import {dressSessions,issuesMark,markMore,sessionCard,sessionEntries,withMenu} f
 import {clashMark} from './double_booking.js';
 import {sessionPeople} from './schedule_people.js';
 import {factsOf,headed,troublesOn,lockOf,lockWords,waitOf,waitWords,fixCount,weekdayName,dayNumber,type LayoutBoard,type Shown} from './schedule_layout.js';
-import {wbIcon,type WbIcon} from './wb_icons.js';
+import {wbIcon,type WbIcon} from './icons.js';
 import type {SessionState} from './schedule_facts.js';
 import type {Row} from './types.js';
 

@@ -456,6 +456,11 @@ function holdRow(){
   return ()=>{const by=row?row.getBoundingClientRect().top-at!:0;if(by)box.scrollBy({top:by,behavior:'instant'});};
 }
 const decoratedState=new WeakMap<HTMLElement,{map:RuleMap|null;rk:string;quiet:boolean}>();
+// Week replaces the selection bar just after mount. Both requests can sweep the final tree together.
+let decorationFrame:number|null=null;
+function queueDecoration(){
+  decorationFrame??=requestAnimationFrame(()=>{decorationFrame=null;decorate();});
+}
 function decorate(){
   if(!main||!main.isConnected)return;
   observer?.disconnect();
@@ -1237,11 +1242,11 @@ export function mountRules(ctx:Context,data:WorkspaceData,bodyWrap:HTMLElement,m
   if(pinned?.ticked)applyTicked();
   if(lock&&lock.workspace!==data.workspace.id)lock=null;
   observer?.disconnect();
-  let queued=0;
-  observer=new MutationObserver(()=>{if(!queued)queued=requestAnimationFrame(()=>{queued=0;decorate();});});
+  if(decorationFrame!==null){cancelAnimationFrame(decorationFrame);decorationFrame=null;}
+  observer=new MutationObserver(queueDecoration);
   observer.observe(mainCol,{childList:true,subtree:true});
   for(const type of ['pointerover','focusin','click','keydown'])mainCol.addEventListener(type,wireAt,true);
-  requestAnimationFrame(decorate);
+  queueDecoration();
   // A rota whose check changed (a check landing) shows its panel's rows only once its rule map is read again: an open
   // row menu waits for its row's new button (awaitAdoption) instead of closing when the page swaps in.
   const adopt=!keep&&pinned&&!ready()?awaitAdoption(RULE_MORE):()=>{};

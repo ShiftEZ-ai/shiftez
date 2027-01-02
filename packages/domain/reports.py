@@ -490,15 +490,15 @@ class CsvWriter:
         self._out.write("\ufeff")
         self._writer = csv.writer(self._out, quoting=csv.QUOTE_NONNUMERIC, lineterminator="\r\n")
         # Schedule rows repeat labels and timestamps. Keep guarded text only for this writer.
-        self._cached_text = lru_cache(maxsize=512)(safe_cell) if reuse_text else None
+        self._reused_guard = lru_cache(maxsize=512)(safe_cell) if reuse_text else None
 
     def row(self, cells):
-        cached = self._cached_text
-        if cached is None:
+        guard = self._reused_guard
+        if guard is None:
             self._writer.writerow([safe_cell(cell) for cell in cells])
             return
         self._writer.writerow([
-            cached(cell) if type(cell) is str and len(cell) <= 128 else safe_cell(cell)
+            guard(cell) if type(cell) is str and len(cell) <= 128 else safe_cell(cell)
             for cell in cells
         ])
 

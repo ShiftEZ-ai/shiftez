@@ -42,7 +42,7 @@ env:
 jobs:
   static:
     name: Static checks
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-24.04-arm
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -178,7 +178,7 @@ jobs:
   web-build:
     name: Build web client
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-24.04-arm
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -233,7 +233,7 @@ jobs:
       ${{ !cancelled() && needs.plan.result == 'success' && needs.web-build.result == 'success'
       && (needs.first.result == 'success' || (needs.first.result == 'skipped' && needs.plan.outputs.first == '[]'))
       && needs.plan.outputs.tests != '[]' }}
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-24.04-arm
     timeout-minutes: 30
     strategy:
       fail-fast: false
@@ -554,7 +554,7 @@ jobs:
       ${{ !cancelled() && needs.plan.result == 'success' && needs.web-build.result == 'success'
       && (needs.first.result == 'success' || (needs.first.result == 'skipped' && needs.plan.outputs.first == '[]'))
       && needs.plan.outputs.browser != '[]' }}
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-24.04-arm
     timeout-minutes: 30
     strategy:
       fail-fast: false
@@ -570,7 +570,7 @@ jobs:
     name: First stage (${{ matrix.shard }}/${{ strategy.job-total }})
     needs: [plan, web-build]
     if: needs.plan.outputs.first != '[]'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-24.04-arm
     timeout-minutes: 30
     strategy:
       fail-fast: false

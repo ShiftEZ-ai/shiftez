@@ -1823,7 +1823,7 @@ def test_release_jobs_use_free_runners_pinned_actions_and_no_inline_expressions(
         for job_name, job in workflow["jobs"].items():
             if job.get("uses") == "./.github/workflows/release.yml":
                 continue
-            assert job["runs-on"] == "ubuntu-24.04", job_name
+            assert job["runs-on"] in {"ubuntu-24.04", "ubuntu-24.04-arm"}, job_name
             for step in job["steps"]:
                 assert "${{" not in step.get("run", ""), (job_name, step.get("name"))
                 if "uses" in step:

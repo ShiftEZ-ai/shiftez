@@ -9,10 +9,12 @@ from __future__ import annotations
 import hashlib
 import json
 from dataclasses import dataclass
+from http import HTTPStatus
 from typing import Any
 
 from fastapi import Request
 from fastapi.responses import JSONResponse, Response
+from pydantic import TypeAdapter
 
 from packages.contracts import schemas as s
 
@@ -21,9 +23,17 @@ from .commands import execute
 from .db import transaction
 from .errors import Problem, require
 from .rate_limit import enforce_with_metadata
+from .settings import Settings
 from .version import __version__
 
 PREFIX = "/api/v1"
+_HEALTH = f"{PREFIX}/health"
+_BRANDING = f"{PREFIX}/branding"
+_IMAGE = _BRANDING + "/images/{image_id}"
+_OPENAPI = f"{PREFIX}/openapi.json"
+_SCHEMAS = f"{PREFIX}/schemas.json"
+_COMMANDS = f"{PREFIX}/commands"
+_KEY_MIN, _KEY_MAX = 16, 128
 PUBLIC_COMMAND_KINDS = frozenset({
     "request.create", "request.edit", "request.undo_edit",
     "swap.offer", "swap.accept", "swap.counteroffer", "swap.confirm", "swap.withdraw", "swap.undo",
@@ -92,7 +102,7 @@ def quota_headers(request: Request) -> dict[str, str]:
         "RateLimit-Reset": str(max(q.reset for q in quotas)),
         "RateLimit-Policy": ", ".join(f"{q.limit};w=60;scope={q.scope}" for q in quotas),
         "X-API-Version": "v1",
-        "Link": f"<{PREFIX}/openapi.json>; rel=\"service-desc\"",
+        "Link": f"<{_OPENAPI}>; rel=\"service-desc\"",
     }
 
 
@@ -126,47 +136,89 @@ def bind_idempotency_key(request: Request, value: str | None) -> str | None:
     return hashlib.sha256(material.encode("utf-8")).hexdigest()
 
 
-def _cookie_name(settings) -> str:
-    return "__Host-rota" if settings.environment == "production" else "rota_session"
+def _public_schemas() -> dict[str, Any]:
+    # Narrow the discovery copy only. The endpoint still rejects non-public kinds with a 404.
+    command = s.Command.model_json_schema()
+    command["properties"]["kind"]["enum"] = sorted(PUBLIC_COMMAND_KINDS)
+    error = {
+        "type": "object",
+        "required": ["error", "correlation_id"],
+        "properties": {
+            "correlation_id": {"type": "string"},
+            "error": {
+                "type": "object",
+                "required": ["code", "message"],
+                "properties": {
+                    "code": {"type": "string"},
+                    "message": {"type": "string"},
+                    "details": {"type": ["object", "array", "null"]},
+                },
+            },
+        },
+    }
+    return {"Command": command, "Error": error}
+
+
+def _responses(success: str, *errors: int) -> dict[str, Any]:
+    responses = {"200": {"description": success}}
+    for status in (*errors, 429):
+        responses[str(status)] = {
+            "description": HTTPStatus(status).phrase,
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}},
+        }
+    return responses
+
+
+def _paths() -> dict[str, Any]:
+    image = _responses("Published branding image", 404, 422)
+    image["200"]["content"] = {"image/png": {}}
+    return {
+        PREFIX: {"get": {"operationId": "publicApiInfo", "responses": _responses("API metadata")}},
+        _HEALTH: {"get": {"operationId": "publicApiHealth", "responses": _responses("Service health")}},
+        _BRANDING: {"get": {"operationId": "publicBranding", "responses": _responses("Public branding")}},
+        _IMAGE: {"get": {
+            "operationId": "publicBrandingImage",
+            "parameters": [{"in": "path", "name": "image_id", "required": True, "schema": TypeAdapter(s.ID).json_schema()}],
+            "responses": image,
+        }},
+        _COMMANDS: {"post": {
+            "operationId": "publicCommand",
+            "security": [{"session": []}],
+            "parameters": [
+                {"in": "header", "name": "Idempotency-Key", "required": True,
+                 "schema": {"type": "string", "minLength": _KEY_MIN, "maxLength": _KEY_MAX, "pattern": "^[ -~]+$"}},
+                {"in": "header", "name": "X-CSRF-Token", "required": True, "schema": {"type": "string"}},
+                {"in": "header", "name": "Origin", "required": True, "schema": {"type": "string"},
+                 "description": "Must match the configured public origin."},
+            ],
+            "requestBody": {"required": True, "content": {
+                "application/json": {"schema": {"$ref": "#/components/schemas/Command"}},
+            }},
+            "responses": _responses("Committed or replayed command", 401, 403, 404, 409, 422, 428),
+        }},
+        _OPENAPI: {"get": {"operationId": "publicOpenApi", "responses": _responses("Public OpenAPI")}},
+        _SCHEMAS: {"get": {"operationId": "publicSchemas", "responses": _responses("Public JSON Schema")}},
+    }
 
 
 def _json_schema() -> dict[str, Any]:
     return {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "$id": "/api/v1/schemas.json",
+        "$id": _SCHEMAS,
         "title": "ShiftEZ Public API v1",
         "version": "v1",
-        "routes": sorted(_openapi()["paths"]),
-        "schemas": {
-            "Command": s.Command.model_json_schema(),
-            "Error": {"type": "object", "required": ["code", "message"],
-                      "properties": {"code": {"type": "string"}, "message": {"type": "string"}}},
-        },
+        "routes": sorted(_paths()),
+        "schemas": _public_schemas(),
     }
 
 
-def _openapi() -> dict[str, Any]:
-    command_schema = s.Command.model_json_schema()
+def _openapi(settings: Settings) -> dict[str, Any]:
     return {
         "openapi": "3.1.0",
         "info": {"title": "ShiftEZ Public API", "version": "v1", "description": "Stable, explicitly allowlisted public routes."},
-        "paths": {
-            "/api/v1": {"get": {"operationId": "publicApiInfo", "responses": {"200": {"description": "API metadata"}}}},
-            "/api/v1/health": {"get": {"operationId": "publicApiHealth", "responses": {"200": {"description": "Service health"}}}},
-            "/api/v1/branding": {"get": {"operationId": "publicBranding", "responses": {"200": {"description": "Public branding"}}}},
-            "/api/v1/branding/images/{image_id}": {"get": {"operationId": "publicBrandingImage", "responses": {"200": {"description": "Published branding image"}}}},
-            "/api/v1/commands": {"post": {"operationId": "publicCommand", "security": [{"session": []}],
-                "parameters": [
-                    {"in": "header", "name": "Idempotency-Key", "required": True, "schema": {"type": "string", "minLength": 16, "maxLength": 128}},
-                    {"in": "header", "name": "X-CSRF-Token", "required": True, "schema": {"type": "string"}},
-                ],
-                "requestBody": {"required": True, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Command"}}}},
-                "responses": {"200": {"description": "Committed or replayed command"}, "409": {"description": "Idempotency conflict"}}}},
-            "/api/v1/openapi.json": {"get": {"operationId": "publicOpenApi", "responses": {"200": {"description": "Public OpenAPI"}}}},
-            "/api/v1/schemas.json": {"get": {"operationId": "publicSchemas", "responses": {"200": {"description": "Public JSON Schema"}}}},
-        },
-        "components": {"schemas": {"Command": command_schema}, "securitySchemes": {
-            "session": {"type": "apiKey", "in": "cookie", "name": "__Host-rota"},
+        "paths": _paths(),
+        "components": {"schemas": _public_schemas(), "securitySchemes": {
+            "session": {"type": "apiKey", "in": "cookie", "name": settings.session_cookie_name},
         }},
     }
 
@@ -184,7 +236,7 @@ def register(app) -> None:
 
     def info(request: Request):
         admit(request)
-        return {"version": "v1", "status": "stable", "openapi": f"{PREFIX}/openapi.json", "schemas": f"{PREFIX}/schemas.json"}
+        return {"version": "v1", "status": "stable", "openapi": _OPENAPI, "schemas": _SCHEMAS}
 
     def health(request: Request):
         admit(request)
@@ -195,7 +247,7 @@ def register(app) -> None:
         from .services import branding as branding_service
         with transaction(engine) as db:
             value = branding_service.public(db)
-            return {**value, **{key: url.replace("/api/branding/images/", f"{PREFIX}/branding/images/")
+            return {**value, **{key: url.replace("/api/branding/images/", f"{_BRANDING}/images/")
                                 for key, url in value.items() if isinstance(url, str)}}
 
     def branding_image(image_id: s.ID, request: Request):
@@ -208,7 +260,7 @@ def register(app) -> None:
 
     def openapi(request: Request):
         admit(request)
-        return JSONResponse(_openapi())
+        return JSONResponse(_openapi(settings))
 
     def schemas(request: Request):
         admit(request)
@@ -220,10 +272,10 @@ def register(app) -> None:
                 "This command is not part of the public API v1", 404)
         key = request.headers.get("idempotency-key")
         public_key = bind_idempotency_key(request, key)
-        token = request.cookies.get(_cookie_name(settings))
+        token = request.cookies.get(settings.session_cookie_name)
         csrf = request.headers.get("x-csrf-token")
-        require(key is not None and 16 <= len(key) <= 128 and key.isascii() and key.isprintable(),
-                "IDEMPOTENCY_KEY_REQUIRED", "Every public write requires a 16–128 character Idempotency-Key", 428)
+        require(key is not None and _KEY_MIN <= len(key) <= _KEY_MAX and key.isascii() and key.isprintable(),
+                "IDEMPOTENCY_KEY_REQUIRED", f"Every public write requires a {_KEY_MIN}–{_KEY_MAX} character Idempotency-Key", 428)
         # Authenticate before quota admission so the tenant counter cannot be
         # selected by a caller-controlled header.
         with transaction(engine) as db:
@@ -240,9 +292,9 @@ def register(app) -> None:
 
     route_options = {"include_in_schema": False, "tags": ["public-v1"]}
     app.add_api_route(PREFIX, info, methods=["GET"], **route_options)
-    app.add_api_route(PREFIX + "/health", health, methods=["GET"], **route_options)
-    app.add_api_route(PREFIX + "/branding", branding, methods=["GET"], response_model=s.BrandingPublic, **route_options)
-    app.add_api_route(PREFIX + "/branding/images/{image_id}", branding_image, methods=["GET"], **route_options)
-    app.add_api_route(PREFIX + "/openapi.json", openapi, methods=["GET"], **route_options)
-    app.add_api_route(PREFIX + "/schemas.json", schemas, methods=["GET"], **route_options)
-    app.add_api_route(PREFIX + "/commands", command_endpoint, methods=["POST"], **route_options)
+    app.add_api_route(_HEALTH, health, methods=["GET"], **route_options)
+    app.add_api_route(_BRANDING, branding, methods=["GET"], response_model=s.BrandingPublic, **route_options)
+    app.add_api_route(_IMAGE, branding_image, methods=["GET"], **route_options)
+    app.add_api_route(_OPENAPI, openapi, methods=["GET"], **route_options)
+    app.add_api_route(_SCHEMAS, schemas, methods=["GET"], **route_options)
+    app.add_api_route(_COMMANDS, command_endpoint, methods=["POST"], **route_options)

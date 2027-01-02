@@ -245,7 +245,7 @@ def create_app(settings: Settings | None = None, engine=None):
     settings.check(require_proxy=True)
     engine = engine or make_engine(settings.database_url, settings=settings)
     schema_revision = supported_revision()
-    cookie_name = "__Host-rota" if settings.environment == "production" else "rota_session"
+    cookie_name = settings.session_cookie_name
     secure = settings.environment == "production"
     oidc_browser_cookie = "__Host-rota_oidc_browser" if secure else "rota_oidc_browser"
     oidc_reauth_cookie = "__Host-rota_oidc_reauthenticate" if secure else "rota_oidc_reauthenticate"

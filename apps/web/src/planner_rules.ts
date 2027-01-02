@@ -728,7 +728,7 @@ function drawPanel(focus=false,fromPanel?:HTMLElement|null){
   }
   // The rota's panel answers both questions beside the schedule: its rules, and who is available over its dates.
   else body.append(tabs('Rules and people',[['rules','Rules',()=>el('div',{},tools,listed)],
-    ['people','Who’s available',()=>availabilityPanel(dataNow!.workspace,dataNow!.current_availability_revision,id=>String((ctxNow?.catalogues.categories||[]).find(c=>c.id===id)?.short_code||''))]],state.tab||'rules',
+    ['people','Who’s available',()=>availabilityPanel(dataNow!,id=>String((ctxNow?.catalogues.categories||[]).find(c=>c.id===id)?.short_code||''))]],state.tab||'rules',
     k=>{state.tab=k as PanelTab;aside.querySelector('#rk-title')!.textContent=k==='people'?'Who’s available':'Rules in this rota';subOf(k==='people');}));
   function renderList(){
     const q=recordMatcher(state.q,state.search_options);
@@ -832,7 +832,7 @@ function factsAt(sel:Target[],alone=false):HTMLElement|string{
     const list=shifts.filter(s=>ids.has(s.id));
     const t=staffingTally(list.map(s=>hooksNow?.cover?.(s.id)),list.length);
     if(!alone)out.push(chip(String(list.length),list.length===1?'session':'sessions'));
-    if(t.need)out.push(chip(`${t.have}/${t.need}`,!t.short&&t.over?'over':'filled'));else out.push(chip(String(list.reduce((n,s)=>n+(s.participants||[]).length,0)),'assigned'));
+    if(t.need)out.push(chip(`${t.have}/${t.need}`,!t.short&&t.over?'over':t.old?'places':'filled'));else out.push(chip(String(list.reduce((n,s)=>n+(s.participants||[]).length,0)),'assigned'));
     if(t.old)out.push(chip(String(t.old),t.ended?'not checked':'being checked'));
     if(t.open)out.push(chip(String(t.open),t.open===1?'open place':'open places'));
   }

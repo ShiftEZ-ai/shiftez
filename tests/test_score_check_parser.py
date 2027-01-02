@@ -290,6 +290,59 @@ def test_exact_short_names_do_not_scan_the_roster_for_each_person_or_day(monkeyp
     assert eligibility.call_count == len(people)
 
 
+def test_session_catalogs_are_indexed_once_across_sheets_and_seats(monkeypatch):
+    headers = {'A1': 'session_id', 'B1': 'date', 'C1': 'person', 'D1': 'code',
+               'E1': 'location', 'F1': 'services'}
+    first = {**headers, 'A2': 'S1', 'B2': '2026-11-01', 'C2': 'Alex', 'D2': 'AM',
+             'E2': 'North', 'F2': 'North; East'}
+    second = {**headers, 'A2': 'S2', 'B2': '2026-11-02', 'C2': 'Bea', 'D2': 'PM',
+              'E2': 'South', 'F2': 'South'}
+    # An unmarked Reference sheet is still a schedule sheet.
+    data = workbook({'One': first, 'Reference': {**first, 'C2': 'Bea'}, 'Two': second})
+    duties = [{'id': 'am', 'code': 'Old', 'kind': 'leave', 'active': False},
+              {'id': 'am', 'code': 'AM', 'kind': 'duty'}, {'id': 'pm', 'code': 'PM', 'active': False}]
+    clinics = [{'id': 'n', 'name': 'North', 'kind': 'location'},
+               {'id': 's', 'name': 'South', 'kind': 'location'},
+               {'id': 'service', 'aliases': ['North', 'East']}, {'id': 'tie', 'name': 'East'}]
+    builds = Mock(wraps=parser._alias_index)
+    monkeypatch.setattr(parser, '_alias_index', builds)
+    result = parser.parse_score_check_file(data, 'rota.xlsx', duty_types=duties, clinics=clinics)
+    assert result['coverage_basis'] == 'complete_sessions'
+    assert not result['unparsed']
+    assert [a['session_id'] for a in result['assignments']] == ['S1', 'S1', 'S2']
+    assert [s['session_id'] for s in result['sessions']] == ['S1', 'S2']
+    # Active rows supply aliases, but the first row for the ID still supplies metadata.
+    assert [(d['suggested_type_id'], d['kind']) for d in result['duty_codes']] == [('am', 'leave'), (None, 'other')]
+    assert [loc['suggested_location_id'] for loc in result['locations']] == ['n', 's']
+    assert [(c['as_written'], c['suggested_service_id'], c['confidence']) for c in result['clinics']] == [
+        ('North', 'service', 1.0), ('East', None, .89), ('South', 'service', .6)]
+    assert result['clinics'][0]['cell_refs'] == ['One!F2', 'Reference!F2']
+    assert builds.call_count == 4  # Duties, locations, services and people.
+
+
+def test_assignment_catalogs_match_one_off_suggestions_and_skip_unused_indexes(monkeypatch):
+    clinics = [{'id': 'r', 'name': 'Old', 'kind': 'location', 'active': False},
+               {'id': 'r', 'name': 'Room'}, {'id': 's', 'name': 'Clinic'},
+               {'id': 'w', 'name': 'Ward', 'kind': 'location'},
+               {'id': 'off', 'name': 'Closed', 'active': False}]
+    labels = ['Room', 'Clini', 'Closed', 'Ward']
+    expected = [parser.match_score_check_label(label, clinics) for label in labels]
+    builds = Mock(wraps=parser._alias_index)
+    monkeypatch.setattr(parser, '_alias_index', builds)
+    result = extract('Person,Date,Code,Clinic\n' + '\n'.join(
+        f'Alex,2026-11-01,AM,{label}' for label in labels), clinics=clinics)
+    assert result['coverage_basis'] == 'assignments_only'
+    assert [(c['suggested_location_id'], c['suggested_service_id']) for c in result['clinics']] == [
+        ('r', None), (None, 's'), (None, None), ('w', None)]
+    assert [(c['confidence'], c['reason']) for c in result['clinics']] == [
+        (m['confidence'], m['reason']) for m in expected]
+    assert builds.call_count == 3  # No separate location lookup.
+    builds.reset_mock()
+    invalid = extract('Person,Date,Code,Clinic\nAlex,2026-11-01,AM;PM,Room', clinics=clinics)
+    assert invalid['unparsed'][0]['cell_ref'] == 'CSV!C2'
+    builds.assert_not_called()
+
+
 @pytest.mark.parametrize('data,name', [(b'', 'a.csv'), (b'\xff', 'a.csv'), (b'Name\x00', 'a.csv'),
     (b'garbage', 'a.xlsx'), (b'abc', 'a.xls'), (b'Person,Date,Code\n"unterminated', 'a.csv')])
 def test_invalid_uploads_raise_actionable_parse_error(data, name):

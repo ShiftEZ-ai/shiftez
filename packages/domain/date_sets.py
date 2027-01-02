@@ -49,6 +49,16 @@ def _native(value, hijri=False, month_end=False):
                          'Umm al-Qura supports 1343-1500 AH (1924-08-01 to 2077-11-16 CE)') from error
 
 
+def _cancelled(override, repeat):
+    if 'cancelled' not in override:
+        return False
+    if repeat == 'once':
+        raise ValueError('Only yearly entries can cancel a recurrence')
+    if override['cancelled'] is not True or override.keys() != {'year', 'cancelled'}:
+        raise ValueError('Cancel a year with cancelled=true and no replacement dates')
+    return True
+
+
 def validate_entry(entry):
     """Validate native dates without depending on API/contracts modules."""
     repeat = entry.get('repeat', 'once')
@@ -86,6 +96,8 @@ def validate_entry(entry):
             raise ValueError('A once-only entry can override only its original year')
         if hijri and not 1343 <= year <= 1500:
             raise ValueError('Umm al-Qura override year must be within 1343-1500 AH')
+        if _cancelled(override, repeat):
+            continue
         a, b = _native(str(override['first_day'])), _native(str(override['last_day']))
         if b < a:
             raise ValueError('The override last day must be on or after the first day')
@@ -152,6 +164,8 @@ def _resolved_entry(encoded, first, last):
             continue
         override = overrides.get(year)
         if override:
+            if _cancelled(override, repeat):
+                continue
             a, b = date.fromisoformat(str(override['first_day'])), date.fromisoformat(str(override['last_day']))
         else:
             try:

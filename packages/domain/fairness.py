@@ -28,11 +28,16 @@ from .session_units import participant_session_units
 from .recurrence import active_absence_closure_policies, counts_in_workload_targets
 from .weekends import participant_days, participant_weekends, weekend_of  # noqa: F401 weekend_of is read as f.weekend_of
 from packages.contracts.schemas import RANKED_TURNS
+from .versioning import revision_stamp
 
 # v9: bind Fair share adjustments, scoped targets and offered-overtime distributions.
 # v15: date shared and service-free duties separately for each day of an offer, and count a captured
 #      draft offer only while its live approved version still allows the duty (v13 and v14 are retired).
-VERSION = 'fairness-v15'
+# Add a distinct opaque token to FAIRNESS_REVISIONS whenever fairness ledger semantics change; order does not matter.
+FAIRNESS_REVISIONS = frozenset({
+    "fairness-v15",
+})
+VERSION = revision_stamp("fairness", FAIRNESS_REVISIONS)
 # Stored with new publications; absent on issued evidence means the pre-D53 interpretation.
 SEMANTICS = 2
 # Ledger metric keys; a key may carry one filter: 'duties|type:<id>', 'duties|service:<id>' or 'duties|location:<id>'

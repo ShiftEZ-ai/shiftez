@@ -11,6 +11,7 @@ from packages.contracts.schemas import (ALWAYS_MANDATORY_KINDS, GENERATION_SCOPE
                                         SCHEDULING_FACT_CATALOGUES, GenerationOptions, PolicyDefinition)
 from .duty_runs import CODES as DUTY_RUN_CODES
 from .rule_serialization import stored_definition
+from .versioning import revision_stamp
 
 # Bump when translation semantics change; receipts and proposals bind this version.
 # 33: bind weighted scoring, scoped fairness and whole-run search budgets to proposals.
@@ -95,7 +96,11 @@ from .rule_serialization import stored_definition
 # 161: allocate separate credits only for opted-in occurrence minima (#6248).
 # 168: compile weekly limits against the rank, programme or skill held on each side of midnight (#5398).
 # 169: a shared minimum with a single protected credit is checked across its editable window (#6248).
-COMPILER_VERSION = 'cp-sat-169'
+# Add a distinct opaque token to COMPILER_REVISIONS whenever compiler semantics change; order does not matter.
+COMPILER_REVISIONS = frozenset({
+    "cp-sat-169",
+})
+COMPILER_VERSION = revision_stamp("cp-sat", COMPILER_REVISIONS)
 PLANNING_LIMITS = {'max_sessions': 1500, 'max_people': 500, 'max_period_days': 31}
 
 

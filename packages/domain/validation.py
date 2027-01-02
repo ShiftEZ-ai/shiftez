@@ -27,6 +27,7 @@ from packages.contracts.schemas import (
     INTERNAL_CHECK_KEYS, TypeDefinition, WORKLOAD_COUNT_KINDS, requirement_key, safety_rule, validate_attributes,
 )
 from .input_manifest import digest
+from .versioning import revision_stamp
 from .conditions import (COUNTED, EvaluationSnapshot, INHERITED_LEVEL, OUTRANKED, PERSON_FACTS, PERSON_SCOPE_KEYS, SESSION_FIELDS, SESSION_SETUP_FIELDS, absolute_values, active_rules, asked_of_people, beside_facts, bound_fact_cache, change_points, conditions_match, freeze_key,
                          snapshot_with_token, _ALL_WEEKDAYS, _CLOCK_KEYS, _SCOPE_CACHE_LIMIT, _change_points, _clock_all_day, _interval_invariant_meta, _session_answer, _snapshot_scope_answer,
                          PURE_PERSON_SCOPE_FIELDS, _has_setup_restriction, _scan_interval_tree, _tree_fields_in,
@@ -123,7 +124,11 @@ from .request_leave_provenance import (
 # 159: count duties once per date-set occurrence (#6248).
 # 160: allocate separate credits only for opted-in occurrence minima (#6248).
 # 166: recheck weekly hours split by rank, programme or skill changes at midnight (#5398).
-ENGINE_VERSION = "manual-core-166"
+# Add a distinct opaque token to ENGINE_REVISIONS whenever validator semantics change; order does not matter.
+ENGINE_REVISIONS = frozenset({
+    "manual-core-166",
+})
+ENGINE_VERSION = revision_stamp("manual-core", ENGINE_REVISIONS)
 STAFFING_RULE_KINDS = frozenset({'minimum_cover', 'maximum_participants'})
 LEAVE_BUFFER_KINDS = frozenset({'approved_leave', 'recorded_leave'})
 OVER_MAXIMUM = {"MAXIMUM_PARTICIPANTS", "SCOPED_PARTICIPANT_LIMIT"}

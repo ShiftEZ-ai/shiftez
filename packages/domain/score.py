@@ -22,11 +22,16 @@ from .score_normalization import SCORE_SCALE, rule_normalization, rule_loss, cov
 from .time import aware, duration_hours, zone_info
 from .validation import finding_observations, index_person_rows, named_people, policy_applies, session_scope
 from .staffing_combinations import CODE as STAFFING_COMBINATION_TARGET
+from .versioning import revision_stamp
 
 # v10: bind weighted score parity, Fair share adjustments and scoped preference changes.
 # v15: weight overtime shares by locally observable, eligible offer hours that a live offer still holds (v14 is retired).
 # v16: count trainee places using the booked modes of both participants (#6254).
-VERSION = 'score-v16'
+# Add a distinct opaque token to SCORE_REVISIONS whenever score calculation semantics change; order does not matter.
+SCORE_REVISIONS = frozenset({
+    "score-v16",
+})
+VERSION = revision_stamp("score", SCORE_REVISIONS)
 CAP = 59
 COMPONENTS = ('coverage', 'rules', 'fairness', 'preferences', 'stability')
 SESSION_KINDS = {'minimum_cover', 'maximum_participants', 'staffing_combinations'}

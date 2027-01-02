@@ -11,7 +11,7 @@ from apps.api.services.issues import issue_key
 from apps.worker.main import claim_job, heartbeat_job, process_one
 from packages.contracts.schemas import Command
 from packages.domain.cp_sat import generate
-from packages.domain.score import schedule_score
+from packages.domain.score import VERSION as SCORE_VERSION, schedule_score
 from packages.domain.solver_control import SolverControl
 from packages.domain.validation import evaluate
 
@@ -131,7 +131,7 @@ def test_empty_assignments_count_applicable_rules_without_earned_preference_or_f
     workspace = h.shift(h.workspace(), people=[])['workspace']
     source = h.snapshot(workspace)
     score = schedule_score(source, evaluate(source))
-    assert score['version'] == 'score-v16'
+    assert score['version'] == SCORE_VERSION
     assert score['score'] == 0 and score['raw'] == 0
     assert score['components']['coverage']['value'] == 0
     assert score['components']['rules']['value'] == 1

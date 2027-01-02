@@ -24,6 +24,7 @@ from packages.domain.recurrence import inactive
 from packages.domain.rota_summary import before_turn, issue_key
 from packages.domain.time import aware
 from packages.domain.validation import evaluate, finding_observations
+from packages.domain.versioning import is_revision_stamp
 from . import schedule
 from .common import neutral_rota_name, shortened
 
@@ -48,6 +49,9 @@ def _published_before_todays_lists(publication) -> bool:
     if (snapshot.get('fairness_qualification') or {}).get('checked_lists'):
         return False
     version = (publication.validation or {}).get('engine_version')
+    # Hashed revision stamps were introduced well after manual-core-96.
+    if is_revision_stamp(version, 'manual-core'):
+        return False
     if not isinstance(version, str) or not version.startswith('manual-core-'):
         return True
     suffix = version.removeprefix('manual-core-')

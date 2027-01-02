@@ -8,6 +8,7 @@ request's latest review-gate run, unless it passed. It never approves anything i
 again.
 """
 import argparse
+from dataclasses import dataclass
 from functools import cache
 import json
 import os
@@ -113,9 +114,32 @@ CRITICAL_PATHS = (
 REVIEWERS = {"OWNER", "MEMBER", "COLLABORATOR"}
 WRITERS = {"admin", "maintain", "write"}
 LOGIN = re.compile(r"[a-z0-9][a-z0-9_-]*")
-ISSUE_REFERENCE = re.compile(r"(?i)\b(?:closes|fixes|resolves|refs)[ \t]+#[1-9][0-9]*\b")
+ISSUE_REFERENCE = re.compile(r"(?i)\b(?:closes|fixes|resolves|refs)[ \t]+#([1-9][0-9]*)\b")
 NO_ISSUE = re.compile(r"(?i)\bno issue:[ \t]*(?!<reason>)\S")
 BOT_AUTHORS = {"dependabot[bot]", "renovate[bot]", "github-actions[bot]"}
+
+
+@dataclass(frozen=True)
+class FrozenPathRule:
+    prefix: str
+    exempt_paths: tuple[str, ...]
+    allowed_labels: frozenset[str]
+    replacement: str
+
+
+# Non-bot PRs (draft or ready) modifying non-exempt files under a frozen prefix need an allowed label or a "Revert ..."
+# title. Deletions (status == "removed") are always allowed. tests/test_ci_review_gate.py checks every path exists.
+FROZEN_PATH_RULES = (
+    FrozenPathRule(
+        prefix="apps/web/src/",
+        exempt_paths=(
+            "apps/web/src/generated.ts",
+            "apps/web/src/generated_tables.ts",
+        ),
+        allowed_labels=frozenset({"kind:bug", "kind:safety", "kind:security", "v1-exception"}),
+        replacement="apps/web-v2/",
+    ),
+)
 # The verdict must be a line of its own, so prose that quotes one never counts.
 VERDICT = re.compile(r"(?m)^[^\S\n]*[*`]*VERDICT:[^\S\n]*GO[^\S\n]*\(?([0-9a-fA-F]{7,40})\)?[*`]*[^\S\n]*$")
 FILES_LIMIT = 3000  # GitHub lists no more files than this, so a longer change cannot be checked by path.
@@ -198,6 +222,46 @@ def critical_files(files):
                                      for name in (file["filename"], file.get("previous_filename")) if name])
 
 
+def linked_issue_milestone(root, token, issue_number):
+    """The milestone title of an open same-repo issue, or None when absent, closed, a PR, or unreadable."""
+    try:
+        issue, _ = request(f"{root}/issues/{issue_number}", token)
+    except (HTTPError, OSError, ValueError):
+        return None
+    if not isinstance(issue, dict) or issue.get("pull_request") is not None or issue.get("state") != "open":
+        return None
+    milestone = issue.get("milestone")
+    if not isinstance(milestone, dict) or not isinstance(milestone.get("title"), str):
+        return None
+    return milestone["title"].strip() or None
+
+
+def frozen_path_errors(files, labels, title):
+    """Actionable errors for non-exempt modifications under FROZEN_PATH_RULES."""
+    if isinstance(title, str) and title.lstrip().lower().startswith("revert "):
+        return []
+    label_names = {label["name"].lower() for label in labels}
+    active_names = [file["filename"] for file in files if file.get("status") != "removed"]
+    errors = []
+    for rule in FROZEN_PATH_RULES:
+        if label_names & {label.lower() for label in rule.allowed_labels}:
+            continue
+        matched = names_on((rule.prefix,), active_names)
+        if rule.exempt_paths:
+            exempt = set(names_on(rule.exempt_paths, matched))
+            matched = [name for name in matched if name not in exempt]
+        if matched:
+            allowed = ", ".join(f"`{label}`" for label in sorted(rule.allowed_labels))
+            sample = ", ".join(f"`{name}`" for name in matched[:5])
+            extra = f" (+{len(matched) - 5} more)" if len(matched) > 5 else ""
+            errors.append(
+                f"Legacy `{rule.prefix}` is frozen for new features/perf — build new UI in `{rule.replacement}` "
+                f"(bug/safety/security fixes or approved exceptions with {allowed}, or `Revert ...` PRs, are allowed): "
+                f"{sample}{extra}"
+            )
+    return errors
+
+
 def reviewer_check(root, token, approvers):
     """A function that says why an author may not approve, or None when they may.
 
@@ -267,6 +331,17 @@ def check(environment):
     changed = pull.get("changed_files")
     if type(changed) is not int or changed < 1 or len(files) != min(changed, FILES_LIMIT):
         raise GateError("GitHub did not return the expected number of changed files")
+    draft = pull.get("draft")
+    if not isinstance(draft, bool):
+        raise GateError("GitHub returned malformed pull request draft state")
+    title = pull.get("title")
+    if title is None:
+        title = ""
+    elif not isinstance(title, str):
+        raise GateError("GitHub returned malformed pull request title")
+    milestone = pull.get("milestone")
+    if milestone is not None and (not isinstance(milestone, dict) or not isinstance(milestone.get("title"), str)):
+        raise GateError("GitHub returned malformed pull request milestone")
     user = pull.get("user")
     author = user.get("login") if isinstance(user, dict) else None
     is_bot = isinstance(author, str) and author.lower() in BOT_AUTHORS
@@ -277,26 +352,47 @@ def check(environment):
         raise GateError("GitHub returned malformed pull request body")
     body = re.sub(r"<!--.*?(?:-->|\Z)", "", body, flags=re.DOTALL)
     metadata_missing = []
+    freeze_errors = []
     if not is_bot:
-        if not (ISSUE_REFERENCE.search(body) or NO_ISSUE.search(body)):
+        issue_match = ISSUE_REFERENCE.search(body)
+        if not (issue_match or NO_ISSUE.search(body)):
             metadata_missing.append("PR body must include `Closes #N`, `Fixes #N`, `Resolves #N`, `Refs #N`, or `No issue: <reason>`")
         if not any(label["name"].startswith("kind:") and bool(label["name"][len("kind:"):].strip())
                    for label in pull["labels"]):
             metadata_missing.append("PR labels must include a non-empty `kind:*` label")
+        if not draft:
+            pr_milestone = milestone["title"].strip() if isinstance(milestone, dict) else ""
+            if not pr_milestone:
+                metadata_missing.append(
+                    f'Ready PR must set a milestone (run `gh pr edit {number} --milestone "<milestone>"`)'
+                )
+            elif issue_match and issue_match.group(1) != number:
+                linked_number = issue_match.group(1)
+                issue_milestone = linked_issue_milestone(root, token, linked_number)
+                if issue_milestone and issue_milestone != pr_milestone:
+                    metadata_missing.append(
+                        f"PR milestone `{pr_milestone}` does not match linked issue #{linked_number} milestone "
+                        f'`{issue_milestone}` (run `gh pr edit {number} --milestone "{issue_milestone}"`)'
+                    )
+        freeze_errors = frozen_path_errors(files, pull["labels"], title)
 
     reasons = [f"`{name}`" for name in critical_files(files)]
     if any(label["name"] == LABEL for label in pull["labels"]):
         reasons.append(f"label `{LABEL}`")
     if len(files) >= FILES_LIMIT:
         reasons.append(f"{FILES_LIMIT} or more changed files, more than GitHub lists")
-    if not reasons and not metadata_missing:
+    if not reasons and not metadata_missing and not freeze_errors:
         return True, ["Routine PR — no critical review required"]
 
     lines = []
     critical_passed = True
     if metadata_missing:
         lines += ["PR metadata is incomplete:", *(f"- {reason}" for reason in metadata_missing),
-                  "Fix the PR body and labels, then re-run `review-gate` (there is no need to re-run `ci.yml`)."]
+                  "Fix the PR body, labels, or milestone, then re-run `review-gate` (there is no need to re-run `ci.yml`)."]
+    if freeze_errors:
+        if lines:
+            lines.append("")
+        lines += freeze_errors
     if reasons:
         entries = (pages(f"{root}/issues/{number}/comments?per_page=100", token)
                    + pages(f"{root}/pulls/{number}/reviews?per_page=100", token))
@@ -310,7 +406,7 @@ def check(environment):
                       "", "Review is required for:", *(f"- {reason}" for reason in reasons)]
             if ignored:
                 lines += ["", "Verdicts that do not count:", *(f"- {reason}" for reason in ignored)]
-    return (not metadata_missing and critical_passed), lines
+    return (not metadata_missing and not freeze_errors and critical_passed), lines
 
 
 def rerun_from_comment(environment):

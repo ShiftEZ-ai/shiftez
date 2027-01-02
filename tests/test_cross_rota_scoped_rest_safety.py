@@ -36,11 +36,17 @@ LIMITS = ['rest for every duty', 'rest after a late', 'rest before a day duty', 
 
 def limited(h, limit):
     """The duty types and the finding code of one limit, active in the department."""
+    late, day, code, _ = limited_with_policy(h, limit)
+    return late, day, code
+
+
+def limited_with_policy(h, limit):
     late, day = (h.configure('assignment_types', {'name': name, 'starts_on': '2020-01-01',
         'definition': {'requirements': [{'minimum': 1}]}})['record']['id'] for name in ('Late', 'Day'))
     scope, rule = scope_and_rule(limit, late, day)
-    h.policy(rule, scope)
-    return late, day, 'MIN_REST' if limit.startswith('rest') else 'FORBIDDEN_TRANSITION'
+    policy = h.policy(rule, scope)
+    code = 'MIN_REST' if limit.startswith('rest') else 'FORBIDDEN_TRANSITION'
+    return late, day, code, policy['id']
 
 
 def rota(h, name, period, times, kind, people, **create):

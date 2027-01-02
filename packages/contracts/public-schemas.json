@@ -5351,6 +5351,27 @@
             "default": null,
             "title": "Proration Bounds"
           },
+          "relief_date_set_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Relief Date Set Id",
+            "x-applies-to": {
+              "proration_bounds": [
+                "both"
+              ],
+              "workload_mode": [
+                "exact"
+              ]
+            }
+          },
           "exclude_fixed_schedule": {
             "default": false,
             "title": "Exclude Fixed Schedule",
@@ -22148,6 +22169,40 @@
         "title": "DutyTiming",
         "type": "object"
       },
+      "MandatoryCompensation": {
+        "additionalProperties": false,
+        "description": "Explicitly designate regular placements in this scope as mandatory at the contractual overtime rate.",
+        "properties": {
+          "date_set_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Date Set Id",
+            "type": "string"
+          },
+          "participation": {
+            "enum": [
+              "staff",
+              "trainee",
+              "supervisor"
+            ],
+            "title": "Participation",
+            "type": "string"
+          },
+          "overtime_rate_bps": {
+            "description": "Total rate in basis points of ordinary pay, including base pay",
+            "exclusiveMinimum": 0,
+            "maximum": 2147483647,
+            "title": "Overtime Rate Bps",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "date_set_id",
+          "participation",
+          "overtime_rate_bps"
+        ],
+        "title": "MandatoryCompensation",
+        "type": "object"
+      },
       "RelativeOperand": {
         "additionalProperties": false,
         "properties": {
@@ -22659,6 +22714,17 @@
             "anyOf": [
               {
                 "$ref": "#/$defs/TeamLead"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "mandatory_compensation": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/MandatoryCompensation"
               },
               {
                 "type": "null"
@@ -23850,6 +23916,27 @@
             ],
             "default": null,
             "title": "Proration Bounds"
+          },
+          "relief_date_set_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Relief Date Set Id",
+            "x-applies-to": {
+              "proration_bounds": [
+                "both"
+              ],
+              "workload_mode": [
+                "exact"
+              ]
+            }
           },
           "exclude_fixed_schedule": {
             "default": false,
@@ -30515,6 +30602,36 @@
     "type": "object"
   },
   "ProgrammeMembershipInput": {
+    "$defs": {
+      "TrainingYearPeriod": {
+        "additionalProperties": false,
+        "properties": {
+          "year": {
+            "maximum": 99,
+            "minimum": 1,
+            "title": "Year",
+            "type": "integer"
+          },
+          "starts_on": {
+            "format": "date",
+            "title": "Starts On",
+            "type": "string"
+          },
+          "ends_on": {
+            "format": "date",
+            "title": "Ends On",
+            "type": "string"
+          }
+        },
+        "required": [
+          "year",
+          "starts_on",
+          "ends_on"
+        ],
+        "title": "TrainingYearPeriod",
+        "type": "object"
+      }
+    },
     "additionalProperties": false,
     "properties": {
       "person_id": {
@@ -30550,6 +30667,14 @@
         "maxLength": 160,
         "title": "Home Programme",
         "type": "string"
+      },
+      "training_years": {
+        "items": {
+          "$ref": "#/$defs/TrainingYearPeriod"
+        },
+        "maxItems": 100,
+        "title": "Training Years",
+        "type": "array"
       }
     },
     "required": [
@@ -31096,6 +31221,294 @@
       "private_reason"
     ],
     "title": "AvailabilityInput",
+    "type": "object"
+  },
+  "LeaveSimulationInput": {
+    "additionalProperties": false,
+    "properties": {
+      "start": {
+        "bulk": true,
+        "format": "date-time",
+        "title": "Start",
+        "type": "string"
+      },
+      "end": {
+        "bulk": true,
+        "format": "date-time",
+        "title": "End",
+        "type": "string"
+      },
+      "person_ids": {
+        "items": {
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+          "type": "string"
+        },
+        "maxItems": 500,
+        "minItems": 1,
+        "title": "Person Ids",
+        "type": "array"
+      },
+      "kind": {
+        "enum": [
+          "recorded_leave",
+          "actual_absence"
+        ],
+        "title": "Kind",
+        "type": "string"
+      },
+      "leave_type_id": {
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        "title": "Leave Type Id",
+        "type": "string"
+      }
+    },
+    "required": [
+      "start",
+      "end",
+      "person_ids",
+      "kind",
+      "leave_type_id"
+    ],
+    "title": "LeaveSimulationInput",
+    "type": "object"
+  },
+  "LeaveSimulation": {
+    "$defs": {
+      "LeaveImpactFinding": {
+        "additionalProperties": false,
+        "properties": {
+          "area": {
+            "enum": [
+              "cover",
+              "supervision",
+              "unavailable"
+            ],
+            "title": "Area",
+            "type": "string"
+          },
+          "code": {
+            "title": "Code",
+            "type": "string"
+          },
+          "severity": {
+            "enum": [
+              "error",
+              "warning"
+            ],
+            "title": "Severity",
+            "type": "string"
+          },
+          "start": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Start"
+          },
+          "end": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "End"
+          },
+          "required": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Required"
+          },
+          "available": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Available"
+          }
+        },
+        "required": [
+          "area",
+          "code",
+          "severity",
+          "start",
+          "end",
+          "required",
+          "available"
+        ],
+        "title": "LeaveImpactFinding",
+        "type": "object"
+      },
+      "LeaveQuotaChange": {
+        "additionalProperties": false,
+        "properties": {
+          "person_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Person Id",
+            "type": "string"
+          },
+          "starts_on": {
+            "format": "date",
+            "title": "Starts On",
+            "type": "string"
+          },
+          "ends_on": {
+            "format": "date",
+            "title": "Ends On",
+            "type": "string"
+          },
+          "metric": {
+            "enum": [
+              "duties",
+              "session_units",
+              "scheduled_hours",
+              "reserved_hours",
+              "workload_credit",
+              "training_credit",
+              "lead_turns",
+              "weekends"
+            ],
+            "title": "Metric",
+            "type": "string"
+          },
+          "comparison": {
+            "enum": [
+              "minimum",
+              "maximum",
+              "target"
+            ],
+            "title": "Comparison",
+            "type": "string"
+          },
+          "before": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/LeaveQuotaValue"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "after": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/LeaveQuotaValue"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "person_id",
+          "starts_on",
+          "ends_on",
+          "metric",
+          "comparison",
+          "before",
+          "after"
+        ],
+        "title": "LeaveQuotaChange",
+        "type": "object"
+      },
+      "LeaveQuotaValue": {
+        "additionalProperties": false,
+        "properties": {
+          "actual": {
+            "title": "Actual",
+            "type": "number"
+          },
+          "amount": {
+            "title": "Amount",
+            "type": "number"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "actual",
+          "amount",
+          "status"
+        ],
+        "title": "LeaveQuotaValue",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "counts_as_unavailable": {
+        "title": "Counts As Unavailable",
+        "type": "boolean"
+      },
+      "rules_note": {
+        "anyOf": [
+          {
+            "maxLength": 200,
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Rules Note"
+      },
+      "before": {
+        "items": {
+          "$ref": "#/$defs/LeaveImpactFinding"
+        },
+        "title": "Before",
+        "type": "array"
+      },
+      "after": {
+        "items": {
+          "$ref": "#/$defs/LeaveImpactFinding"
+        },
+        "title": "After",
+        "type": "array"
+      },
+      "quotas_complete": {
+        "title": "Quotas Complete",
+        "type": "boolean"
+      },
+      "quota_changes": {
+        "items": {
+          "$ref": "#/$defs/LeaveQuotaChange"
+        },
+        "title": "Quota Changes",
+        "type": "array"
+      }
+    },
+    "required": [
+      "counts_as_unavailable",
+      "before",
+      "after",
+      "quotas_complete",
+      "quota_changes"
+    ],
+    "title": "LeaveSimulation",
     "type": "object"
   },
   "RotationBoard": {
@@ -34553,7 +34966,8 @@
               "off_duty",
               "leave",
               "rotation_calendar_closed",
-              "calendar_closed"
+              "calendar_closed",
+              "workload_relief"
             ],
             "title": "Reason",
             "type": "string"
@@ -40541,6 +40955,58 @@
       }
     },
     "title": "ReviewDecisionInput",
+    "type": "object"
+  },
+  "ApprovalWarning": {
+    "additionalProperties": false,
+    "properties": {
+      "code": {
+        "const": "NO_ELIGIBLE_APPROVER",
+        "title": "Code",
+        "type": "string"
+      },
+      "step_key": {
+        "pattern": "^[a-z][a-z0-9_]{0,39}$",
+        "title": "Step Key",
+        "type": "string"
+      },
+      "role": {
+        "enum": [
+          "approver",
+          "programme_lead"
+        ],
+        "title": "Role",
+        "type": "string"
+      },
+      "is_next_step": {
+        "title": "Is Next Step",
+        "type": "boolean"
+      },
+      "message": {
+        "title": "Message",
+        "type": "string"
+      },
+      "suggestion": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Suggestion"
+      }
+    },
+    "required": [
+      "code",
+      "step_key",
+      "role",
+      "is_next_step",
+      "message"
+    ],
+    "title": "ApprovalWarning",
     "type": "object"
   },
   "AuthorityRestoreInput": {
@@ -54867,6 +55333,28 @@
   },
   "DateSetInput": {
     "$defs": {
+      "DateSetCancellation": {
+        "additionalProperties": false,
+        "properties": {
+          "year": {
+            "maximum": 9999,
+            "minimum": 1,
+            "title": "Year",
+            "type": "integer"
+          },
+          "cancelled": {
+            "const": true,
+            "title": "Cancelled",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "year",
+          "cancelled"
+        ],
+        "title": "DateSetCancellation",
+        "type": "object"
+      },
       "DateSetEntry": {
         "additionalProperties": false,
         "properties": {
@@ -54927,7 +55415,14 @@
           },
           "overrides": {
             "items": {
-              "$ref": "#/$defs/DateSetOverride"
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/DateSetOverride"
+                },
+                {
+                  "$ref": "#/$defs/DateSetCancellation"
+                }
+              ]
             },
             "maxItems": 500,
             "title": "Overrides",
@@ -55005,6 +55500,28 @@
   },
   "DateSetRecord": {
     "$defs": {
+      "DateSetCancellation": {
+        "additionalProperties": false,
+        "properties": {
+          "year": {
+            "maximum": 9999,
+            "minimum": 1,
+            "title": "Year",
+            "type": "integer"
+          },
+          "cancelled": {
+            "const": true,
+            "title": "Cancelled",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "year",
+          "cancelled"
+        ],
+        "title": "DateSetCancellation",
+        "type": "object"
+      },
       "DateSetEntry": {
         "additionalProperties": false,
         "properties": {
@@ -55065,7 +55582,14 @@
           },
           "overrides": {
             "items": {
-              "$ref": "#/$defs/DateSetOverride"
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/DateSetOverride"
+                },
+                {
+                  "$ref": "#/$defs/DateSetCancellation"
+                }
+              ]
             },
             "maxItems": 500,
             "title": "Overrides",
@@ -55275,6 +55799,28 @@
   },
   "DateSetEntryWriteInput": {
     "$defs": {
+      "DateSetCancellation": {
+        "additionalProperties": false,
+        "properties": {
+          "year": {
+            "maximum": 9999,
+            "minimum": 1,
+            "title": "Year",
+            "type": "integer"
+          },
+          "cancelled": {
+            "const": true,
+            "title": "Cancelled",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "year",
+          "cancelled"
+        ],
+        "title": "DateSetCancellation",
+        "type": "object"
+      },
       "DateSetEntry": {
         "additionalProperties": false,
         "properties": {
@@ -55335,7 +55881,14 @@
           },
           "overrides": {
             "items": {
-              "$ref": "#/$defs/DateSetOverride"
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/DateSetOverride"
+                },
+                {
+                  "$ref": "#/$defs/DateSetCancellation"
+                }
+              ]
             },
             "maxItems": 500,
             "title": "Overrides",
@@ -55423,6 +55976,28 @@
   },
   "DateSetAdjustmentInput": {
     "$defs": {
+      "DateSetCancellation": {
+        "additionalProperties": false,
+        "properties": {
+          "year": {
+            "maximum": 9999,
+            "minimum": 1,
+            "title": "Year",
+            "type": "integer"
+          },
+          "cancelled": {
+            "const": true,
+            "title": "Cancelled",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "year",
+          "cancelled"
+        ],
+        "title": "DateSetCancellation",
+        "type": "object"
+      },
       "DateSetOverride": {
         "additionalProperties": false,
         "description": "The recurrence's native year: Hijri for a Hijri repeat, Gregorian otherwise.",
@@ -55478,9 +56053,13 @@
             "$ref": "#/$defs/DateSetOverride"
           },
           {
+            "$ref": "#/$defs/DateSetCancellation"
+          },
+          {
             "type": "null"
           }
-        ]
+        ],
+        "title": "Override"
       }
     },
     "required": [
@@ -77452,12 +78031,13 @@
                     "improve",
                     "away",
                     "overtime",
+                    "lead",
                     "locked",
                     "staffed"
                   ],
                   "type": "string"
                 },
-                "maxItems": 7,
+                "maxItems": 8,
                 "type": "array"
               },
               {
@@ -77838,6 +78418,40 @@
             ],
             "default": null,
             "title": "Yearshow"
+          },
+          "totalForm": {
+            "anyOf": [
+              {
+                "enum": [
+                  "both",
+                  "bar",
+                  "number"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Totalform"
+          },
+          "totalNumber": {
+            "anyOf": [
+              {
+                "enum": [
+                  "of",
+                  "total",
+                  "left"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Totalnumber"
           }
         },
         "title": "ScheduleLook",
@@ -81661,12 +82275,13 @@
                     "improve",
                     "away",
                     "overtime",
+                    "lead",
                     "locked",
                     "staffed"
                   ],
                   "type": "string"
                 },
-                "maxItems": 7,
+                "maxItems": 8,
                 "type": "array"
               },
               {
@@ -82047,6 +82662,40 @@
             ],
             "default": null,
             "title": "Yearshow"
+          },
+          "totalForm": {
+            "anyOf": [
+              {
+                "enum": [
+                  "both",
+                  "bar",
+                  "number"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Totalform"
+          },
+          "totalNumber": {
+            "anyOf": [
+              {
+                "enum": [
+                  "of",
+                  "total",
+                  "left"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Totalnumber"
           }
         },
         "title": "ScheduleLook",
@@ -95604,7 +96253,8 @@
               "off_duty",
               "leave",
               "rotation_calendar_closed",
-              "calendar_closed"
+              "calendar_closed",
+              "workload_relief"
             ],
             "title": "Reason",
             "type": "string"
@@ -97289,7 +97939,8 @@
               "off_duty",
               "leave",
               "rotation_calendar_closed",
-              "calendar_closed"
+              "calendar_closed",
+              "workload_relief"
             ],
             "title": "Reason",
             "type": "string"
@@ -99483,7 +100134,8 @@
               "off_duty",
               "leave",
               "rotation_calendar_closed",
-              "calendar_closed"
+              "calendar_closed",
+              "workload_relief"
             ],
             "title": "Reason",
             "type": "string"
@@ -100921,7 +101573,8 @@
               "off_duty",
               "leave",
               "rotation_calendar_closed",
-              "calendar_closed"
+              "calendar_closed",
+              "workload_relief"
             ],
             "title": "Reason",
             "type": "string"
@@ -137776,7 +138429,6 @@
     "required": [
       "id",
       "name",
-      "timezone",
       "week_start",
       "department_name",
       "first_admin",
@@ -137787,6 +138439,27 @@
   },
   "PlatformOrganisationList": {
     "$defs": {
+      "NewOrganisationTimezone": {
+        "additionalProperties": false,
+        "properties": {
+          "value": {
+            "maxLength": 80,
+            "minLength": 1,
+            "title": "Value",
+            "type": "string"
+          },
+          "locked": {
+            "title": "Locked",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "value",
+          "locked"
+        ],
+        "title": "NewOrganisationTimezone",
+        "type": "object"
+      },
       "PlatformOrganisation": {
         "additionalProperties": false,
         "properties": {
@@ -137938,6 +138611,9 @@
         "title": "Organisations",
         "type": "array"
       },
+      "creation_timezone": {
+        "$ref": "#/$defs/NewOrganisationTimezone"
+      },
       "total": {
         "title": "Total",
         "type": "integer"
@@ -137957,6 +138633,7 @@
     },
     "required": [
       "organisations",
+      "creation_timezone",
       "total"
     ],
     "title": "PlatformOrganisationList",
@@ -138382,6 +139059,228 @@
       "organisation"
     ],
     "title": "PlatformOrganisationChanged",
+    "type": "object"
+  },
+  "PlatformEntitlements": {
+    "$defs": {
+      "PlatformQuota": {
+        "additionalProperties": false,
+        "description": "Remaining quota excludes pause and other access restrictions. Null means unbounded.",
+        "properties": {
+          "used": {
+            "minimum": 0,
+            "title": "Used",
+            "type": "integer"
+          },
+          "limit": {
+            "anyOf": [
+              {
+                "maximum": 2147483647,
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Limit"
+          },
+          "remaining": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Remaining"
+          }
+        },
+        "required": [
+          "used",
+          "limit",
+          "remaining"
+        ],
+        "title": "PlatformQuota",
+        "type": "object"
+      },
+      "PlatformQuotaUsage": {
+        "additionalProperties": false,
+        "properties": {
+          "people": {
+            "$ref": "#/$defs/PlatformQuota"
+          },
+          "departments": {
+            "$ref": "#/$defs/PlatformQuota"
+          },
+          "solver_jobs": {
+            "$ref": "#/$defs/PlatformQuota"
+          },
+          "ai_jobs": {
+            "$ref": "#/$defs/PlatformQuota"
+          },
+          "api_jobs": {
+            "$ref": "#/$defs/PlatformQuota"
+          }
+        },
+        "required": [
+          "people",
+          "departments",
+          "solver_jobs",
+          "ai_jobs",
+          "api_jobs"
+        ],
+        "title": "PlatformQuotaUsage",
+        "type": "object"
+      },
+      "PlatformSubscription": {
+        "additionalProperties": false,
+        "description": "The saved agreement, independent of subsequent catalogue edits.",
+        "properties": {
+          "id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Id",
+            "type": "string"
+          },
+          "revision": {
+            "minimum": 1,
+            "title": "Revision",
+            "type": "integer"
+          },
+          "plan_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Plan Id",
+            "type": "string"
+          },
+          "interval": {
+            "enum": [
+              "month",
+              "year"
+            ],
+            "title": "Interval",
+            "type": "string"
+          },
+          "started_on": {
+            "format": "date",
+            "title": "Started On",
+            "type": "string"
+          },
+          "trial_ends_on": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Trial Ends On"
+          },
+          "activated_on": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Activated On"
+          },
+          "ends_on": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ends On"
+          }
+        },
+        "required": [
+          "id",
+          "revision",
+          "plan_id",
+          "interval",
+          "started_on",
+          "trial_ends_on",
+          "activated_on",
+          "ends_on"
+        ],
+        "title": "PlatformSubscription",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "description": "People and departments count today. Job periods use local dates with an exclusive end.",
+    "properties": {
+      "organisation_id": {
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        "title": "Organisation Id",
+        "type": "string"
+      },
+      "paused": {
+        "title": "Paused",
+        "type": "boolean"
+      },
+      "today": {
+        "format": "date",
+        "title": "Today",
+        "type": "string"
+      },
+      "status": {
+        "enum": [
+          "none",
+          "trial",
+          "trial_ended",
+          "active",
+          "ended"
+        ],
+        "title": "Status",
+        "type": "string"
+      },
+      "subscription": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/PlatformSubscription"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "job_period_starts_on": {
+        "format": "date",
+        "title": "Job Period Starts On",
+        "type": "string"
+      },
+      "job_period_ends_on": {
+        "format": "date",
+        "title": "Job Period Ends On",
+        "type": "string"
+      },
+      "usage": {
+        "$ref": "#/$defs/PlatformQuotaUsage"
+      }
+    },
+    "required": [
+      "organisation_id",
+      "paused",
+      "today",
+      "status",
+      "subscription",
+      "job_period_starts_on",
+      "job_period_ends_on",
+      "usage"
+    ],
+    "title": "PlatformEntitlements",
     "type": "object"
   },
   "NamedInput": {

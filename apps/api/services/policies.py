@@ -431,6 +431,9 @@ def policy_references(db, actor, definition, *, reference_rows=None):
     if isinstance(definition.rule, s.SupervisionLimit):
         for category_id in definition.rule.trainee_category_ids:
             scoped(db, m.Category, category_id, actor)
+    if isinstance(definition.rule, s.BlockQuota) and definition.rule.relief_date_set_id:
+        from .date_sets import references
+        references(db, actor, [definition.rule.relief_date_set_id], [], active=True)
     if isinstance(definition.rule, (s.BlockQuota, s.DutyRun)):
         for type_id in definition.rule.assignment_type_ids:
             scoped(db, m.AssignmentType, type_id, actor)
@@ -501,7 +504,8 @@ def override_checks(db, actor, definition):
             continue
         numeric = numeric_limit(theirs.rule.model_dump())
         require(numeric, "OVERRIDE_NOT_ALLOWED",
-                f"“{other.name}” cannot be replaced: only advisory rules (when this rule is advisory too) and numeric limits can be")
+                f"“{other.name}” cannot be replaced by this rule. "
+                "Deselect it under “Replaces these rules” and check again. Mandatory limits still apply.")
         require(definition.rule.kind == kind and (kind != "block_quota" or definition.rule.comparison == "maximum"), "OVERRIDE_KIND",
                 f"A limit can only be replaced by the same kind of limit; “{other.name}” is a {kind.replace('_', ' ')} rule")
         require(theirs.severity == "advisory" or definition.severity == "mandatory", "OVERRIDE_SEVERITY",
@@ -673,7 +677,7 @@ def rules_for_person(db, actor, person_id, day, *, partial=False, loaded=None, w
     names the rules with such a line. A reader who does not know that field never takes a part for the whole. `scope`
     says whom and where the deciding line is for, as written.
     `loaded`: (people_data with all of this person, the day it ends before), read once for several days (week_for_person)."""
-    from packages.domain.conditions import ScopeContextLimit, active_rules, change_points
+    from packages.domain.conditions import EvaluationSnapshot, ScopeContextLimit, active_rules, change_points
     from packages.domain.person_day import holds_on_day, night_duties, night_duty
     from packages.domain.quotas import MAX_SUBJECT_CONTEXTS, counted_periods, period_bounds
     from packages.domain.rule_map import session_side
@@ -744,7 +748,11 @@ def rules_for_person(db, actor, person_id, day, *, partial=False, loaded=None, w
     data["policies"] = active_rules(policies, context=data)
     data['_person_rows'] = index_person_rows(data)
     data['_line_index_cache'], data['_person_dates_cache'] = {}, {}
+    data['_categories_cache'], data['_capabilities_cache'] = {}, {}
+    data['_scope_matches_cache'], data['_quota_witness_cache'] = {}, {}
+    data['_bucket_keys_cache'], data['_person_day_cache'] = {}, {}
     data['_quota_subject_context_budget'] = [MAX_SUBJECT_CONTEXTS]
+    data = EvaluationSnapshot(data)
     data['exceptions'] = ([e for e in shared_exceptions if e['status'] == 'approved']
                           if shared_exceptions is not None else rule_rows['exceptions'])
     plain = active_rules(policies, overrides=False, context=data)

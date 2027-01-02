@@ -859,7 +859,7 @@ def strict_job(tmp_path_factory, database_template, monkeypatch, request):
 
 
 @contextmanager
-def detached_selection(monkeypatch):
+def detached_selection(monkeypatch, *, preview=False):
     from apps.api.services import generation_reconciliation
     original_read = generation_reconciliation.read_selection
     original_solve = generation_reconciliation.solve_selection
@@ -871,7 +871,13 @@ def detached_selection(monkeypatch):
 
     def detached(**inputs):
         assert readers and not readers[-1].in_transaction()
-        return original_solve(**inputs)
+        plan = original_solve(**inputs)
+        if preview:
+            assert not {'validation', 'summary_cache', 'overlap_flags'}.intersection(plan)
+        else:
+            assert plan['validation']['fix_list_state'] and plan['summary_cache']
+            assert len(plan['overlap_flags']) == 2
+        return plan
 
     with monkeypatch.context() as guard:
         guard.setattr(generation_reconciliation, 'read_selection', capture)
@@ -1037,7 +1043,7 @@ def test_verified_job_persists_links_and_previews_selection_without_writing(stri
     assert saved['validation']['weekly_rounds']['decision'] == 'proven'
     before = h.snapshot(workspace)
     assert h.client('staff').post(path, json=payload).status_code == 403
-    with detached_selection(monkeypatch) as readers:
+    with detached_selection(monkeypatch, preview=True) as readers:
         preview = h.client('coordinator').post(path, json=payload)
         assert readers
     assert preview.status_code == 200, preview.text

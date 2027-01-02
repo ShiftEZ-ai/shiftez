@@ -1,10 +1,11 @@
 import {command,get,sessionChanged} from './api.js';
-import {area,button,el,formDialog,labelOf,note,notify,readFailed,select,statusBadge,table} from './dom.js';
+import {CAPABILITY,area,button,el,formDialog,labelOf,note,notify,readFailed,select,statusBadge,table} from './dom.js';
 import {skeleton} from './loading.js';
 import {dockPanel} from './side_panel.js';
+import {compensationSummary} from './mandatory_compensation.js';
 import {recordText} from './record_text.js';
 import type {Context} from './forms.js';
-import type {AssignmentTypeInput,RequirementSegment} from './generated.js';
+import type {AssignmentTypeInput,MandatoryCompensation,RequirementSegment} from './generated.js';
 
 type PendingStaffing={
   proposal:{id:string;revision:number;reason:string};
@@ -43,6 +44,7 @@ function reviewChange(ctx:Context,entry:PendingStaffing){
   const names=new Map(Object.values(ctx.catalogues).flat().map(row=>[row.id,labelOf(row)]));
   const name=(id:string)=>names.get(id);
   const describe=(key:string,value:unknown)=>{
+    if(key==='mandatory_compensation')return compensationSummary(value as MandatoryCompensation|null,name);
     if(key==='requirements'){
       const segments=(value||[]) as RequirementSegment[];
       return segments.length?el('ul',{},...segments.map(segment=>{
@@ -67,7 +69,8 @@ function reviewChange(ctx:Context,entry:PendingStaffing){
       const choice=select('Decision',options,'',true,'Choose a decision');
       form.append(el('p',{class:'span-2'},'Proposed reason: ',entry.proposal.reason),
         el('div',{class:'span-2'},table(['Change','Current','Proposed'],
-          staffingChanges(entry.current,entry.proposed).map(change=>[
+          staffingChanges(entry.current,entry.proposed)
+            .filter(change=>change.key!=='mandatory_compensation'||ctx.permits(CAPABILITY.PUBLICATIONS_READ_TEAM)).map(change=>[
             change.key.replaceAll('_',' ').replace(/^./,c=>c.toUpperCase()),
             describe(change.key,change.current),describe(change.key,change.proposed)]))),
         ...(entry.may_approve?[]:[note('Another authorised person must approve this staffing change.','warning')]),

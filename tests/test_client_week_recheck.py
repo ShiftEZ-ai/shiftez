@@ -18,6 +18,7 @@ def recheck(client_modules, **scenario):
         r'\n(const issuesDraft = .*?\nfunction autoCheck\(.*?\n\})\n',
         r'\n(const jobsOf = .*?;\nconst confirmedJobs = .*?;)\n',
         r'\n(async function readJobs\(.*?\n\})\n',
+        r'\n(function plannerFieldBusy\(.*?\n\})\n',
     ))
     mounted = cut(app,
                   r'\n +(const d = draftData;.*?autoCheck\(d, check\);\n +\}\)\);)')

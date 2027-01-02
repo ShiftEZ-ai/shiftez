@@ -247,7 +247,7 @@ globalThis.fetch=(path,opts)=>{
 };
 const f=await import(FORMS_URI);
 const dp=await import(DATE_URI);
-const c={...ctx,catalogues:{categories:[],people:[],services:[],locations:[],assignment_types:[],programmes:[],cohorts:[],rotation_types:[],capabilities:[],date_sets:[],policies:[],tags:[]}};
+const c={...ctx,catalogues:{categories:[],people:[],services:[],locations:[],assignment_types:[],programmes:[],cohorts:[],rotation_types:[],capabilities:[],date_sets:[{id:'10000000-0000-4000-8000-000000000001',name:'Shared dates'}],policies:[],tags:[]}};
 
 // 1. Default quota proposal leaves partial-period basis & weekdays optional and omitted when blank.
 await f.policyForm(c,'',{kind:'block_quota',starts_on:'2026-10-01',rule:{kind:'block_quota',metric:'duties',comparison:'maximum',amount:6,starts_on:'2026-10-01',ends_on:'2026-11-01',window_alignment:'calendar_week'}});
@@ -275,7 +275,13 @@ const prefilledBasis=basis2.value;
 dlg2.querySelectorAll('button').find(b=>b.textContent==='Check against rotas').click();
 await settle();
 const fullDef=checked.at(-1);
-console.log(JSON.stringify({optionalFlags,quotaText,blankDef,prefilledBasis,fullDef,failures}));process.exit(0);
+const relief=dlg2.querySelectorAll('select').find(s=>s.attrs.name==='Regular workload exemption dates');
+basis2.value='department_days';basis2.dispatchEvent(new Event('change',{bubbles:true}));
+relief.value='10000000-0000-4000-8000-000000000001';relief.dispatchEvent(new Event('change',{bubbles:true}));
+dlg2.querySelectorAll('button').find(b=>b.textContent==='Check against rotas').click();
+await settle();
+const relieved=checked.at(-1);
+console.log(JSON.stringify({optionalFlags,quotaText,blankDef,prefilledBasis,fullDef,relieved,failures}));process.exit(0);
 """)
     assert got['failures'] == [], got
     assert got['optionalFlags'] == {'basisReq': False, 'boundsReq': False, 'modeReq': False}
@@ -293,6 +299,9 @@ console.log(JSON.stringify({optionalFlags,quotaText,blankDef,prefilledBasis,full
     parsed = PolicyDefinition.model_validate(got['fullDef'])
     assert parsed.rule.proration_basis == 'eligible_duty_days'
     assert parsed.rule.proration_weekdays == [0, 3]
+    assert 'relief_date_set_id' not in got['blankDef']['rule']
+    assert 'relief_date_set_id' not in got['fullDef']['rule']
+    assert PolicyDefinition.model_validate(got['relieved']).rule.relief_date_set_id == '10000000-0000-4000-8000-000000000001'
 
 
 def test_goal_builder_exclude_fixed_alternation_tolerance_and_share_distribution(client_modules):

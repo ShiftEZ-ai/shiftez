@@ -1,16 +1,17 @@
 /** The new Schedule beside today's: the page (app.ts schedulePage) keeps its loading, checks, permissions and commands;
  *  this gives it the tabs and settings of its views and the look its grids are drawn in. Loaded only while
  *  `workbenchOn('schedule')`, so today's page stays as fast as it is. */
-import {nameByShown,el,plural} from './dom.js';
+import {nameByShown,el,legendMark,plural} from './dom.js';
 import {onSessionReset} from './api.js';
 import {collapsed,weekView,type GridLook} from './planner_week.js';
 import {benchView,choosePlace,patchPeopleBench,peopleBench} from './wb_bench.js';
 import {band,HEAD_ICON,hourIcon,iconTile,summaryNodes} from './wb_grid.js';
 import {STATUS_FILTERS,wbDim} from './wb_dims.js';
+import {STATUS_OF_PERSON} from './wb_dim_defs.js';
 import {PageView,type PageState} from './wb_page.js';
 import {filteredStrip,viewTabs,viewTools} from './wb_tabs.js';
 export {showAll} from './wb_tabs.js';
-import {settingsPanel,type SettingsHost} from './wb_settings.js';
+import {openSettings,settingsPanel,type SettingsHost} from './wb_settings.js';
 import {scheduleStore} from './wb_store.js';
 import {wbIcon} from './wb_icons.js';
 import {dayNumber,weekdayName} from './schedule_layout.js';
@@ -33,11 +34,11 @@ export const openPage=()=>page;
 function firstView(store:ReturnType<typeof scheduleStore>,state:PageState,redraw:()=>void){let settling=true;
   return {mine:new PageView(store,state,()=>{if(!settling)redraw();}),settled:()=>{settling=false;}};}
 /** The open view, read once a visit: the address (`asked`) names it, or what was left open, or a default. */
-export async function openSchedule(o:{planner:boolean;asked:string;state:PageState;redraw:()=>void;/** What the address shows beside the view; `layout`: its own layout and period too. */address:(layout:boolean)=>void;
+export async function openSchedule(o:{planner:boolean;asked:string;/** The department's services, for a view of each that has several (ready_views.ts). */services:readonly {id:string;name:string}[];state:PageState;redraw:()=>void;/** What the address shows beside the view; `layout`: its own layout and period too. */address:(layout:boolean)=>void;
   /** This draw has the open view, with what its address asks for. */visited:boolean;/** The address names what must be seen (PageView.settle). `session`: one session, shown in the link's own layout. */link:{reveal:boolean;session:boolean}|null;/** The address cleared the search (PageView.settle). */cleared:boolean}):Promise<PageView>{
   if(page&&o.visited){page.settle();return page;}
   const later=!!opening;
-  opening??=(async()=>{const store=scheduleStore({planner:o.planner,asked:o.asked}),its=session;
+  opening??=(async()=>{const store=scheduleStore({planner:o.planner,asked:o.asked,services:o.services,overtime:(m=>m.on?m.short:'')(legendMark('ot'))}),its=session;
     await store.ready;
     // Loading saved views may change the open view. Attach the redraw listener only after that initial state is ready,
     // so the first settlement is folded into this render instead of starting an unguarded second render.
@@ -51,6 +52,8 @@ export async function openSchedule(o:{planner:boolean;asked:string;state:PageSta
   if(later){if(o.asked)await it.visit(o.asked,()=>o.address(false),o.link);else{o.address(true);it.settle(false,undefined,o.link,o.cleared);}}
   return it;
 }
+/** The grid and Month both put the leave count in the day heading. */
+export const showsAwayCount=(v:ScheduleView)=>v.layers.leave&&v.head.away;
 /** A day with far fewer sessions than the busiest is half as wide, so the busy days have room for names. */
 const QUIET_DAY=.25;
 const gridLook=(b:Board|null):GridLook=>{
@@ -65,6 +68,7 @@ const gridLook=(b:Board|null):GridLook=>{
     folded:()=>page?.keep(),
     groups:sessions=>b?b.dims.groups(sessions).map(g=>g.name):null,
     hides:name=>{const by=b?.view.group;return !!b&&!!by&&by!=='none'&&b.view.hiddenGroups.some(k=>b.dims.name(by,k)===name);},
+    leaves:(s,p)=>!!b&&!!lacksSign(b.view)?.(s,p),
     teamRows:()=>b?.view.teamRows,
     rows:(x,y)=>{if(!b?.view.sort.length)return 0;
       // A row stands where its first session would by the same sort: its worst, its emptiest, its earliest.
@@ -79,11 +83,12 @@ const gridLook=(b:Board|null):GridLook=>{
     day:(head,day)=>{
       const top=head.querySelector<HTMLElement>('.wk-day-top');if(!top)return;
       if(b&&!(b.view.head.wish&&b.view.layers.wishes))top.querySelector('.wk-wish')?.remove();
-      if(!b||!b.view.head.away||!b.view.layers.leave)return;
+      if(!b||!showsAwayCount(b.view))return;
       if(away===undefined)away=b.away?.()??null;
       // Read beside the page: a failed read is said once, by the people panel's own leave.
       void away?.then(n=>{const count=n.get(day);if(count)top.append(el('span',{class:'wg-away',role:'img','aria-label':`${count} away`,'data-tip':`${count} away`},wbIcon('palmtree',12),String(count)));},()=>{});},
     tint:b?(s,p)=>b.dims.tint(s,p):undefined,
+    load:b?{form:b.view.totalForm,number:b.view.totalNumber,...(page?{open:()=>{if(page)openSettings(page.store,'totals');}}:{})}:undefined,
     table:b?{band,
       everyone:()=>(!b.view.hideEmpty||!!b.view.search)&&!b.view.filter?.conditions.length&&!b.view.status.length,leave:()=>b.view.layers.leave,
       day:(head,day,n,narrow)=>{
@@ -93,8 +98,11 @@ const gridLook=(b:Board|null):GridLook=>{
           n?.need&&h.count?el('span',{class:'wk-cov'},`${n.have}/${n.need}`):null,n?.waiting);
         head.classList.toggle('wg-narrow',narrow);head.append(top,...(bar?[bar]:[]));if(!narrow)look.day!(head,day);},
       chip:(chip,s,timed)=>{const at=b.dims.clock(s);
-        chip.prepend(wbIcon(b.dims.icon('type',String(s.assignment_type_id))||hourIcon(Number(at.slice(0,2))),12));
-        if(!timed&&b.view.rowHead.time){chip.append(el('span',{class:'wg-at'},at.replace(':00','')));chip.classList.toggle('wg-long',!at.endsWith(':00'));}},
+        // Overtime and team lead take the room of the duty's picture, so they cover neither its code nor its time; both of them may take a second line.
+        const marks=chip.querySelectorAll(':scope>:is(.wk-tag.lead,.wk-tag.ot)');chip.classList.toggle('wg-two',marks.length>1);
+        if(!marks.length)chip.prepend(wbIcon(b.dims.icon('type',String(s.assignment_type_id))||hourIcon(Number(at.slice(0,2))),12));
+        if(!timed&&b.view.rowHead.time){chip.append(el('span',{class:'wg-at'},at.replace(':00','')));chip.classList.toggle('wg-long',!at.endsWith(':00'));}
+        chip.append(...marks);},
       people:b.dims.comparePeople,
     }:undefined,
     list:b?.view.layout==='list'?(columns,sessions)=>listLook(b,columns,sessions):undefined,
@@ -167,10 +175,22 @@ export function keptSessions<T>(b:Board,list:T[]):T[]{
   return (list as Row[]).filter(s=>(!quick.status.length||(v.statusMatch==='all'?v.status.every(k=>b.dims.keepsStatus(s,k)):v.status.some(k=>b.dims.keepsStatus(s,k))))
     &&(by==='none'||!v.hiddenGroups.length||b.dims.sessionKeys(by,s).some(k=>!v.hiddenGroups.includes(k)))) as T[];
 }
+/** Where rows are people: the duties its quick filters for a person (Overtime, Team lead) do not hold of. Any of several filters, one
+ *  of them about the session itself, keeps the session with everybody on it. */
+function lacksSign(v:ScheduleView):((s:Row,p:Row)=>boolean)|null{
+  const signs=v.status.map(k=>STATUS_OF_PERSON[k]),asked=signs.filter(k=>!!k),all=v.statusMatch==='all';
+  return v.rows!=='person'||!['people','grid'].includes(v.layout)||!asked.length||!all&&asked.length<signs.length?null:(_,p)=>!(all?asked.every(k=>p[k!]):asked.some(k=>p[k!]));
+}
 /** Whom the view hides on a session it keeps: whoever is only in groups it hides, where each group has its own people (People,
- *  Grid). The other layouts name everybody on a session. */
-export const hidesPeople=({view:v,dims}:Board):((s:Row,p:Row)=>boolean)|null=>v.group!=='none'&&v.hiddenGroups.length&&wbDim(v.group).person&&['people','grid'].includes(v.layout)
-  ?(s,p)=>{const own=dims.keys(v.group as WbDim,s,p);return own.length>0&&own.every(k=>v.hiddenGroups.includes(k));}:null;
+ *  Grid), and whoever lacks what it asks of a person (lacksSign). The other
+ *  layouts name everybody on a session. */
+export function hidesPeople({view:v,dims}:Board):((s:Row,p:Row)=>boolean)|null{
+  const grouped=v.group!=='none'&&v.hiddenGroups.length>0&&wbDim(v.group).person&&['people','grid'].includes(v.layout);
+  const lacks=lacksSign(v);
+  return !grouped&&!lacks?null:(s,p)=>{
+    if(lacks?.(s,p))return true;
+    if(!grouped)return false;const own=dims.keys(v.group as WbDim,s,p);return own.length>0&&own.every(k=>v.hiddenGroups.includes(k));};
+}
 /** The one quick filter no sheet names (it says that somebody on it is on leave), and the groups named by their kind alone. */
 const UNSAID='away',PRIVATE:readonly string[]=['tag','team','person','status'];
 /** What `keptSessions` leaves out, as an export names it. `said`: the quick filters the page's own filter names. A hidden

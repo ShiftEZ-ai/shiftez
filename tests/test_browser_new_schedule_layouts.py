@@ -252,7 +252,10 @@ def test_a_month_and_a_coverage_offer_what_the_week_does(browser, live_server, h
         page.keyboard.press('Escape')
         expect(menu).to_have_count(0)
         # A published day around the draft is grey and read-only.
-        expect(page.locator('.wl-day.wl-ctx .wl-line.wl-ctx').first).to_be_visible()
+        published = page.locator('.wl-day.wl-ctx .wl-line.wl-ctx').first
+        expect(published).to_be_visible()
+        # The menu for the read-only line still follows its content.
+        expect(published.locator(':scope > * + .pchip-more')).to_have_count(1)
         # The session's card names when, where and the rules; a modifier adds the session to the selection.
         page.mouse.move(2, 2)
         line.hover()

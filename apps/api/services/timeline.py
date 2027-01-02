@@ -17,7 +17,7 @@ from packages.contracts import schemas as s
 from packages.domain import conditions
 from packages.domain.recurrence import inactive
 from packages.domain.time import aware, local_midnight
-from packages.domain.validation import _qualification_key, effective_type_definition, evaluate, index_person_rows, qualified
+from packages.domain.validation import effective_type_definition, evaluate, index_person_rows, qualified
 from . import bulk_selection, former_staff, leave_types, training
 from .leave_disclosure import availability_kind, leave_wording
 from .schedule_view import staff_rows, staff_safe_findings
@@ -367,27 +367,22 @@ def _people(db, actor, data, start, end, person_ids, q, collection_filter, led, 
 
 
 def _evaluate_rota_eligibility(data, person_ids):
-    """Evaluate each requested person against the rota's own active sessions once per qualification key."""
+    """Reuse qualification between changes in each person's dated facts for this read only."""
     focus_ids = set(data.get("focus_ids", ()))
     sessions = [shift for shift in data.get("shifts", ())
                 if shift["id"] in focus_ids and not inactive(shift)]
     result = {person_id: None if not sessions else False for person_id in person_ids}
     if not sessions or not person_ids:
         return result, len(sessions)
-    context = {**data,
-               "_person_rows": data.get("_person_rows") or index_person_rows(data),
-               "_qualification_cache": data.get("_qualification_cache") or {},
-               "_categories_cache": data.get("_categories_cache") or {},
-               "_capabilities_cache": data.get("_capabilities_cache") or {}}
+    context = conditions.EvaluationSnapshot(data)
+    context.update(_person_rows=data.get("_person_rows") or index_person_rows(data),
+                   _qualification_cache={}, _qualification_failures_cache=None,
+                   _person_dates_cache={} if len(sessions) > 1 else None,
+                   _categories_cache={}, _capabilities_cache={})
     prepared = [(shift, aware(shift["start"]), aware(shift["end"]), effective_type_definition(context, shift))
                 for shift in sessions]
     for person_id in person_ids:
-        seen = set()
         for shift, start, end, definition in prepared:
-            signature = _qualification_key(context, person_id, shift, definition, start, end)
-            if signature in seen:
-                continue
-            seen.add(signature)
             if qualified(context, person_id, shift, definition, start, end):
                 result[person_id] = True
                 break

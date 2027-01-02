@@ -814,6 +814,7 @@ class PrepareCandidateEvidence:
                     self.points_by_person[pid] = _qualification_points(data, pid, self.dates_cache)
         # Intern identical mandatory restriction policy lists across shifts so blocking_restrictions reuses its index.
         self._restriction_lists = {}
+        self._frozen_prefixes = {}
 
     def intern_restrictions(self, policies):
         key = tuple(id(p) for p in policies)
@@ -852,6 +853,7 @@ class PrepareCandidateEvidence:
         policy_source_id = self.policy_source_id
         qualification_cache = self.qualification_cache
         failures_cache = self.failures_cache
+        frozen_prefixes = self._frozen_prefixes
         dates_cache = self.dates_cache
         people = self.people
         duty_cats = self.duty_cats
@@ -909,6 +911,7 @@ class PrepareCandidateEvidence:
             return result_filter
 
         def evaluate(evidence_data, person_id, restriction_filter=None):
+            prefix = ()
             entry_key = (sid, person_id, a, b)
             if evidence_cache is not None:
                 bucket = evidence_cache.get(policy_source_id)
@@ -938,6 +941,9 @@ class PrepareCandidateEvidence:
                                 duty_cats, duty_progs,
                                 tuple(qualification_failures(evidence_data, person_id, shift, definition, a, b)),
                             )
+                        else:
+                            # Only retain frozen prefixes for intervals that actually recur.
+                            prefix = entry[2]
                         cached = entry[2]
                         reasons = list(cached) if cached else []
                 if reasons is None:
@@ -988,7 +994,19 @@ class PrepareCandidateEvidence:
                     # Keep policy_source beside its id to prevent stale address reuse.
                     bucket = (policy_source, {})
                     evidence_cache[policy_source_id] = bucket
-                bucket[1][entry_key] = _freeze_reasons(reasons)
+                if not reasons:
+                    frozen = ()
+                elif prefix:
+                    key = id(prefix)
+                    pair = frozen_prefixes.get(key)
+                    if pair is None or pair[0] is not prefix:
+                        pair = frozen_prefixes[key] = (prefix, _freeze_reasons(prefix))
+                    frozen = pair[1]
+                    if len(reasons) > len(prefix):
+                        frozen += _freeze_reasons(reasons[len(prefix):])
+                else:
+                    frozen = _freeze_reasons(reasons)
+                bucket[1][entry_key] = frozen
             return result
 
         return evaluate

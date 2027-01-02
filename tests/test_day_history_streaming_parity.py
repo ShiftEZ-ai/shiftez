@@ -3,7 +3,8 @@ import copy
 import json
 import random
 import tracemalloc
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
+from types import SimpleNamespace
 from urllib.parse import quote
 from zoneinfo import ZoneInfo
 
@@ -73,6 +74,46 @@ def bulk_of_day(db, actor, workspace_id, day):
                     'id': key, 'start': row['start'], 'end': row['end'], 'assignment_type_id': row.get('assignment_type_id'),
                     'location_id': row.get('location_id'), 'service_ids': row.get('service_ids') or []}})
     return {'day': day.isoformat(), 'entries': entries, 'partial': len(steps) == 60}
+
+
+@pytest.mark.parametrize('carried, edits', [(1, 1), (96, 60)])
+def test_day_history_skips_unchanged_rows_shared_by_compact_edits(monkeypatch, carried, edits):
+    """Compact edits reuse the same row for unchanged sessions. Whole copies supply independent rows."""
+    db = SimpleNamespace(get=lambda *_: SimpleNamespace(timezone='Europe/Copenhagen'))
+    actor = SimpleNamespace(organisation_id='org')
+    day, next_day = date(2026, 10, 25), date(2026, 10, 26)
+
+    def session(key):
+        return {'id': key, 'start': '2026-10-24T22:30:00Z', 'end': '2026-10-25T02:30:00Z'}
+
+    unchanged = {str(i): session(str(i)) for i in range(carried)}
+    before = {**unchanged, 'move': session('move'), 'remove': session('remove'), 'copy': session('copy'),
+              'staff': {**session('staff'), 'participants': [{'person_id': 'hidden'}]}}
+    after = {**unchanged, 'move': {**session('move'), 'start': '2026-10-25T23:30:00Z', 'end': '2026-10-26T02:30:00Z'},
+             'add': session('add'), 'copy': session('copy'), 'staff': session('staff')}
+    steps = [('Edit', before, after)] + [('Elsewhere', before.copy(), before) for _ in range(edits - 1)]
+    original = copy.deepcopy(steps)
+
+    def selected(*_):
+        return steps, {}, lambda change, changes: {'reason': change, 'changes': changes}
+
+    monkeypatch.setattr(f'{__name__}.bulk_edits', selected)
+    monkeypatch.setattr(session_history, 'edits', selected)
+    expected = [bulk_of_day(db, actor, 'rota', d) for d in (day, next_day)]
+    compared, words = [], session_history.words
+
+    def counted(old, new, people):
+        compared.append((old or new)['id'])
+        return words(old, new, people)
+
+    monkeypatch.setattr(session_history, 'words', counted)
+    shown, moved = [session_history.of_day(db, actor, 'rota', d) for d in (day, next_day)]
+    assert json.dumps([shown, moved]) == json.dumps(expected)
+    assert [entry['changes'] for entry in shown['entries']] == [
+        ['Session created'], ['Time changed'], ['Session removed'], ['Removed Unknown']]
+    assert [entry['changes'] for entry in moved['entries']] == [['Time changed']]
+    assert compared == ['add', 'copy', 'move', 'remove', 'staff', 'move']
+    assert steps == original
 
 
 def day_path(workspace, day):

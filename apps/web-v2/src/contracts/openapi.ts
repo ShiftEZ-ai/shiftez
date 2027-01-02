@@ -221,6 +221,7 @@ export type LeaveImpactFinding = { "area": "cover" | "supervision" | "unavailabl
 export type LeaveImportLine = { "end": string; "leave_type_id": string; "person_id": string; "start": string; };
 export type LeaveQuotaChange = { "after": LeaveQuotaValue | null; "before": LeaveQuotaValue | null; "comparison": "minimum" | "maximum" | "target"; "ends_on": string; "metric": "duties" | "session_units" | "scheduled_hours" | "reserved_hours" | "workload_credit" | "training_credit" | "lead_turns" | "weekends"; "person_id": string; "starts_on": string; };
 export type LeaveQuotaValue = { "actual": number; "amount": number; "status": string; };
+export type LeaveReturnLine = { "action": "amend" | "withdraw"; "first": string; "last": string; "leave_type": string; "new_first"?: string | null; "new_last"?: string | null; "new_type"?: string | null; "row": number; "staff_number": string; };
 export type LeaveSimulation = { "after": Array<LeaveImpactFinding>; "before": Array<LeaveImpactFinding>; "counts_as_unavailable": boolean; "quota_changes": Array<LeaveQuotaChange>; "quotas_complete": boolean; "rules_note"?: string | null; };
 export type LeaveSimulationInput = { "end": string; "kind": "recorded_leave" | "actual_absence"; "leave_type_id": string; "person_ids": Array<string>; "start": string; };
 export type LineNumber = { "level"?: "mandatory" | "critical" | "high" | "medium" | "low" | "off" | null; "value"?: number | null; };
@@ -370,6 +371,12 @@ export type ReleaseItem = { "kind": "new" | "improved" | "fixed" | "security"; "
 export type ReleaseList = { "can_manage": boolean; "releases": Array<ReleaseNoteEntry>; "version": string; };
 export type ReleaseNoteEntry = { "id": string; "items": Array<ReleaseItem>; "published_at": string | null; "revision": number; "summary": string; "title": string; "upcoming": boolean; "updated_at": string; "version": string; };
 export type ReleaseNoteInput = { "expected_revision"?: number | null; "items"?: Array<ReleaseItem>; "published": boolean; "summary"?: string; "title": string; };
+export type RequestFileItem = { "item_kind": "request.create" | "wish.create" | "availability_pattern.propose"; "payload": RequestFileRequest | RequestFileWish | RequestFilePattern; };
+export type RequestFilePattern = { "end_time": string; "ends_on": string; "import_row_no": number; "person_id": string; "start_time": string; "starts_on": string; "weekdays": Array<number>; };
+export type RequestFileRequest = { "end": string; "import_row_no": number; "kind": "leave" | "clinic_change" | "meeting" | "administrative"; "leave_type_id": string | null; "person_id": string; "start": string; };
+export type RequestFileReview = { "rows": Array<RequestFileRow>; "timezone": string; };
+export type RequestFileRow = { "fingerprint"?: string | null; "item"?: RequestFileItem | null; "leave_type"?: string | null; "person"?: string | null; "problem"?: string | null; "row": number; };
+export type RequestFileWish = { "first_day": string; "import_row_no": number; "kind": "prefer_on" | "prefer_off"; "last_day": string; "person_id": string; "points": number; };
 export type RequestHistoryItem = { "action": string; "actor": string; "actor_person_id"?: string | null; "at": string; "leave_balance_overdrawn"?: boolean; "reason": string; "self_approved"?: boolean; };
 export type RequestImpact = { "day": string; "publication_id": string; "type": string; };
 export type RequestImpactDuty = { "assignment_id": string; "day": string; "end": string; "publication_id"?: string | null; "rota_name"?: string | null; "start": string; "status": string; "type": string; "workspace_id"?: string | null; };
@@ -672,10 +679,16 @@ export interface ApiPaths {
     POST: { parameters: Array<{ [key: string]: unknown; }>; request: undefined; response: HTTPValidationError; };
   };
   "/api/bulk/leave-file": {
-    POST: { parameters: Array<{ [key: string]: unknown; }>; request: undefined; response: undefined; };
+    POST: { parameters: Array<{ [key: string]: unknown; }>; request: undefined; response: HTTPValidationError; };
+  };
+  "/api/bulk/leave-file/changes": {
+    POST: { parameters: Array<{ [key: string]: unknown; }>; request: Array<LeaveReturnLine>; response: HTTPValidationError; };
   };
   "/api/bulk/leave-file/check": {
     POST: { parameters: Array<{ [key: string]: unknown; }>; request: Array<LeaveImportLine>; response: HTTPValidationError; };
+  };
+  "/api/bulk/request-file": {
+    POST: { parameters: Array<{ [key: string]: unknown; }>; request: undefined; response: RequestFileReview; };
   };
   "/api/bulk/resolve": {
     POST: { parameters: Array<{ [key: string]: unknown; }>; request: BulkSelection; response: HTTPValidationError; };

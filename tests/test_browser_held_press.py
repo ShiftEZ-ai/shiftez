@@ -1135,15 +1135,15 @@ def test_an_answer_that_waits_for_a_held_button_never_comes_back_over_a_refusal(
             reply = route_fetch(route)
             route.fulfill(response=reply, json={**reply.json(), 'review_refresh_in_ms': 1000})
         page.route(HOME, home)
-        # Only advance the delegation clock after the press starts. The interval includes transit and page setup.
-        page.clock.set_fixed_time(page.evaluate('new Date().toISOString()'))
+        # Stop both clocks before dispatch. Only step through animation frames when no request is outstanding.
+        pause_clock(page, 0)
         page.reload()
-        home_drawn(page, second)
+        reads_settled_in_press(page)
+        wait_until(page, lambda: needs.get_by_text('A required notice', exact=True).count() or step_clock(page), 'the notice was never drawn')
         expect(needs).to_contain_text('A required notice')
         button = page.get_by_role('button', name='I acknowledge: A required notice', exact=True)
         button.evaluate("n => {window.clicks = 0; n.addEventListener('click', e => {window.clicks++; e.stopImmediatePropagation();}, true);}")
         press = Press(page, pointer, button)
-        pause_clock(page)
         for count in (2, 3):  # the good one, then the refused one, while the button is held
             wait_until(page, lambda: len(reads) >= count or page.clock.run_for(100), 'the card never read itself again')
             if count == 2:

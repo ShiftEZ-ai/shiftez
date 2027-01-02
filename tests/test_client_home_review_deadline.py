@@ -14,10 +14,13 @@ import {mock} from 'node:test';
 globalThis.MutationObserver = class { observe(){} disconnect(){} };
 const start = Date.parse('2026-10-15T09:00:00Z');
 mock.timers.enable({apis:['Date','setTimeout','setInterval'], now:start});
+const wall = Date.now;
+let adjustment = 0, elapsed = 0;
+Date.now = () => wall() + adjustment;
+performance.now = () => elapsed;
 const now = () => Date.now() - start;
-performance.now = now;
 const flush = () => new Promise(done => setImmediate(done));
-const tick = async ms => { mock.timers.tick(ms); await flush(); };
+const tick = async ms => { elapsed += ms; mock.timers.tick(ms); await flush(); };
 const visibility = new EventTarget();
 document.addEventListener = visibility.addEventListener.bind(visibility);
 document.removeEventListener = visibility.removeEventListener.bind(visibility);
@@ -106,7 +109,7 @@ def test_expired_opening_reply_is_never_published(client_modules, source):
     run_home(client_modules, f"const source = {json.dumps(source)};" + r"""
 if (source === 'startup') {
   globalThis.rotaEarly = {cookies:'',taken:false,replies:new Map([[path,
-    {reply:Promise.resolve(json(timed(review))),at:start,answered:start+800,stop:new AbortController()}]])};
+    {reply:Promise.resolve(json(timed(review))),at:start,monotonic:0,answered:start+800,stop:new AbortController()}]])};
 } else if (source === 'mount') {
   await open(false);
 } else if (source === 'ahead') {
@@ -223,8 +226,9 @@ assert.equal(requests.length,3);
 """)
 
 
-def test_slow_background_patch_cannot_inherit_a_review_without_its_timer(client_modules):
-    run_home(client_modules, r"""
+@pytest.mark.parametrize('change', ['deadline', 'revocation'])
+def test_slow_background_patch_cannot_inherit_an_older_review(client_modules, change):
+    run_home(client_modules, f"const change = {json.dumps(change)};" + r"""
 const classes = Object.getOwnPropertyDescriptor(N.prototype,'classList').get;
 Object.defineProperty(N.prototype,'classList',{get(){
   const list = classes.call(this);
@@ -235,8 +239,9 @@ Object.defineProperty(N.prototype,'childNodes',{get(){return this.kids;}});
 Object.defineProperty(N.prototype,'outerHTML',{get(){return this.className+' '+this.textContent;}});
 await open();
 notices([]);
-await answer({...review,review_refresh_in_ms:10000});
+await answer(change === 'deadline' ? {...review,review_refresh_in_ms:10000} : review);
 assert.deepEqual(shown(),active);
+if (change === 'revocation') api.forgetReads(new Set(['workspace']));
 const fetchNow = globalThis.fetch;
 globalThis.fetch = (url,opts) => url.startsWith('/api/home/rotas?') ? new Promise(()=>{}) : fetchNow(url,opts);
 const fresh = document.createElement('main');
@@ -252,4 +257,152 @@ assert.deepEqual(shown(),waiting);
 assert.equal(requests.length,2);
 await answer(empty);
 assert.deepEqual(shown(),clear);
+""")
+
+
+@pytest.mark.parametrize('source', ['badge', 'ahead', 'refresh', 'mount'])
+def test_delegation_change_does_not_share_an_older_home_read(client_modules, source):
+    run_home(client_modules, f"const source = {json.dumps(source)};" + r"""
+if (source === 'ahead') api.readPageAhead([path]);
+if (source === 'mount') await open(false);
+const badge = api.background(path).then(r=>home.reviewAttention(r)?.count,()=>undefined);
+assert.equal(requests.length,1);
+if (source === 'mount') await answer(review);
+await tick(100);
+// A foreign delegation pulse off Home forgets reads even if no current page needs a redraw.
+// A full refresh additionally clears in-flight reads. Both must retire the older badge answer.
+api.forgetReads(new Set(['access','workspace']));
+if (source === 'refresh') api.readAfresh();
+if (source === 'mount') mount();
+else {
+  api.leavePage();
+  await api.keptReads(()=>open(),()=>{});
+}
+assert.deepEqual(requests.map(r=>r.at),[0,100]);
+assert.deepEqual(shown(),waiting);
+if (source === 'ahead') {
+  requests[0].answer(review);
+  await flush();
+  assert.deepEqual(shown(),waiting);
+  // Completing the first request cannot remove the pending replacement.
+  void api.background(path).catch(()=>{});
+}
+await answer({error:{code:'FORBIDDEN',message:'Forbidden'}},403);
+if (source !== 'mount') {
+  requests[0].answer(review);
+  assert.equal(await badge,undefined);
+}
+await tick(60000);
+wake();
+assert.deepEqual(shown(),waiting);
+assert.ok(!counts.includes(1));
+assert.match(needs().textContent,/Not available for your role/);
+assert.equal(requests.length,2);
+""")
+
+
+def test_home_read_sharing_survives_unrelated_changes(client_modules):
+    run_home(client_modules, r"""
+const badge = api.background(path);
+api.forgetReads(new Set(['inbox']));
+api.readPageAhead([path]);
+await open();
+const next = api.get(path,{fresh:true});
+await answer(review);
+assert.equal(home.reviewAttention(await badge).count,1);
+assert.equal(await badge,await next);
+assert.deepEqual(shown(),active);
+assert.equal(requests.length,1);
+""")
+
+
+@pytest.mark.parametrize('source', ['transit', 'startup', 'callback', 'hidden'])
+def test_clock_rollback_cannot_extend_a_review(client_modules, source):
+    run_home(client_modules, f"const source = {json.dumps(source)};" + r"""
+let badge;
+if (source === 'startup') {
+  globalThis.rotaEarly = {cookies:'',taken:false,replies:new Map([[path,
+    {reply:Promise.resolve(json(timed(review))),at:start,monotonic:0,answered:start+800,stop:new AbortController()}]])};
+} else {
+  badge = api.background(path);
+  await open();
+}
+await tick(800);
+if (source === 'transit' || source === 'startup') adjustment -= 60000;
+if (source === 'startup') await open();
+else await answer(timed(review));
+assert.deepEqual(shown(),active);
+if (source === 'callback' || source === 'hidden') adjustment -= 60000;
+if (source === 'hidden') document.hidden = true;
+await tick(1199);
+assert.deepEqual(shown(),active);
+await tick(1);
+assert.deepEqual(shown(),waiting);
+if (badge) assert.equal(home.reviewAttention(await badge),undefined);
+if (source === 'hidden') assert.equal(requests.length,1);
+wake();
+assert.deepEqual(requests.map(r=>r.at),source === 'startup' ? [-58000] : [0,-58000]);
+await answer(empty);
+await tick(60000);
+assert.deepEqual(shown(),clear);
+assert.equal(requests.length,source === 'startup' ? 1 : 2);
+""")
+
+
+def test_schedule_badge_expires_after_leaving_home_without_a_background_poll(client_modules):
+    from .test_client_app_fragments import cut
+
+    source = (client_modules / 'app.js').read_text(encoding='utf-8')
+    setter = cut(source, r'\n((?:let stopReviewBadge[^\n]*\n)?const setScheduleReviews = .*?;)\nlet badgesOwed')
+    sources = cut(source, r'\n(const ROTA_KINDS = .*?;\s*const BADGE_SOURCES = \{.*?\};)\n')
+    load = cut(source, r'\n(async function loadNavBadges\(force.*?\n\})\n')
+    run_home(client_modules, r"""
+const {watchReview,reviewAttention} = home, {REVIEW_SCOPES,background,notReadable} = api;
+const {CAPABILITY} = dom, {me,permits} = ctx, allowed = ()=>false;
+let scheduleReviews = 0, view = 'home', navBadges = {}, badgesLoading = false, badgesOwed = null;
+let badgesLoaded = 0, badgesRun = 0, unreadShown = 0;
+const applyNavBadges = () => {if(counts.at(-1)!==scheduleReviews)counts.push(scheduleReviews);};
+""" + sources + setter + load + r"""
+document.body.append(main);
+await home.homePage(ctx,main,{allowed:()=>false,phone:false,reviewCount:setScheduleReviews});
+await flush();
+await tick(800);
+await answer(timed(review));
+assert.deepEqual(shown(),active);
+api.leavePage();
+main.remove();
+adjustment -= 60000;
+await tick(1199);
+assert.deepEqual(counts,[1]);
+await tick(1);
+assert.deepEqual(counts,[1,0]);
+assert.equal(requests.length,1);
+// Another badge read with the same count owns its own deadline, including a device sleep.
+view = 'people';
+const badges = () => loadNavBadges(true,[],new Set(['access']));
+for (let i=0;i<2;i++) {
+  const read = badges();
+  await answer(timed(review));
+  await read;
+  await tick(1000);
+}
+assert.deepEqual(counts,[1,0,1]);
+adjustment += 1000;
+wake();
+assert.deepEqual(counts,[1,0,1,0]);
+assert.equal(requests.length,3);
+const earlier = badges();
+api.forgetReads(new Set(['access']));
+await answer(review);
+await earlier;
+assert.deepEqual(counts,[1,0,1,0]);
+const current = badges();
+await answer(review);
+await current;
+assert.equal(scheduleReviews,1);
+const revoked = badges();
+await answer({error:{code:'FORBIDDEN',message:'Forbidden'}},403);
+await revoked;
+assert.deepEqual(counts,[1,0,1,0,1,0]);
+assert.equal(requests.length,6);
 """)

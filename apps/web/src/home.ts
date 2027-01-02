@@ -12,7 +12,7 @@ import {askWorked} from './page_code.js';
 import {type Context} from './forms.js';
 import {upcoming,upcomingPaths,type DutyCalendar} from './agenda.js';
 import {restNode,weekOf,weeksModel,weeksView,READ_DAYS} from './home_weeks.js';
-import {onSessionReset,get,command,download,sessionChanged,ApiError,pageReadSignal,reviewDeadline} from './api.js';
+import {onSessionReset,get,command,download,sessionChanged,ApiError,pageReadSignal,reviewRemaining} from './api.js';
 import {summaryCheckWords} from './rule_check_api.js';
 import {publishedAbsenceLabel,leaveDates,leaveShown,leaveTypes} from './findings.js';
 import {fixSummaryOf,checkedAgo,couldWords} from './fix_facts.js';
@@ -60,7 +60,7 @@ export interface HomeHooks {
   openNotice?:(n:RuleNotice,all?:RuleNotice[])=>void;
   /** A draft's Fix list: the Planner's panel on a desktop, the page on a phone (FIXLIST-UX). */
   fixList?:(rota:string)=>void;
-  reviewCount:(count:number)=>void;
+  reviewCount:(count:number,data?:HomeData)=>void;
   /** Syncs the shell's setup count with Home's once rotas and deferred counts arrive. */
   setupProgress?:(rotas:number|null,counts:Record<string,number>)=>void;
   /** Home already on screen, when this draw is a background one: it stays until the new cards have answered (patchHome). */
@@ -75,7 +75,30 @@ interface Item {key:string;count:number;classification?:string;rota_id?:string;r
   amendment?:{changes:number;reasons:string[]}}
 type ReviewRota=Omit<HomeRotaRow,'health'|'proposal'>;
 export interface HomeData {attention:Item[];rotas:number|null;review_rotas?:ReviewRota[];my_requests:Row[];recent_changes:Row[];review_refresh_in_ms?:number}
-export const reviewAttention=(data:HomeData)=>(reviewDeadline(data)??Infinity)<=Date.now()?undefined:data.attention.find(i=>i.key==='reviews');
+export const reviewAttention=(data:HomeData)=>(reviewRemaining(data)??Infinity)<=0?undefined:data.attention.find(i=>i.key==='reviews');
+/** A Schedule badge can outlive the page that supplied it. Both withdraw on expiry, but only the visible card
+ *  asks for a replacement. A wake event can arrive before a suspended timer runs. */
+export function watchReview(data:HomeData,withdraw:()=>void,refresh?:()=>void,lifetime?:AbortSignal){
+  if(reviewRemaining(data)===undefined)return;
+  const clock=new AbortController(),{signal}=clock;
+  let timer:number|undefined,expired=false;
+  const stop=()=>{clearTimeout(timer);clock.abort();};
+  const check=()=>{
+    clearTimeout(timer);
+    if(!expired){
+      const left=reviewRemaining(data)!;
+      if(left>0){timer=window.setTimeout(check,Math.min(Math.ceil(left),2**31-1));return;}
+      expired=true;withdraw();
+    }
+    if(refresh&&document.hidden)return;
+    stop();refresh?.();
+  };
+  lifetime?.addEventListener('abort',stop,{once:true,signal});
+  document.addEventListener('visibilitychange',check,{signal});
+  for(const event of ['focus','pageshow'])window.addEventListener(event,check,{signal});
+  check();
+  return stop;
+}
 /** One row of Needs you: a count pill (tone and number), a title, one muted line of context and one action. */
 type Need={tone:BadgeTone;count:number;title:string;context:string;renderContext?:()=>Child[];action:string;go:()=>void;to?:string;/** Shown on a phone too (a person's own published duty, a draft's blocking tasks and open places). */phone?:boolean;/** The server's key (a test and agent hook: data-need) */key?:string;
   /** G-02: several duties under one title, each line with its own action (then the row has none of its own). */items?:NeedItem[]};
@@ -137,14 +160,19 @@ export function patchHome(shown:HTMLElement,fresh:HTMLElement){
   holdPlace(()=>keepFocus(shown,()=>{keepWaiting(shown,fresh);patch(shown,fresh);}));
   if(focused instanceof HTMLElement&&shown.contains(focused)&&document.activeElement===document.body)focused.focus({preventScroll:true});  // moved with its card
 }
+const needsAnswers=new WeakMap<Element,HomeData>();
 /** A part still reading shows what it showed: never a placeholder over content. A card this reader no longer gets is not
  *  in `fresh`, so it goes now. */
 function keepWaiting(shown:HTMLElement,fresh:HTMLElement){
+  // Moving just the contents would lose their timer, or re-publish an answer a live change invalidated.
+  const checkingReviews=[shown,fresh].some(page=>{
+    const card=page.querySelector('.home-needs'),answer=card&&needsAnswers.get(card);
+    return answer&&reviewRemaining(answer)!==undefined;
+  });
   for(const n of fresh.querySelectorAll<HTMLElement>('[data-waiting]')){
     if(n.dataset.part){const old=shown.querySelector(`.${n.dataset.part}`);if(old)n.after(old);continue;}
     const old=shown.querySelector<HTMLElement>(`.${partOf(n)}`);if(!old)continue;
-    // These two cards share the old Needs you timer. Moving their contents alone would lose its expiry.
-    if(n.matches('.home-needs,.home-rota')&&[shown,fresh].some(page=>page.querySelector('.home-needs[data-review-timed]')))continue;
+    if(checkingReviews&&n.matches('.home-needs,.home-rota'))continue;
     n.hidden=old.hidden;
     if(n.matches('.home-hero')){n.replaceChildren(...old.childNodes);if('none' in old.dataset)n.dataset.none='';continue;}
     for(const at of ['.home-body','.home-aside']){const to=n.querySelector(at),from=old.querySelector(at);
@@ -237,7 +265,7 @@ export async function homePage(ctx:Context,target:HTMLElement,hooks:HomeHooks){
   const needs=needsCard(ctx,hooks,phone,reading,!phone&&grants(me.roles,'system.operations')?link('Service health',()=>ctx.navigate('system/operations')):null,
     text=>{if(!said)status.replaceChildren(el('span',{class:'truncate'},text));},data=>{
       const review=data&&reviewAttention(data);
-      hooks.reviewCount(review?.count??0);rota?.showReviews(review?.rota_ids??[],data?.review_rotas??[]);});
+      hooks.reviewCount(review?.count??0,data);rota?.showReviews(review?.rota_ids??[],data?.review_rotas??[]);});
   (weeks?side:main).append(needs.node);  // beside the next duty when the weeks run under both
   // A staff sign-in without a staff profile: say why no duties or requests show, and who links it (SCA-02); after Needs
   // you, never the page's first element (maintenance).
@@ -571,29 +599,16 @@ function needsCard(ctx:Context,hooks:HomeHooks,phone:boolean,reading:Promise<Hom
   whenPageMounts(node,()=>{
     if(!lifetime.aborted&&'waiting' in node.dataset&&!node.querySelector('[data-need="reviews"]'))hooks.reviewCount(0);
   });
-  const watch=(deadline:number)=>{
-    const clock=new AbortController(),{signal}=clock;
-    let timer:number|undefined;
-    const stopClock=()=>{clearTimeout(timer);clock.abort();};
-    untilLeft(node,stopClock);
-    const check=()=>{
-      clearTimeout(timer);
-      if(lifetime.aborted||!node.isConnected){stopClock();return;}
-      const left=deadline-Date.now();
-      if(left>0){timer=window.setTimeout(check,Math.min(left,2**31-1));return;}
-      if(!checking){
-        checking=true;
-        // A held button or a later notice must never bring the expired decision (or All clear) back.
-        rows=(rows||[]).filter(n=>n.key!=='reviews');away=away.filter(n=>n.key!=='reviews');
-        if(body.querySelector('[data-need="reviews"],.home-clear,.home-elsewhere,.loading')){turn(body);paint();}
-        showReviews();
-      }
-      if(!document.hidden){stopClock();read(false);}
-    };
-    lifetime.addEventListener('abort',stopClock,{once:true,signal});
-    document.addEventListener('visibilitychange',check,{signal});
-    for(const event of ['focus','pageshow'])window.addEventListener(event,check,{signal});
-    check();
+  const watch=(data:HomeData)=>{
+    const stop=watchReview(data,()=>{
+      if(!node.isConnected)return;
+      checking=true;
+      // A held button or a later notice must never bring the expired decision (or All clear) back.
+      rows=(rows||[]).filter(n=>n.key!=='reviews');away=away.filter(n=>n.key!=='reviews');
+      if(body.querySelector('[data-need="reviews"],.home-clear,.home-elsewhere,.loading')){turn(body);paint();}
+      showReviews();
+    },()=>read(false),lifetime);
+    if(stop)untilLeft(node,stop);
   };
   const take=(data:HomeData|Error,source:'opening'|'deadline'|'retry')=>{
     const retried=source==='retry';
@@ -602,20 +617,20 @@ function needsCard(ctx:Context,hooks:HomeHooks,phone:boolean,reading:Promise<Hom
       const failed=loadFailed('what needs you',data,()=>read(true),'needs');
       whenPageMounts(node,()=>{if(!lifetime.aborted)showReviews();});
       void put(body,[failed],refused(data));if(retried)failed.querySelector('button')?.focus();return;}
-    const deadline=reviewDeadline(data);
-    if(deadline!==undefined)node.dataset.reviewTimed='';else delete node.dataset.reviewTimed;
+    needsAnswers.set(node,data);
     whenPageMounts(node,()=>{
       if(lifetime.aborted)return;
       checking=false;
-      if(deadline!==undefined&&deadline<=Date.now()){
+      const left=reviewRemaining(data);
+      if(left!==undefined&&left<=0){
         // One replacement for an expired opening answer. If even that arrives too late, let the reader retry.
-        if(source==='opening'){watch(deadline);return;}
+        if(source==='opening'){watch(data);return;}
         rows=null;showReviews();turn(body);
         redraw(body,[readFailed('what needs you',new Error('The review check expired.'),()=>read(true))]);return;
       }
       recovered('needs');const every=needsOf(ctx,hooks,data);rows=every.filter(n=>!phone||onPhone(n));away=every.filter(n=>phone&&!onPhone(n));draw();
       showReviews(data);if(retried){status('');heading.focus();}
-      if(deadline!==undefined)watch(deadline);
+      if(left!==undefined)watch(data);
     });
   };
   const read=(retried:boolean)=>{

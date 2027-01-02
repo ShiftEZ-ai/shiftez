@@ -1101,6 +1101,7 @@ def test_requests_badge_requires_a_person_link_for_staff_only(client_modules):
         ('linked_credentialer', ['credentialer'], 'person-1', False),
     ]
     got = node(
+        f"const {{REVIEW_SCOPES}}=await import({json.dumps((client_modules / 'api.js').as_uri())});\n"
         f"const {{CAPABILITY,hasAccess}}=await import({json.dumps((client_modules / 'dom.js').as_uri())});\n"
         f"const cases={json.dumps([[name, roles, pid] for name, roles, pid, _ in cases])};\n"
         + r"""
@@ -2066,6 +2067,7 @@ def test_a_badge_load_keeps_an_unread_count_a_pulse_showed_while_it_ran(client_m
     load_badges = 'const allowed=()=>true;\n' + cut(source, r'\n(async function loadNavBadges\(force.*?\n\})\n')
     show_unread = cut(source, r'\n(function showUnread\(unread\) \{.*?\n\})\n')
     got = node(
+        f"const {{REVIEW_SCOPES}}=await import({json.dumps((client_modules / 'api.js').as_uri())});\n"
         f"const {{CAPABILITY,hasAccess}}=await import({json.dumps((client_modules / 'dom.js').as_uri())});\n"
         + r"""
 let me={roles:['coordinator'],person_id:null},navBadges={},badgesLoaded=0,badgesRun=0,badgesLoading=false,badgesOwed=null,

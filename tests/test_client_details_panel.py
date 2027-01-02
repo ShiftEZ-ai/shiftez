@@ -2,6 +2,8 @@
 import json
 import subprocess
 
+from .test_client_app_fragments import DOM_GLOBALS, cut, node
+
 
 def run(client_modules, body, data=None):
     urls = {n: (client_modules / f'{n}.js').as_uri() for n in ('details', 'details_records')}
@@ -55,6 +57,53 @@ def test_the_same_session_on_other_days(client_modules):
     rows = [at('a', '06'), at('later', '08'), at('sooner', '05'), at('night', '07', '20'), at('elsewhere', '07', place='other')]
     out = subprocess.run(['node', '--input-type=module', '-e', script, json.dumps(rows)], capture_output=True, text=True, timeout=30)
     assert out.returncode == 0 and json.loads(out.stdout) == ['sooner', 'later'], out.stderr
+
+
+def test_other_days_checks_the_slot_before_reading_local_times(client_modules):
+    url = (client_modules / 'session_tabs.js').as_uri()
+    got = node(f"const {{sameOnOtherDays}}=await import({json.dumps(url)});" + """
+const s={id:'mine',start:'2026-03-28T08:00:00Z',location_id:null,service_ids:Object.freeze(['b','a','a'])};
+const next={id:'next',start:'2026-03-29T07:00:00Z',assignment_type_id:null,service_ids:Object.freeze(['a','b','a'])};
+let reads=0;
+const skip=fields=>({...next,...fields,get start(){reads++;return next.start;}});
+const rows=Object.freeze([{...next,id:'later',start:'2026-03-30T07:00:00Z'},next,{...next,id:'tie'},s,
+  {...next,id:'wrong hour',start:'2026-03-29T08:00:00Z'},skip({location_id:'room'}),skip({assignment_type_id:'duty'}),
+  skip({service_ids:['a','b']}),skip({service_ids:['a','b','b']})]);
+const ids=sameOnOtherDays(rows,s,'Europe/London').map(x=>x.id);
+const plain={id:'plain',start:'2026-01-01T23:45:00Z'};
+const fractional=sameOnOtherDays([{...plain,id:'next',start:'2026-01-02T23:45:00Z',service_ids:null},
+  {...plain,id:'different',start:'2026-01-02T23:15:00Z'}],plain,'Asia/Kathmandu').map(x=>x.id);
+console.log(JSON.stringify({ids,reads,fractional}));
+""")
+    assert got == {'ids': ['next', 'tie', 'later'], 'reads': 0, 'fractional': ['next']}
+
+
+def test_schedule_other_days_counts_and_draws_one_current_list(client_modules):
+    app = (client_modules / 'app.js').read_text(encoding='utf-8')
+    repeats = cut(app, r'\n(function sessionRepeats\(.*?\n\})\n')
+    got = node(DOM_GLOBALS + f"""
+const {{el}}=await import({json.dumps((client_modules / 'dom.js').as_uri())});
+const {{sameOnOtherDays,otherDaysList}}=await import({json.dumps((client_modules / 'session_tabs.js').as_uri())});
+""" + repeats + """
+let reads=0,source,opened;
+const detailsSource=()=>source,zone=()=>'UTC',openSession=()=>false,readOnlySession=x=>opened=x.id,fullNameOf=x=>x;
+N.prototype.addEventListener=function(k,f){if(k==='click')this.click=f;};
+const s={id:'mine',start:'2026-10-05T08:00:00Z'};
+const next={id:'next',start:'2026-10-06T08:00:00Z',end:'2026-10-06T09:00:00Z',get service_ids(){reads++;return [];},
+  participants:[{person_id:'p'}],closed:true};
+source={shifts:[s,next]};
+const draw=()=>sessionRepeats(s,()=> 'Staff One'),section=draw(),[summary,list]=section.children;
+const [button,people]=list.firstChild.children;
+button.click();
+source=null;
+const missing=draw();
+source={shifts:[s,{...s,id:'fresh',start:'2026-10-07T08:00:00Z',end:'2026-10-07T09:00:00Z'}]};
+const fresh=draw().children[1].firstChild;
+console.log(JSON.stringify([reads,summary.textContent,list.children.length,button.getAttribute('aria-label'),
+  people.textContent,opened,missing,fresh.firstChild.getAttribute('aria-label'),fresh.children[1].textContent]));
+""")
+    assert got == [1, 'Other days · 1', 1, 'Tue 6 Oct 08:00–09:00, closed', 'Staff One', 'next', None,
+                   'Wed 7 Oct 08:00–09:00', 'Nobody assigned']
 
 
 def test_a_problem_says_whose_it_is_and_a_leave_only_as_disclosed(client_modules):

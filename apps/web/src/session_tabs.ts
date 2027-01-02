@@ -9,11 +9,22 @@ import type {Row} from './types.js';
 
 /** The same duty at the same place, clinics and start time on the other days, in time order. */
 export function sameOnOtherDays<T extends Row>(shifts:readonly T[],s:Row,zone:string):T[]{
-  const key=(x:Row)=>JSON.stringify([x.assignment_type_id,x.location_id,[...(x.service_ids||[])].sort(),toLocal(x.start,zone).slice(11,16)]),mine=key(s);
-  return shifts.filter(x=>x.id!==s.id&&key(x)===mine).sort((a,b)=>String(a.start).localeCompare(String(b.start)));
+  const type=s.assignment_type_id??null,place=s.location_id??null,services:string[]=[...(s.service_ids??[])].sort();
+  const time=(x:Row)=>toLocal(x.start,zone).slice(11,16),mine=time(s);
+  return shifts.filter(x=>{
+    if(x.id===s.id||(x.assignment_type_id??null)!==type||(x.location_id??null)!==place)return false;
+    const ids:string[]=x.service_ids??[];
+    if(ids.length!==services.length)return false;
+    const sorted=ids.length>1?[...ids].sort():ids;
+    return services.every((id,i)=>id===sorted[i])&&time(x)===mine;
+  }).sort((a,b)=>String(a.start).localeCompare(String(b.start)));
 }
-export function otherDays(ctx:Context,shifts:readonly Row[],s:Row,o:{name:(id:string)=>string;open:(shift:Row)=>void}):HTMLElement{
-  const zone=ctx.me.organisation.timezone,list=sameOnOtherDays(shifts,s,zone);
+type OtherDaysOptions={name:(id:string)=>string;open:(shift:Row)=>void};
+export function otherDays(ctx:Context,shifts:readonly Row[],s:Row,o:OtherDaysOptions):HTMLElement{
+  const zone=ctx.me.organisation.timezone;
+  return otherDaysList(sameOnOtherDays(shifts,s,zone),zone,o);
+}
+export function otherDaysList(list:readonly Row[],zone:string,o:OtherDaysOptions):HTMLElement{
   if(!list.length)return emptyLine('Not on another day of this rota');
   return el('ul',{class:'st-days'},...list.map(x=>{
     const day=formatDay(x.start,zone),time=`${formatTime(x.start,zone)}–${formatTime(x.end,zone)}`,people=((x.participants||[]) as Row[]).filter(p=>p.person_id);

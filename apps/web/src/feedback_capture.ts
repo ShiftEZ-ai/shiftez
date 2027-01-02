@@ -135,10 +135,15 @@ const dataUrl=(blob:Blob)=>new Promise<string>((ok,fail)=>{const r=new FileReade
 export const fontFaces=(css:string)=>(css.match(/@font-face\s*\{[^}]*\}/g)||[]).map(face=>({
   family:(face.match(/font-family:\s*(["']?)([^;"'}]+)\1/)||[])[2]||'',inlined:!/url\(\s*(?!["']?data:)/.test(face)}));
 async function inlined(sheet:string):Promise<string>{
-  let css=await (await fetch(sheet,{credentials:'same-origin'})).text();
+  const res=await fetch(sheet,{credentials:'same-origin'});
+  if(!res.ok)throw new Error(`Could not load stylesheet (${res.status}).`);
+  let css=await res.text();
   for(const url of new Set(css.match(/url\(([^)]+)\)/g)||[])){
     const href=url.slice(4,-1).replace(/^["']|["']$/g,'');if(href.startsWith('data:'))continue;
-    try{css=css.replaceAll(url,`url(${await dataUrl(await (await fetch(new URL(href,sheet),{credentials:'same-origin'})).blob())})`);}catch{/* the fallback font draws it */}
+    try{
+      const fontRes=await fetch(new URL(href,sheet),{credentials:'same-origin'});
+      if(fontRes.ok)css=css.replaceAll(url,`url(${await dataUrl(await fontRes.blob())})`);
+    }catch{/* the fallback font draws it */}
   }
   return css;
 }

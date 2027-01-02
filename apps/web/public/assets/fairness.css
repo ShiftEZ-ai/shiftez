@@ -52,7 +52,6 @@
 /* The rota's score: the number and its parts beside what it was before. */
 .fx-score-row{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(360px,100%),1fr));gap:var(--space-4) var(--space-8);align-items:start}
 .fx-score-past{min-width:0}
-.fx-more{margin:var(--space-4) 0 0;font-size:var(--text-lg);font-weight:600}
 .fx-section{min-width:0;display:flex;flex-direction:column;gap:var(--space-3)}
 .fx-section[aria-busy=true]{min-height:120px}
 .fx-left-out{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-1) var(--space-2);margin:0;font-size:var(--text-sm)}
@@ -107,7 +106,6 @@
 [data-section=people] .fx-one .link-button{max-width:100%;white-space:normal;overflow-wrap:anywhere}
 .fx-row-fields .fx-loc{grid-column:1/-1}
 .fx-loc-row{display:flex;align-items:center;gap:var(--space-2-5);flex-wrap:wrap}.fx-loc-row>.pick{flex:1 1 160px}.fx-loc-row .checkbox{margin:0;display:inline-flex;align-items:center;gap:var(--space-1-5);white-space:nowrap}
-@media (max-width:600px){.view-legend .lg-act{min-height:32px}}
 .fx-table>summary{font-size:calc((var(--text-xs) + var(--text-sm)) / 2)}
 .fx-table .table-scroll{margin-top:var(--space-2);max-height:320px}
 .fx-goals{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(300px,100%),1fr));gap:var(--space-2-5)}
@@ -179,12 +177,6 @@
 .fx-drill-head h3{margin:0;font-size:var(--text-base)}
 .fx-row-fields{display:grid;grid-template-columns:1fr 1fr;gap:var(--space-2)}
 .fx-row-fields .field{margin:0}
-/* One part per row: side by side, each table scrolled its Change column out of view. */
-.fx-compare{display:grid;grid-template-columns:minmax(0,1fr);gap:var(--space-3-5);margin:var(--space-3) 0}
-.fx-compare h3{margin:0 0 var(--space-1-5);font-size:var(--text-sm)}
-.fx-delta{display:inline-flex;align-items:center;gap:var(--space-0-5);font-weight:600;font-variant-numeric:tabular-nums}
-.fx-delta .icon{width:12px;height:12px}
-.fx-delta.up{color:var(--ok-text)}.fx-delta.down{color:var(--err-text)}
 @media (prefers-reduced-motion:no-preference){.fx-fill,.fx-bar-fill{transition:width .25s var(--ease),height .25s var(--ease)}}
 @media print{.fx-toolbar,.fx-page>.dt>.dt-toolbar,.fx-table{display:none}}
 .fx-head .field,.fx-head-tools .field{flex-direction:row}

@@ -169,3 +169,53 @@ assert.deepEqual(names,['bulk_sheet.css','export_print.css','fairness.css','feed
 await Promise.all([insightsCode.load(),feedbackForm.load(),exportCode.load(),bulkChanges.load(),sheetCode.load(),scoreCheckCode.load()]);
 assert.equal(links.length,5);
 """)
+
+
+def test_shared_selectors_stay_in_app_css_and_not_stranded_in_lazy_stylesheets():
+    """Shared rules used by screens or helpers that do not load an extracted lazy stylesheet must stay in app.css."""
+    assets = SRC.parent / 'public/assets'
+    app_css = (assets / 'app.css').read_text(encoding='utf-8')
+    lazy_files = ('bulk_sheet.css', 'feedback.css', 'score_check_audit.css', 'fairness.css', 'export_print.css')
+    lazy_css = {name: (assets / name).read_text(encoding='utf-8') for name in lazy_files}
+
+    shared_selectors = (
+        # bulk_sheet.css callers outside bulkChanges / sheetCode (bulk.ts, closure_proposal.ts, openers.ts, requests.ts, bulk_rule.ts)
+        '.bulk-paste-count{',
+        '.bulk-paste-list{',
+        '.bulk-paste-none{',
+        '.bulk-condition-pop{',
+        '.bulk-condition-count{',
+        '.bulk-tiles{',
+        '.bulk-tile{',
+        '.bulk-staged-note{',
+        '.bulk-foot{',
+        '.bulk-sheet{',
+        '.bulk-sheet-impact{',
+        '.bulk-numbers{',
+        # feedback.css callers outside feedbackForm (dom.ts, sign_in_config.ts)
+        '.notice .notice-report{',
+        '.sign-in-link-issuer code{',
+        '@media (max-width:720px){.sign-in-link{',
+        # score_check_audit.css callers outside scoreCheckCode (ai_provider.ts)
+        '.ai-key .icon{',
+        '.ai-name{',
+        # fairness.css callers outside insightsCode (planner_tools.ts, dom.ts, change_effect.ts cascade)
+        '.fx-compare{',
+        '.fx-delta{',
+        '.fx-delta.up{',
+        '.fx-more{',
+        '@media (max-width:600px){.view-legend .lg-act{',
+    )
+    missing_from_app = [sel for sel in shared_selectors if sel not in app_css]
+    assert not missing_from_app, f'Shared selectors missing from app.css: {missing_from_app}'
+
+    stranded = [
+        (name, sel)
+        for name, css in lazy_css.items()
+        for sel in shared_selectors
+        if sel in css
+    ]
+    assert not stranded, f'Shared selectors stranded in lazy stylesheets: {stranded}'
+
+    # Also verify cascade order for .fx-more: its heading rule in app.css stays before change_effect's .fx-rest,.fx-more rule.
+    assert app_css.index('.fx-more{') < app_css.index('.fx-rest,.fx-more{')

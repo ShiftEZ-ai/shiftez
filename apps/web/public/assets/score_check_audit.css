@@ -98,8 +98,6 @@
 .bm-win{display:inline-flex;vertical-align:middle;color:var(--ok);margin:0 var(--space-2)}
 .bm-win .icon{width:16px;height:16px;stroke-width:2.25}
 .bm-tabs{margin-bottom:var(--space-4)}
-.ai-key .icon{width:14px;height:14px;color:var(--ok-text)}
-.ai-name{display:inline-flex;flex-wrap:wrap;align-items:center;gap:var(--space-0-5) var(--space-2)}
 .bm-error{color:var(--err-text);font-size:calc((var(--text-xs) + var(--text-sm)) / 2);margin:0;grid-column:1/-1}
 .bm-error:empty{display:none}
 .bm-tab{display:inline-flex;align-items:center;gap:var(--space-1-5)}

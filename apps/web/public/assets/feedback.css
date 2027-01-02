@@ -1,7 +1,6 @@
 /* Send feedback dialog & My feedback page (feedback.ts, feedback_capture.ts): loaded on demand with feedbackForm. */
 @layer reset, base, components, screens, states, utilities;
 @layer screens {
-.notice .notice-report{color:inherit;text-decoration:underline;font-size:inherit;padding:0}
 .dialog.fb-dialog{max-width:1080px}
 /* Desktop: what you write on the left, the screenshot on the right; one column below 900px. */
 .fb-form{grid-template-columns:minmax(0,1fr) minmax(0,1.3fr);align-items:start}
@@ -46,8 +45,6 @@
 .fb-area-handle.ne{right:-6px;top:-6px;cursor:nesw-resize}.fb-area-handle.sw{left:-6px;bottom:-6px;cursor:nesw-resize}
 .fb-area:is(:hover,:focus-within) :is(.fb-area-remove,.fb-area-handle){display:inline-flex}
 @media (pointer:coarse){.fb-area-handle{width:16px;height:16px;border-width:3px}}
-.sign-in-link-issuer code{overflow-wrap:anywhere}
-@media (max-width:720px){.sign-in-link{grid-template-columns:minmax(0,1fr) auto}.sign-in-link>.field:nth-child(2){grid-column:1}}
 .fb-caption{margin:0}
 .fb-details{border:1px solid var(--line);border-radius:var(--r);padding:0 var(--space-3);background:var(--subtle)}
 .fb-details>summary{cursor:pointer;padding:var(--space-2-5) 0;font-size:var(--text-sm);font-weight:600;color:var(--ink-2)}

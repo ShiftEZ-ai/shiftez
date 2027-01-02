@@ -4175,6 +4175,8 @@ html.has-selection-bar .rk-spot{bottom:calc(var(--status-footer-height,0px) + 10
 @media(max-width:720px){.goal-word{white-space:normal;padding-bottom:0}.goal-line>.field{flex-basis:100%;min-width:0}}
 /* Whom a goal does not count, and the way to everyone. */
 .view-legend .lg-line{display:inline-flex;flex:none}
+@media (max-width:600px){.view-legend .lg-act{min-height:32px}}
+.fx-more{margin:var(--space-4) 0 0;font-size:var(--text-lg);font-weight:600}
 .fx-spark{width:120px;height:32px}
 .fx-spark-line{fill:none;stroke:var(--accent);stroke-width:2;stroke-linejoin:round}
 .fx-spark-dot{fill:var(--accent)}
@@ -4183,6 +4185,12 @@ html.has-selection-bar .rk-spot{bottom:calc(var(--status-footer-height,0px) + 10
 .fx-out .icon,.fx-ok .icon{width:14px;height:14px}
 .fx-filter-pop{width:min(640px,calc(100vw - 16px))}
 .fx-pop-actions{flex-direction:row;justify-content:flex-end}
+/* One part per row: side by side, each table scrolled its Change column out of view. */
+.fx-compare{display:grid;grid-template-columns:minmax(0,1fr);gap:var(--space-3-5);margin:var(--space-3) 0}
+.fx-compare h3{margin:0 0 var(--space-1-5);font-size:var(--text-sm)}
+.fx-delta{display:inline-flex;align-items:center;gap:var(--space-0-5);font-weight:600;font-variant-numeric:tabular-nums}
+.fx-delta .icon{width:12px;height:12px}
+.fx-delta.up{color:var(--ok-text)}.fx-delta.down{color:var(--err-text)}
 /* Rules page: one row per rule, topics, attention, lines (v0.8 rule simplification) */
 .rule-problem{display:flex;align-items:center;gap:var(--space-1-5);margin-top:var(--space-1);font-size:calc((var(--text-xs) + var(--text-sm)) / 2);font-weight:600;color:var(--warn-text)}
 .rule-problem svg{width:14px;height:14px;flex:none}
@@ -5770,6 +5778,7 @@ p.rc-balance .hint{flex-basis:100%;color:var(--muted)}
 .feedback-button:hover{color:var(--ink)}
 /* A phone keeps its footer to one row: Send feedback is in the account menu there. */
 @media(max-width:720px){.feedback-button{display:none}}
+.notice .notice-report{color:inherit;text-decoration:underline;font-size:inherit;padding:0}
 .notice.error.rule-problem{color:var(--err-text)}
 .notice.rule-problem>.icon{flex:none}
 .notice.rule-problem:has(>.rule-problem-do){flex-wrap:wrap}
@@ -5788,6 +5797,8 @@ p.rc-balance .hint{flex-basis:100%;color:var(--muted)}
 .sign-in-links{display:grid;gap:var(--space-2)}.sign-in-links:not(:empty){margin-bottom:var(--space-3)}
 .sign-in-link{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr) auto;gap:var(--space-2);align-items:end}
 .sign-in-link-issuer{grid-column:1/-1;display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-1) var(--space-4);min-width:0}
+.sign-in-link-issuer code{overflow-wrap:anywhere}
+@media (max-width:720px){.sign-in-link{grid-template-columns:minmax(0,1fr) auto}.sign-in-link>.field:nth-child(2){grid-column:1}}
 /* Auto-schedule result (panel and Results dialog): outcome first, three numbers, what changes, what needs you. */
 .auto-outcome{display:flex;gap:var(--space-2-5);align-items:flex-start;padding:var(--space-2-5) var(--space-3);border:1px solid var(--line);border-radius:var(--r);background:var(--subtle)}
 .auto-outcome-icon{flex:none;width:22px;height:22px;border-radius:var(--r-full);display:grid;place-items:center;background:var(--surface);color:var(--muted)}
@@ -6232,9 +6243,31 @@ tr.dt-changed>td,article.dt-changed{background:var(--ok-soft)}
 /* Paste names and Select by condition. */
 .bulk-paste{width:100%;min-height:140px;font-family:var(--mono);font-size:calc((var(--text-xs) + var(--text-sm)) / 2)}
 .bulk-paste-result{margin:var(--space-2-5) 0;display:grid;gap:var(--space-2)}
+.bulk-paste-count{margin:0}
+.bulk-paste-list{display:grid;gap:var(--space-1-5);padding:var(--space-2) var(--space-2-5);border:1px solid var(--line);border-radius:var(--r-sm,var(--radius-sm));background:var(--subtle)}
+.bulk-paste-none{margin:0;padding-left:var(--space-4-5);max-height:120px;overflow:auto;font-family:var(--mono);font-size:var(--text-xs)}
+.bulk-condition-pop{width:min(780px,calc(100vw - 16px));max-width:min(780px,calc(100vw - 16px))}
+.bulk-condition-count{margin:var(--space-2-5) 0 var(--space-1-5);font-weight:500}
+.bulk-tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:var(--space-2)}
+.bulk-tile{display:grid;grid-template-columns:auto 1fr;align-items:center;column-gap:var(--space-2);padding:var(--space-2) var(--space-2-5);border:1px solid var(--control-line);border-radius:var(--r,var(--radius-md));background:var(--surface);color:var(--ink-2);text-align:left;min-height:44px}
+.bulk-tile strong{font-size:var(--text-xl);font-variant-numeric:tabular-nums;color:var(--ink)}
+.bulk-tile>span{grid-column:1/-1;font-size:var(--text-xs)}
+.bulk-tile>.icon~span{grid-column:2}
+.bulk-tile .icon{width:16px;height:16px;grid-row:1/3}
+.bulk-tile.draft .icon{color:var(--accent)}.bulk-tile.ok .icon{color:var(--ok)}.bulk-tile.err .icon{color:var(--err)}.bulk-tile.warn .icon{color:var(--warn)}.bulk-tile.info .icon{color:var(--info)}.bulk-tile.neutral .icon{color:var(--muted)}
+.bulk-tile[aria-pressed=true]{border-color:var(--accent);box-shadow:0 0 0 2px var(--accent-ring)}
+.bulk-tile.draft[aria-pressed=true]{background:var(--accent-soft)}.bulk-tile.ok[aria-pressed=true]{background:var(--ok-soft)}.bulk-tile.err[aria-pressed=true]{background:var(--err-soft)}.bulk-tile.warn[aria-pressed=true]{background:var(--warn-soft)}.bulk-tile.info[aria-pressed=true]{background:var(--info-soft)}.bulk-tile.neutral[aria-pressed=true]{background:var(--sub)}
 .bulk-split>.button:first-child{border-top-right-radius:0;border-bottom-right-radius:0}
 .bulk-split-more{border-top-left-radius:0;border-bottom-left-radius:0;padding:0 var(--space-1-5);margin-left:var(--space-px)}
 .bulk-split-more .icon{width:12px;height:12px}
+.bulk-staged-note{display:flex;align-items:center;gap:var(--space-2);padding:var(--space-2) var(--space-2-5);border:1px solid var(--warn-line);border-radius:var(--r-sm,var(--radius-sm));background:var(--warn-soft);color:var(--warn-text);font-size:calc((var(--text-xs) + var(--text-sm)) / 2)}
+.bulk-staged-note .icon{width:14px;height:14px}
+.bulk-foot{display:flex;align-items:center;gap:var(--space-2);position:sticky;bottom:0;padding:var(--space-2-5) 0 var(--space-0-5);background:var(--surface);border-top:1px solid var(--line-soft)}
+/* Phone: bulk Decline as a bottom sheet (reason, schedule impact, armed confirm). */
+.bulk-sheet{position:fixed;inset:auto 0 0 0;max-height:85dvh;overflow:auto;margin:0;width:100%;max-width:none;border-radius:var(--radius-xl) var(--radius-xl) 0 0}
+.bulk-sheet-impact{display:flex;align-items:flex-start;gap:var(--space-2);margin:var(--space-2-5) 0;font-size:var(--text-sm);color:var(--ink-2)}
+.bulk-sheet-impact .icon{width:16px;height:16px;flex:none;margin-top:var(--space-0-5)}
+.bulk-numbers{display:flex;gap:var(--space-1-5)}.bulk-numbers>.field{flex:1;min-width:0}
 .sheet-paste-lines td{vertical-align:middle}
 /* "Now": the current spread of a field among the selected records, under its change row. */
 .dt-foot-extra{display:inline-flex;align-items:center;gap:var(--space-2-5)}
@@ -6312,6 +6345,8 @@ input[type=search]::-webkit-search-cancel-button:hover{background:var(--ink)}
 .ai-calls-line>p{margin:0;font-size:var(--text-xs)}
 .ai-calls-title{font-size:calc((var(--text-base) + var(--text-md)) / 2);font-weight:650;margin:var(--space-6) 0 var(--space-2-5)}
 .ai-key{display:inline-flex;align-items:center;gap:var(--space-1);color:var(--ink-2)}
+.ai-key .icon{width:14px;height:14px;color:var(--ok-text)}
+.ai-name{display:inline-flex;flex-wrap:wrap;align-items:center;gap:var(--space-0-5) var(--space-2)}
 /* Configuration › Name and logo: each logo at its natural proportions on the light and the dark theme. */
 .brand-facts{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:var(--space-1) var(--space-4);margin:0 0 var(--space-3)}
 .brand-facts dt{color:var(--ink-2)}

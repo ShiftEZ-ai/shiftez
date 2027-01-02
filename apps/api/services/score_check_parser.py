@@ -172,7 +172,7 @@ def _xlsx_text(element):
                    for t in element.findall('.//{*}t'))
 
 
-def _xlsx(data, prepared, *, times=True, flat_table=False):
+def _xlsx(data, prepared, *, times=True, text_and_days=False, flat_table=False):
     try:
         archive = zipfile.ZipFile(io.BytesIO(data))
     except zipfile.BadZipFile as exc:
@@ -276,6 +276,8 @@ def _xlsx(data, prepared, *, times=True, flat_table=False):
                             number = float(raw)
                             if not math.isfinite(number) or number < 0:
                                 raise ValueError
+                            if text_and_days and (style not in date_styles or not number.is_integer()):
+                                raise ValueError
                             if style in date_styles:
                                 if epoch is None and int(number) == 60:
                                     raise ValueError  # Excel's fictional 1900-02-29.
@@ -292,11 +294,18 @@ def _xlsx(data, prepared, *, times=True, flat_table=False):
                                 raise ValueError
                         except (ValueError, OverflowError):
                             reason = 'Unsupported spreadsheet date or time value'
+                    elif text_and_days:
+                        reason = 'Format identifiers as Text in Excel and re-enter the original digits, including zeros.'
+                elif raw and text_and_days and kind != 'str':
+                    reason = 'Use text or a whole day.'
+
                 literal = kind in ('s', 'inlineStr') and not reason
                 _store(prepared, name, row, col, raw, reason, literal=literal)
                 if raw:
                     cell_sources[row, col] = reason, literal
             for merged in worksheet.findall('./{*}mergeCells/{*}mergeCell'):
+                if text_and_days:
+                    raise ScoreCheckParseError('Unmerge cells before reviewing changes.')
                 refs = merged.get('ref', '').split(':')
                 if len(refs) == 1 and refs[0]:
                     refs.append(refs[0])
@@ -321,9 +330,11 @@ def _xlsx(data, prepared, *, times=True, flat_table=False):
 
 
 def prepare_score_check_file(data: bytes, filename: str, *, file_ref: str | None = None, times: bool = True,
-                             flat_table: bool = False):
+                             text_and_days: bool = False, flat_table: bool = False):
     """Keep bounded source values and exact references for deterministic/AI validation.
 
+    `text_and_days`: preserve exact identifiers and explicit actions in correction sheets. Excel numbers
+    can lose leading zeros and merged cells would copy an action into other rows.
     `flat_table`: for editable tables, refuse hidden sheets and merged cells rather than
     dropping sheets or propagating a value into adjacent records.
     `times`: whether a workbook cell with a date and a time keeps its time.
@@ -342,7 +353,7 @@ def prepare_score_check_file(data: bytes, filename: str, *, file_ref: str | None
     extension = PurePath(filename).suffix.casefold()
     if extension == '.xlsx':
         try:
-            _xlsx(data, prepared, times=times, flat_table=flat_table)
+            _xlsx(data, prepared, times=times, text_and_days=text_and_days, flat_table=flat_table)
         except (ValueError, OverflowError, TypeError, zipfile.BadZipFile) as exc:
             if isinstance(exc, ScoreCheckParseError):
                 raise

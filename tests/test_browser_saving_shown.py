@@ -339,6 +339,7 @@ def holds_both(desk, n, overtime):
     expect(form.locator('.nested-card').filter(has=desk.page.locator(f'option[value="{desk.targets[n][1]}"]:checked'))
            .get_by_label('Named supervisor', exact=True)).to_contain_text(desk.new(n))
     expect(form.get_by_role('checkbox', name=re.compile('^Overtime')).first).to_be_checked(checked=overtime)
+    assert desk.warns  # Open again hands the unsaved edit to the docked form.
     return form
 
 

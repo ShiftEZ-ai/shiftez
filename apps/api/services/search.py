@@ -215,16 +215,20 @@ def _models():
     return _SEARCH_MODELS
 
 
+# Adding period or solver metadata must not silently expand rota search.
+_WORKSPACE_SEARCH_FIELDS = frozenset({
+    'name', 'status', 'origin', 'submitted_fingerprint', 'urgency', 'urgency_reason', 'archive_reason',
+})
+
+
 def _build_text_fields(cls):
     from .bulk_selection import PRIVATE
-    if cls is m.Workspace:
-        # Adding period or solver metadata must not silently expand rota search.
-        return ('name', 'status', 'origin', 'submitted_fingerprint', 'urgency', 'urgency_reason', 'archive_reason')
     return tuple(column.key for column in cls.__table__.columns
         if isinstance(column.type, String) and not column.foreign_keys and column.key not in {
             *PRIVATE, 'id', 'department_id', 'organisation_id', 'subject', 'subject_normalized', 'issuer',
             'username_normalized', 'email_normalized', 'source_key', 'correlation_id', 'operation_key', 'token_hash',
-            'event_key'})
+            'event_key'}
+        and (cls is not m.Workspace or column.key in _WORKSPACE_SEARCH_FIELDS))
 
 
 def _build_direct(cls):

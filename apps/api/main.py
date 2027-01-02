@@ -88,6 +88,7 @@ from packages.domain.solver_rules import capability_catalogue, generation_manife
 from .services import approved_rules, reviews, swaps, planner_tools, availability, operations as service_operations
 from .services import table_views, availability_patterns, independence, monitors
 from .services import collection_filters
+from .services.conditional_reads import if_none_match
 from .services import auth_configuration
 from .services import home as home_service, read_projection_warming, workspace_detail
 from .services.catalogue_version import department_version
@@ -1493,8 +1494,18 @@ def create_app(settings: Settings | None = None, engine=None):
                     'archived': schedule.archived_holds(db, actor, target), 'takes': schedule.archived_taken(db, target),
                     'suggested_name': suggested_rota_name(target.starts_on, target.ends_on)}
 
+    def schedule_response(tag, body):
+        from .serialization import fast_json_response
+        from .services.conditional_reads import json_cache_headers
+
+        # The reader already checked the precondition before projecting the window.
+        headers = json_cache_headers(tag, cache_control="no-store")
+        if body is None:
+            return Response(status_code=304, headers=headers)
+        return fast_json_response(body, headers=headers)
+
     @app.get("/api/schedule/days")
-    def schedule_days(request: Request, response: Response, start: s.date, end: s.date, include_colleagues: bool = False,
+    def schedule_days(request: Request, start: s.date, end: s.date, include_colleagues: bool = False,
                       collection_filter: s.CollectionFilter = Depends(parse_collection_filter("schedule"))):
         """One summary per source per day. Staff may opt into department published duties."""
         from .services import schedule_view
@@ -1502,12 +1513,9 @@ def create_app(settings: Settings | None = None, engine=None):
             actor = actor_for(request, db)
             require_role(actor, "staff", *s.PERMISSIONS['schedule.read_team'])
             require(start < end and (end - start).days <= 400, "VALUE_INVALID", "Ask for 1 to 400 days (end is the day after the last)")
-            tag, body = schedule_view.days(db, actor, start, end, request.headers.get("if-none-match"),
+            tag, body = schedule_view.days(db, actor, start, end, if_none_match(request),
                                            collection_filter=collection_filter, include_colleagues=include_colleagues)
-        if body is None:
-            return Response(status_code=304, headers={"ETag": tag})
-        from .serialization import fast_json_response
-        return fast_json_response(body, headers={"ETag": tag})
+        return schedule_response(tag, body)
 
     @app.get("/api/schedule/sessions", response_model=s.ScheduleWindow)
     def schedule_sessions(request: Request, start: s.date, end: s.date, exclude: str | None = None,
@@ -1523,12 +1531,9 @@ def create_app(settings: Settings | None = None, engine=None):
             require(start < end and (end - start).days <= s.SCHEDULE_SESSIONS_MAX_DAYS, "VALUE_INVALID",
                     f"Ask for 1 to {s.SCHEDULE_SESSIONS_MAX_DAYS} days (end is the day after the last)")
             tag, body = schedule_view.sessions(db, actor, start, end, {i for i in (exclude or "").split(",") if i},
-                                               request.headers.get("if-none-match"), collection_filter=collection_filter,
+                                               if_none_match(request), collection_filter=collection_filter,
                                                session_id=session_id, include_colleagues=include_colleagues)
-        if body is None:
-            return Response(status_code=304, headers={"ETag": tag})
-        from .serialization import fast_json_response
-        return fast_json_response(body, headers={"ETag": tag})
+        return schedule_response(tag, body)
 
     @app.post(s.SCHEDULE_EXPORT_PATH, response_class=Response, responses={200: {"content": {
         media: {"schema": {"type": "string", "format": "binary"}} for media in (CSV_MEDIA, XLSX_MEDIA)
@@ -1941,7 +1946,7 @@ def create_app(settings: Settings | None = None, engine=None):
         return out
 
     @app.get("/api/catalogues")
-    def catalogues(request: Request, response: Response, known: str | None = Query(None, max_length=2000), boot: bool = False,
+    def catalogues(request: Request, known: str | None = Query(None, max_length=2000), boot: bool = False,
                    include: list[str] = Query([], max_length=40), active_only: bool = False, counts_only: bool = False,
                    limits: bool = False, people_scope: s.PeopleCatalogueScope = 'active'):
         """Every list the app keeps in memory, with `_versions` (a short hash per list). With `known` (the versions the
@@ -2024,19 +2029,20 @@ def create_app(settings: Settings | None = None, engine=None):
                 from .services import announcements
                 content_stamp, receipt_stamp = announcements.catalogue_stamp(
                     db, actor.department_id, catalogue_list_limit('department_content'))
-            from .services.conditional_reads import conditional_response, revision_etag
-            cheap_tag = revision_etag("catalogues-v6", actor.department_id, actor.identity_id, actor.person_id,
-                                      sorted(actor.roles), settings.publish_test_people_only, actor.display_name, actor.is_test,
-                                      catalogue_access, reads_rules, boot, sorted(include), active_only, counts_only,
-                                      people_scope, versions.get('people'),
-                                      (catalogue_revision, input_revision, organisation_revision, availability_revision,
-                                       timezone, today, restricted, content_stamp, receipt_stamp,
-                                       exception_identity_stamp(exception_identities)))
+            from .services.conditional_reads import conditional_headers, conditional_json_headers, json_cache_headers, revision_etag
             if not counts_only:
-                cached = conditional_response(request, cheap_tag)
-                if isinstance(cached, Response):
-                    return cached
-                response.headers.update(cached)
+                # A partial reply omits the lists the caller already has, even at the same revision.
+                tag = revision_etag("catalogues-v6", actor.department_id, actor.identity_id, actor.person_id,
+                                    sorted(actor.roles), settings.publish_test_people_only, actor.display_name, actor.is_test,
+                                    catalogue_access, reads_rules, boot, sorted(include), active_only, known,
+                                    people_scope, versions.get('people'),
+                                    (catalogue_revision, input_revision, organisation_revision, availability_revision,
+                                     timezone, today, restricted, content_stamp, receipt_stamp,
+                                     exception_identity_stamp(exception_identities)))
+                headers = conditional_json_headers(request, tag)
+                if isinstance(headers, Response):
+                    return headers
+            stale_headers = None
             for kind, (_, sources) in lists.items():
                 if kind in fragments:
                     continue
@@ -2070,7 +2076,8 @@ def create_app(settings: Settings | None = None, engine=None):
                         if hit is None or (needs_current and hit.stamp != current_stamp):
                             raise Problem(503, "CATALOGUE_BUSY",
                                           "The catalogue is still updating; try again")
-                        response.headers["X-FMUC-Stale"] = "1"
+                        # The prior fragment must never acquire the new revision's validator.
+                        stale_headers = {"X-FMUC-Stale": "1", **json_cache_headers(None)}
                 if hit is None:
                     try:
                         with shared_scope(db, actor):
@@ -2148,7 +2155,7 @@ def create_app(settings: Settings | None = None, engine=None):
                 tag = revision_etag("catalogue-counts", actor.department_id, actor.identity_id, actor.person_id,
                                     sorted(actor.roles), catalogue_access, reads_rules, sorted(requested_lists),
                                     active_only, versions.get('people'), dependency, counts, limits)
-                cached = conditional_response(request, tag, cache_control="private, no-cache")
+                cached = conditional_headers(request, stale_headers or json_cache_headers(tag))
                 if isinstance(cached, Response):
                     return cached
                 projection = rule_catalogue.catalogue(db, actor, day=today, _stamp=dependency,
@@ -2160,22 +2167,14 @@ def create_app(settings: Settings | None = None, engine=None):
                 if limits and reads_rules:
                     answer['work_limits'] = rule_catalogue.work_limits(db, actor, today)
                     if answer['work_limits'] is None:  # it could not be counted: nobody keeps that, the next read asks again
-                        cached = {'Cache-Control': 'no-store'}
+                        cached = stale_headers or json_cache_headers(None)
                 return JSONResponse(answer, headers=cached)
             have = set((known or "").split(",")) if known is not None else set()
             sent = [kind for kind in lists if versions[kind] not in have]
             body = ("{" + ",".join(f'"{kind}":{fragments[kind]}' for kind in sent)
                     + (',' if sent else '') + '"_versions":' + json.dumps(versions, separators=(",", ":"))
                     + (',"inactive_count":' + json.dumps(inactive_counts) if active_only else '') + "}").encode()
-            if known is not None:
-                return Response(body, media_type="application/json", headers={"ETag": cheap_tag,
-                                 "Cache-Control": "private, no-cache"})
-            # Unchanged catalogues answer 304 Not Modified, so a page load re-sends nothing.
-            tag = cheap_tag
-            headers = {"ETag": tag, "Cache-Control": "private, no-cache"}
-            if request.headers.get("if-none-match") == tag:
-                return Response(status_code=304, headers=headers)
-            return Response(body, media_type="application/json", headers=headers)
+            return Response(body, media_type="application/json", headers=stale_headers or headers)
 
     DIRECTORY_PUBLIC_FIELDS = frozenset({
         "id", "display_name", "given_name", "family_name", "title", "directory_section", "directory_order"})

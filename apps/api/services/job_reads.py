@@ -28,6 +28,8 @@ def job_stamp(db, *, department_id=None, workspace_id=None, now=None, history=No
     from .job_slots import expired_validation
     scope = (m.Job.department_id == department_id if department_id is not None
              else m.Job.workspace_id == workspace_id)
+    if department_id is not None and workspace_id is not None:
+        scope = and_(scope, m.Job.workspace_id == workspace_id)
     totals = select(func.count(m.Job.id), func.coalesce(func.sum(m.Job.revision), 0),
         func.max(m.Job.revision), func.max(m.Job.created_at), func.count().filter(expired_validation(db, now))).where(scope)
     if history is None:

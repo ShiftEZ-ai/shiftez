@@ -5038,12 +5038,16 @@ def create_app(settings: Settings | None = None, engine=None):
                 # SW3-D-24: Operations opens the jobs in one state (its failed or cancelled count), newest first.
                 *([job_status == status] if status else [])]
             conditional = not operator_only and reuse_stamp
+            # Include all jobs on this rota. Even an off-page check expiring can change has_more.
+            discovery = workspace is not None and status in ('queued', 'running') and not actor.permits("operator")
             stamp = job_stamp(db, department_id=actor.department_id, now=now,
+                              workspace_id=workspace.id if discovery else None,
                               history=(history_filters, offset, limit) if conditional else None)
             if conditional:
                 stamp, visibility, run_rotas = stamp
-            tag = revision_etag("jobs-list", actor.department_id, actor.identity_id, actor.person_id,
-                                sorted(actor.roles), workspace_id, status, limit, offset,
+            # Old department totals could equal new rota totals even though has_more changed.
+            tag = revision_etag("jobs-discovery" if discovery else "jobs-list", actor.department_id,
+                                actor.identity_id, actor.person_id, sorted(actor.roles), workspace_id, status, limit, offset,
                                 (workspace.revision, workspace.status) if workspace else None,
                                 (department.revision, organisation.revision, organisation.input_revision,
                                  organisation.availability_revision, settings.generation_engine, build()["release"],

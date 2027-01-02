@@ -124,7 +124,7 @@ def command(db, actor, command, settings):
     row = _subscription(db, actor.organisation_id, lock=True)
     if command.kind == 'billing.plan.choose':
         row, reason = _choose(db, actor, command, row, day)
-        invoices.issue_due(db, actor.organisation_id, day)
+        invoices.issue_due(db, actor.organisation_id, day, actor=actor)
     else:
         reason = s.Decision.model_validate(command.payload).reason
         require(row is not None and command.target_id == row.id, 'NOT_FOUND', 'Subscription not found', 404)
@@ -147,7 +147,7 @@ def resume(db, actor, organisation, reason):
     paused_on, day = aware(organisation.paused_at).astimezone(zone).date(), m.now().astimezone(zone).date()
     row = _subscription(db, organisation.id, lock=True)
     if not invoices.pause_billed(db, organisation):
-        invoices.take_off_pause(db, organisation.id, paused_on, day)
+        invoices.take_off_pause(db, organisation.id, paused_on, day, actor=actor)
     if day <= paused_on or status(row, paused_on) != 'trial':
         return
     row.trial_ends_on += day - paused_on
@@ -210,7 +210,7 @@ def _choose(db, actor, command, row, day):
             'PLAN_UNCHANGED', 'The organisation is already on this plan', 409)
     billable = [terms]
     if row is not None and row.activated_on is not None:
-        invoices.issue_due(db, actor.organisation_id, day)  # what the old plan still owes, before its dates are gone
+        invoices.issue_due(db, actor.organisation_id, day, actor=actor)  # what the old plan still owes, before its dates are gone
         billable.append(agreed)
     priced = any(item['price_minor'] or item['person_price_minor'] for item in billable)
     require(value.trial or not priced or invoices.ready(db), 'INVOICES_NOT_SET_UP',

@@ -34,6 +34,8 @@ _KINDS = {
     'release_note': ('release note', 'release notes', 'system', 'neutral', 'update'),
     'billing.plan': ('plan', 'plans', 'organisation', 'warn', 'save choose'),
     'billing.settings': ('invoice setting', 'invoice settings', 'system', 'warn', 'save'),
+    'billing.invoice': ('invoice', 'invoices', 'organisation', 'warn', 'issue'),
+    'billing.credit': ('credit', 'credits', 'organisation', 'warn', 'issue'),
     'billing.details': ('billing detail', 'billing details', 'organisation', 'warn', 'save'),
     'organisation.payment': ('payment', 'payments', 'organisation', 'warn', 'record'),
     'billing.provider': ('payment provider', 'payment providers', 'system', 'warn', 'save'),
@@ -104,6 +106,7 @@ _KINDS = {
     'pwa': ('PWA setting', 'PWA settings', 'system', 'neutral', 'provider.resume system.update'),
 }
 _VERBS = {
+    'issue': 'issued',
     'edit': 'changed', 'undo_edit': 'undid a change in',
     'export': 'exported',
     'import_reference': 'imported',

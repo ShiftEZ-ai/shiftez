@@ -11,6 +11,7 @@
 """
 from decimal import Decimal, ROUND_HALF_UP
 from datetime import timedelta
+from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import func, select
@@ -20,8 +21,11 @@ from apps.api.auth import require_permission
 from apps.api.data_crypto import configured_data_key
 from apps.api.errors import require
 from packages.contracts import schemas as s
+from scripts.system_command import MAINTENANCE_ISSUER, MAINTENANCE_SUBJECT, maintenance_identity
+from .audit_log import record_event
 from .billing import _count, _subscription, period
 from .common import history
+from .organisations import first_department
 
 PARTY = tuple(s.InvoiceParty.model_fields)
 RECORDED = 'recorded'  # a payment typed in by hand; a provider's payments carry its own name
@@ -103,7 +107,30 @@ def ready(db):
     return _settings(db) is not None
 
 
-def _issue(db, row, settings, starts, ends, day, lines):
+def _issuer(db, organisation_id, actor):
+    """Resolve attribution once, only when this batch actually issues something."""
+    if actor is None:
+        department = first_department(db, organisation_id)
+        if department is None:
+            raise ValueError('No department for invoice history')
+        identity = maintenance_identity(db, m, select)
+        actor = SimpleNamespace(identity_id=identity.id, department_id=department.id, organisation_id=organisation_id)
+    else:
+        department = db.get(m.Department, actor.department_id)
+        if department is None or department.organisation_id != organisation_id or actor.organisation_id != organisation_id:
+            raise ValueError('Invoice issuer does not belong to the billed organisation')
+        # Recovery and system commands can supply the maintenance identity explicitly.
+        identity = db.execute(select(m.Identity.issuer, m.Identity.subject, m.Identity.disabled)
+                              .where(m.Identity.id == actor.identity_id)).one()
+    if identity.issuer == MAINTENANCE_ISSUER:
+        if identity.subject != MAINTENANCE_SUBJECT:
+            raise ValueError('Unknown invoice maintenance identity')
+        if not identity.disabled:
+            raise ValueError('Invoice maintenance identity must be disabled')
+    return actor
+
+
+def _issue(db, row, settings, starts, ends, day, lines, issuer):
     subtotal = sum(line['amount_minor'] for line in lines)
     taxes = _taxes(lines)
     tax = sum(row['amount_minor'] for row in taxes)
@@ -118,6 +145,9 @@ def _issue(db, row, settings, starts, ends, day, lines):
     settings.next_number += 1
     db.add(invoice)
     db.flush()
+    credit = invoice.total_minor <= 0
+    record_event(db, issuer, 'billing.credit.issue' if credit else 'billing.invoice.issue',
+                 reason='Credit issued' if credit else 'Invoice issued', target_type='billing_invoice', target_id=invoice.id)
     return invoice
 
 
@@ -129,27 +159,29 @@ def pause_billed(db, organisation):
     return settings is not None and settings.bill_paused
 
 
-def take_off_pause(db, organisation_id, paused_on, day):
+def take_off_pause(db, organisation_id, paused_on, day, *, actor=None):
     """On reactivation: credit the paused days of a period already invoiced, then invoice the periods that started during
     the pause without theirs. The day of the pause and the day of the return were used, so they are not taken off."""
     row, paused = _subscription(db, organisation_id, lock=True), (paused_on + timedelta(days=1), day)
     if row is None or row.activated_on is None or paused[0] >= day:
         return
+    issuer = None
     for old in _invoices(db, organisation_id):
         charges, away = _charged(old.lines), _paused_days(paused, old.period_starts_on, old.period_ends_on)
         if old.agreement != row.agreement or not charges or not away:
             continue
         credit = _share(sum(line['amount_minor'] for line in charges), away, (old.period_ends_on - old.period_starts_on).days)
         if credit:
+            issuer = issuer or _issuer(db, organisation_id, actor)
             # Never the first day of the period: its own invoice has that one, and no two of an agreement share it.
             starts = max(paused[0], old.period_starts_on + timedelta(days=1))
             _issue(db, row, _settings(db, lock=True), starts, max(starts + timedelta(days=1), min(day, old.period_ends_on)), day, [
                 {'description': f"{_days(away, 'paused')} of invoice {old.number}", 'quantity': 1, 'unit_minor': -credit,
-                 'amount_minor': -credit, 'tax_rate_bp': charges[0]['tax_rate_bp']}])
-    issue_due(db, organisation_id, day, paused)
+                 'amount_minor': -credit, 'tax_rate_bp': charges[0]['tax_rate_bp']}], issuer)
+    issue_due(db, organisation_id, day, paused, actor=actor)
 
 
-def issue_due(db, organisation_id, day, paused=None):
+def issue_due(db, organisation_id, day, paused=None, *, actor=None):
     """Issue every period that has started and is not invoiced yet, without the days of a pause that is not billed. Returns
     how many invoices were issued."""
     row = _subscription(db, organisation_id, lock=True)
@@ -157,7 +189,7 @@ def issue_due(db, organisation_id, day, paused=None):
         return 0
     invoices = _invoices(db, organisation_id)
     starts = row.invoiced_until or row.activated_on
-    settings, issued = None, 0
+    settings, issuer, issued = None, None, 0
     while starts <= day and (row.ends_on is None or starts < row.ends_on):
         # Its lock keeps the numbers in order without a gap, across every organisation.
         settings = settings or _settings(db, lock=True)
@@ -166,7 +198,8 @@ def issue_due(db, organisation_id, day, paused=None):
         ends = period(row.activated_on, row.terms['interval'], starts)[1]
         lines = _lines(db, row, invoices, starts, ends, day, settings.tax_rate_bp, paused)
         if lines:
-            invoices.append(_issue(db, row, settings, starts, ends, day, lines))
+            issuer = issuer or _issuer(db, organisation_id, actor)
+            invoices.append(_issue(db, row, settings, starts, ends, day, lines, issuer))
             issued += 1
         row.invoiced_until = starts = ends
     return issued

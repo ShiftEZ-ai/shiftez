@@ -8,6 +8,7 @@ import pytest
 from apps.api.services import events, staffing
 from packages.contracts.schemas import WhyInput
 from packages.domain import input_manifest, score
+from tests.clock_support import freeze_clock
 from tests.test_validation_score_wave2_equivalence import _rich_department
 
 
@@ -19,8 +20,7 @@ def draft(monkeypatch):
     org = SimpleNamespace(**data['organisation'], revision=1, input_revision=1, availability_revision=1)
     dept = SimpleNamespace(**data['department'], organisation_id=org.id, revision=1, catalogue_revision=1)
     actor = SimpleNamespace(organisation_id=org.id, department_id=dept.id, permits=lambda *roles: True)
-    now = staffing.m.now()
-    monkeypatch.setattr(staffing.m, 'now', lambda: now)
+    freeze_clock(monkeypatch)
     state = SimpleNamespace(data=data, workspace=workspace, actor=actor, pending=False, expiry=None, sql_null=False)
     monkeypatch.setattr(staffing, '_WHY_SOURCE_CACHE', OrderedDict())
     monkeypatch.setattr(staffing, '_WHY_RESULT_CACHE', OrderedDict())

@@ -269,6 +269,10 @@ def render():
                 found[field_name] = [low, high]
         return found
 
+    content += "export const PARTICIPATION_KINDS = " + json.dumps(typing.get_args(s.ParticipationKind)) + " as const;\n"
+    rate = s.MandatoryCompensation.model_json_schema()['properties']['overtime_rate_bps']
+    content += "export const COMPENSATION_RATE_BPS_LIMITS = " + json.dumps({
+        'min': rate['exclusiveMinimum'] + 1, 'max': rate['maximum']}) + " as const;\n"
     content += "export const SPREAD_GAP_LIMITS = " + json.dumps({
         'bounds': bounds(s.SpreadEvenly)['maximum_gap'], 'levelled': s.LEVELLED_GAP}) + " as const;\n"
     animation = (s.AutoscheduleAnimationSettings, s.AutoscheduleBigMoveSettings)

@@ -823,6 +823,8 @@ def test_cancel_hijri_year_and_restore_from_saved_set(browser, live_server, h):
 def test_calendar_preview_shows_draft_sources_and_holds_before_saving(browser, live_server, h):
     from functools import partial
 
+    from packages.contracts.schemas import DateSetRecord
+
     from .test_date_set_calendars import date_set as single_day
     from .test_series_date_effects import pattern
     from .test_series_reconciliation import materialise
@@ -870,6 +872,7 @@ def test_calendar_preview_shows_draft_sources_and_holds_before_saving(browser, l
         for value in ('4 Oct 2026', series['name'], 'Fixed assignment', 'recurring'):
             expect(details).to_contain_text(value)
         assert h.detail(draft) == original
-        assert next(r for r in h.get('admin', '/api/date-sets')['date_sets'] if r['id'] == dates['id']) == dates
+        saved = next(r for r in h.get('admin', '/api/date-sets')['date_sets'] if r['id'] == dates['id'])
+        assert DateSetRecord.model_validate(saved) == DateSetRecord.model_validate(dates)
     finally:
         context.close()

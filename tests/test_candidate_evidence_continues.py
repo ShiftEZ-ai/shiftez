@@ -256,7 +256,11 @@ def test_a_sign_that_cannot_be_written_takes_little_time_from_the_finish(run, mo
 @pytest.mark.parametrize('h', [pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
 def test_a_finish_that_waits_for_the_lock_of_all_saves_again_and_again_shows_a_living_worker(run, monkeypatch):
     """Each try gives up after its time. The sign needs no shared lock, and the lease is not renewed by waiting."""
-    engine = run.engine.execution_options(rota_write_settings=replace(run.h.settings, command_write_budget_ms=2000))
+    # Only the simulated waits advance time. A slow initial claim must not spend the short write budget.
+    start = monotonic()
+    monkeypatch.setattr(run.clock, 'monotonic', lambda: start + run.offset[0])
+    settings = replace(run.h.settings, command_write_budget_ms=2000)
+    engine = run.engine.execution_options(rota_write_settings=settings)
     prepare, signs, tries, busy = worker.prepare_generation_finish, worker_signs(run, monkeypatch), [], ExitStack()
 
     def prepared(*args, **kwargs):
@@ -267,6 +271,7 @@ def test_a_finish_that_waits_for_the_lock_of_all_saves_again_and_again_shows_a_l
         return ready
 
     def waited(seconds):  # after a try that did not get the lock
+        assert run.clock.monotonic() == tries[-1] + settings.command_write_budget_ms / 1000
         run.offset[0] += SILENT * 2 / 3
         tries.append(run.clock.monotonic())
         if len(tries) == 5:

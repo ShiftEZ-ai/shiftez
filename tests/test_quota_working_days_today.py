@@ -46,6 +46,20 @@ def department(h, **value):
     h.command('admin', 'department.settings', {**department_settings(h), **value}, me['department']['id'], me['organisation']['revision'])
 
 
+def rotation_calendar(h, person, closed=None):
+    department(h, operating_calendar_id=calendar(h, 'Synthetic hours', None))
+    ident, clinic = calendar(h, 'Synthetic clinic hours', closed), catalogue(h, 'services', h.seed['services'][1])
+    fields = CATALOGUE_SCHEMAS['services'].model_fields
+    h.configure('services', {**{key: clinic[key] for key in fields if key in clinic}, 'calendar_id': ident}, clinic['id'], clinic['revision'])
+    programme = h.configure('programmes', {'name': 'Synthetic programme', 'starts_on': '2026-01-01'})['record']['id']
+    span = {'starts_on': '2026-01-01', 'ends_on': '2027-01-01'}
+    h.configure('programme_memberships', {'person_id': person, 'programme_id': programme, **span})
+    cohort = h.configure('cohorts', {'name': 'Synthetic cohort', 'programme_id': programme, **span})['record']['id']
+    kind = h.configure('rotation_types', {'name': 'Synthetic rotation', 'starts_on': '2026-01-01'})['record']['id']
+    h.configure('rotations', {'person_id': person, 'cohort_id': cohort, 'rotation_type_id': kind, 'service_id': clinic['id'], **span})
+    return ident
+
+
 def setting(h, source, side, severity='mandatory'):
     """A number for one person that two duties keep, and the changes that make them break it and keep it again."""
     person, more, duties = h.seed['people'][0], {}, 2
@@ -93,16 +107,7 @@ def setting(h, source, side, severity='mandatory'):
         # Counted by rotation: the days of the clinic where the person is, out of those of the department.
         fits, breaks = (THIS_HALF, NEVER) if side == 'least' else (NEVER, THIS_HALF)
         duties, more = 1 if side == 'least' else 2, {'proration_basis': 'rotation_weekdays'}
-        department(h, operating_calendar_id=calendar(h, 'Synthetic hours', None))
-        ident, clinic = calendar(h, 'Synthetic clinic hours', fits), catalogue(h, 'services', h.seed['services'][1])
-        fields = CATALOGUE_SCHEMAS['services'].model_fields
-        h.configure('services', {**{key: clinic[key] for key in fields if key in clinic}, 'calendar_id': ident}, clinic['id'], clinic['revision'])
-        programme = h.configure('programmes', {'name': 'Synthetic programme', 'starts_on': '2026-01-01'})['record']['id']
-        span = {'starts_on': '2026-01-01', 'ends_on': '2027-01-01'}
-        h.configure('programme_memberships', {'person_id': person, 'programme_id': programme, **span})
-        cohort = h.configure('cohorts', {'name': 'Synthetic cohort', 'programme_id': programme, **span})['record']['id']
-        kind = h.configure('rotation_types', {'name': 'Synthetic rotation', 'starts_on': '2026-01-01'})['record']['id']
-        h.configure('rotations', {'person_id': person, 'cohort_id': cohort, 'rotation_type_id': kind, 'service_id': clinic['id'], **span})
+        ident = rotation_calendar(h, person, fits)
 
         def change(value):
             calendar(h, 'Synthetic clinic hours', value, ident)

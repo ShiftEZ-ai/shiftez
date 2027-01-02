@@ -267,7 +267,7 @@ def test_concurrent_rules_surfaces_share_inflight_read_and_unrelated_route_abort
         await settle(2);
         const aheadSent=catCount()-afterConcurrent;
         gate.splice(0).forEach(fn=>fn());
-        await Promise.all([ahead,p3]);
+        await Promise.all([ahead.catalogue(),p3]);
         const afterAhead=catCount()-afterConcurrent;
 
         // 3. Aborting a genuinely unrelated route (leavePage while page-scoped read is in flight) aborts cleanly

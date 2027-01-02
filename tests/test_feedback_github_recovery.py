@@ -220,7 +220,7 @@ def test_replacing_credential_during_post_does_not_mark_the_replacement_used(h, 
     from apps.api.services import github_integrations
     report_id = setup(h)
     object.__setattr__(h.settings, "fmuc_data_key", "17" * 32)
-    monkeypatch.setattr(github_integrations, "check_repository", lambda *args: (True, None))
+    monkeypatch.setattr(github_integrations, "check_repository", lambda repo, token, *, deadline: (True, None))
     first = h.command("operator", "integration.github.connect", {"repo": REPO, "token": TOKEN})
 
     def create(*args):

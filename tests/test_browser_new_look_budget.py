@@ -4,27 +4,37 @@ the browser's own figures (largest-contentful-paint, event timing), taken five t
 allowance for a slow machine: the nightly report gives the machine's own speed beside a failure.
 
 Golden clinics also report single-sample navigation and assignment times to visible DOM at three sizes.
-These observations have no pass/fail time budget."""
+The six-month staffing journey reports individual click times against nightly history.
+Neither benchmark has a pass/fail time budget."""
 import json
+from datetime import date, timedelta
+from itertools import cycle, pairwise
 from statistics import median
-from time import perf_counter
+from time import perf_counter, thread_time
 
 import pytest
 from playwright.sync_api import expect
-from sqlalchemy import select
+from sqlalchemy import func, insert, select
 
 from apps.api import models as m
 from apps.api.db import transaction
 from apps.api.services.job_slots import CHECK_KINDS, INTERACTIVE_KINDS
 from apps.worker.main import heartbeat, process_one
+from packages.contracts.schemas import SeriesDefinition
+from packages.domain.conditions import active_rules
+from packages.domain.time import local_midnight
 from scripts.golden_department import day
 
 from .browser_seed import storage_state
+from .conftest import TEST_ZONE
 from .synthetic_departments import seed_synthetic
-from .test_browser import PAGE_LOAD_MS, browser, live_server, loaded_page, new_context, open_app, reads_settled, sign_in, wait_until  # noqa: F401
+from .test_browser import (  # noqa: F401
+    PAGE_LOAD_MS, browser, drawn_duty, live_server, loaded_page, new_context, open_app, reads_settled, sign_in, wait_until,
+)
 from .test_browser_frontend_budget import department  # noqa: F401 -- a fixture
 from .test_browser_rule_catalogue import flag
 from .test_browser_schedule import checked
+from .golden_worker_timings import observe_worker, phase_times
 
 pytestmark = [pytest.mark.browser, pytest.mark.wall_benchmark]
 LCP_MS = 2500
@@ -119,7 +129,8 @@ WATCH_DOM = """(selector, click = true) => {
     const entries = [];
     const resources = new PerformanceObserver(list => entries.push(...list.getEntries()));
     resources.observe({type: 'resource', buffered: true});
-    window.timings = () => [...entries, ...resources.takeRecords()];
+    // A status read can already be in the records drained by the Put sample.
+    window.timings = () => { entries.push(...resources.takeRecords()); return entries; };
     if (selector) watch(0);
   }
 }"""
@@ -174,6 +185,59 @@ def visible_ms(page, selector):
     return round(sample['end'] - sample['start'], 1)
 
 
+def cold_resources(page, name, record_property):
+    """One snapshot for scripts and Rules reads: timings() drains pending observer records."""
+    metrics = page.evaluate("""rules => {
+      const end = window.sample.end;
+      const entries = window.timings().filter(r => r.responseEnd <= end).map(r => [r, new URL(r.name)]);
+      const metrics = {scripts: entries.filter(([, url]) => url.pathname.endsWith('.js')).length};
+      if (!rules) return metrics;
+
+      // Keep URLs here. Count every completed attempt, reporting phases for the last to finish.
+      const reads = entries.filter(([, url]) => url.origin === location.origin && url.pathname.startsWith('/api/'));
+      const ms = n => Math.round(n * 10) / 10;
+      function read(key, path, matches = () => true, detail = false) {
+        const hits = reads.filter(([, url]) => url.pathname === path && matches(url.searchParams));
+        metrics[key + '_count'] = hits.length;
+        if (!hits.length) return 0;
+        const [last] = hits.reduce((a, b) => a[0].responseEnd > b[0].responseEnd ? a : b);
+        metrics[key + '_response_end_ms'] = ms(last.responseEnd);
+        if (detail) {
+          metrics[key + '_start_ms'] = ms(last.startTime);
+          metrics[key + '_request_start_ms'] = ms(last.requestStart);
+          metrics[key + '_response_start_ms'] = ms(last.responseStart);
+          metrics[key + '_encoded_bytes'] = last.encodedBodySize;
+        }
+        return last.responseEnd;
+      }
+      // Boot, store.ready and the live list are awaited. This gap includes any other work before visibility.
+      const live = q => !q.has('workspace_id') && !q.has('baseline_id');
+      const lastData = Math.max(
+        read('me', '/api/me'), read('pulse', '/api/pulse'), read('leave_types', '/api/leave-types'),
+        read('catalogues_full', '/api/catalogues', q =>
+          !['active_only', 'boot', 'counts_only', 'include', 'known'].some(k => q.has(k)), true),
+        read('tree_views', '/api/table-views', q => q.get('table') === 'rule-tree', true),
+        read('catalogue', '/api/rules/catalogue', live, true),
+        read('questions', '/api/rules-explained', q =>
+          live(q) && q.get('group_by') === 'question' && !q.has('rule_ids'), true));
+      metrics.data_to_visible_ms = ms(end - lastData);
+      read('catalogues_active', '/api/catalogues', q => q.get('active_only') === 'true', true);
+      read('directory', '/api/directory');
+      read('capabilities', '/api/policies/capabilities');
+      read('floors', '/api/organisation/compliance-floors');
+      read('conversions', '/api/rules/catalogue/conversions');
+      return metrics;
+    }""", name == 'rules')
+    for key, value in metrics.items():
+        record_property(f'cold_{name}_{key}', value)
+    assert metrics['scripts'] > 0
+    if name == 'rules':
+        for key in ('catalogue', 'questions'):
+            assert metrics[f'{key}_count'] > 0, key
+            assert 0 < metrics[f'{key}_start_ms'] <= metrics[f'{key}_response_end_ms'], key
+        assert metrics['data_to_visible_ms'] >= 0
+
+
 def assign_twice(page, targets, record_property):
     saved = {}
     for index, shift in enumerate(targets, 1):
@@ -223,10 +287,7 @@ def test_golden_clinic_routes_and_consecutive_saves(browser, live_server, h, rec
             context.add_init_script(f'({WATCH_DOM})({json.dumps(selector)}, false)')
             page = open_app(context, live_server, route)
             record_property(f'cold_{name}_ms', visible_ms(page, selector))
-            scripts = page.evaluate("""() => window.timings().filter(r =>
-              r.responseEnd <= window.sample.end && new URL(r.name).pathname.endsWith('.js')).length""")
-            assert scripts > 0
-            record_property(f'cold_{name}_scripts', scripts)
+            cold_resources(page, name, record_property)
             expect(page.locator('#main [role=alert]')).to_have_count(0)
             if name == 'week':
                 reads_settled(page)
@@ -240,9 +301,15 @@ def test_golden_clinic_routes_and_consecutive_saves(browser, live_server, h, rec
 
 def run_worker(engine, kinds, record_property, name):
     """One real claim through process_one return, including persistence and cleanup, excluding queue delay."""
-    started = perf_counter()
-    assert process_one(engine, kinds=kinds)
-    record_property(name, round((perf_counter() - started) * 1000, 1))
+    with observe_worker(kinds) as marks:
+        cpu = thread_time()
+        started = perf_counter()
+        assert process_one(engine, kinds=kinds, recovered=lambda: marks.update(claim=perf_counter()))
+        ended = perf_counter()
+        cpu = thread_time() - cpu
+    record_property(name, round((ended - started) * 1000, 1))
+    for phase, ms in phase_times(marks, started, ended, cpu).items():
+        record_property(f'{name.removesuffix("_ms")}_{phase}_ms', ms)
 
 
 def worker_choices(page, shift, engine, record_property):
@@ -272,6 +339,55 @@ def worker_choices(page, shift, engine, record_property):
         page.remove_listener('response', received)
 
 
+# Arm while the worker is held. The result can be visible before Python even reads the stored count.
+WATCH_CHECK = r"""shift => {
+  const view = document.querySelector('#schedule-view'), grid = view.querySelector('.wk-grid');
+  const cells = [...grid.querySelectorAll('.wk-cell[data-session]')];
+  const untouched = cells.filter(c => !c.dataset.session.split(/\s+/).includes(shift));
+  const message = () => document.querySelector('.wg-bench .wg-done .truncate');
+  const visible = n => n?.getClientRects().length && n.checkVisibility({visibilityProperty: true});
+  if (!untouched.length || untouched.length === cells.length || !visible(message()) ||
+      !message().textContent.includes('Checking the rest of the rota')) throw Error('Missing pending Week edit');
+  const now = () => new PerformanceMark('check').startTime;
+  const pending = now();
+  const observer = new MutationObserver(() => {
+    const node = message();
+    const match = node?.textContent.match(/ (?:Rota check passed|(\d+) must fix left in the rota)\.$/);
+    if (!match || !visible(node)) return;
+    const end = now();
+    observer.disconnect();
+    const current = document.querySelector('#schedule-view'), week = current?.querySelector('.wk-grid');
+    window.completedCheck = {pending, end, errors: Number(match[1] || 0),
+      same_view: view === current, same_grid: grid === week, untouched: untouched.length,
+      kept: untouched.filter(c => week?.contains(c)).length};
+  });
+  observer.observe(document, {subtree: true, childList: true, characterData: true,
+    attributeFilter: ['hidden', 'class', 'style', 'data-reading']});
+}"""
+
+
+def validation_response_ms(resources, jobs, sample, job_id, workspace_id, revision):
+    """Pair only serial reads of this exact status endpoint. Resource Timing has no job body."""
+    if len(resources) != len(jobs):
+        return None
+    previous = 0
+    matches = []
+    for (start, end), job in zip(sorted(resources), jobs, strict=True):
+        if not previous < start <= end:
+            return None  # Overlap makes response order ambiguous.
+        previous = end
+        if not sample['pending'] <= end <= sample['end']:
+            continue
+        delta = job.get('delta') or {}
+        if (job.get('id') == job_id and job.get('kind') == 'validation' and job.get('status') == 'succeeded'
+                and job.get('workspace_id') == workspace_id and delta.get('kind') == 'complete_check'
+                and delta.get('workspace_id') == workspace_id and delta.get('revision') == revision
+                and delta.get('stale') is False and delta.get('partial') is False
+                and (delta.get('validation') or {}).get('error_count') == sample['errors']):
+            matches.append(end)
+    return round(sample['end'] - matches[0], 1) if len(matches) == 1 else None
+
+
 @pytest.mark.parametrize('size', ['s', 'm', 'l'])
 def test_golden_clinic_week_save_with_worker(browser, h, request, record_property, size):  # noqa: F811
     """One controlled worker pass per job. Click-to-check includes the deliberate hold for pending assertions."""
@@ -291,6 +407,13 @@ def test_golden_clinic_week_save_with_worker(browser, h, request, record_propert
         page.evaluate(f'({WATCH_DOM})(null, false)')  # Start resource timing without a navigation sample.
         worker_choices(page, shift, engine, record_property)
         heartbeat(engine, ping=False)
+        finished = []
+
+        def status_read(read):
+            if read.url.endswith('/status'):
+                finished.append(read)
+
+        page.on('requestfinished', status_read)
         person, chip, response = put_first(page, shift, record_property)
         saved = response.json()
         revision = draft['revision'] + 1
@@ -311,6 +434,7 @@ def test_golden_clinic_week_save_with_worker(browser, h, request, record_propert
             assert job.input_snapshot['workspace']['revision'] == revision
 
         # Take both observations on the click's native Chromium clock. Neither is a production queue wait.
+        page.evaluate(WATCH_CHECK, shift)
         since_click = "() => new PerformanceMark('check').startTime - window.sample.start"
         record_property('click_to_controlled_validation_start_ms', round(page.evaluate(since_click), 1))
         run_worker(engine, CHECK_KINDS, record_property, 'validation_worker_ms')
@@ -327,5 +451,207 @@ def test_golden_clinic_week_save_with_worker(browser, h, request, record_propert
                                      timeout=PAGE_LOAD_MS)
         record_property('click_to_validation_message_observed_ms', round(page.evaluate(since_click), 1))
         expect(page.locator(chip).first).to_have_attribute('data-assignment', assignment)
+        # Live events wake awaitJob's ordinary GET. ?events=true belongs to the Auto-schedule panel.
+        status = f'{server}/api/jobs/{job_id}/status'
+        sample, resources = page.evaluate("""url => [window.completedCheck, window.timings()
+          .filter(r => r.name === url && r.initiatorType === 'fetch')
+          .map(r => [r.startTime, r.responseEnd])]""", status)
+        assert sample and sample['errors'] == errors and sample['pending'] <= sample['end']
+        for key in ('same_view', 'same_grid', 'untouched', 'kept'):
+            record_property(f'validation_{key}', sample[key])
+        page.remove_listener('requestfinished', status_read)
+        replies = [r.response() for r in finished if r.url == status]
+        jobs = [r.json().get('job') or {} if r and r.status == 200 and r.request.method == 'GET' else {}
+                for r in replies]
+        ms = validation_response_ms(resources, jobs, sample, job_id, draft['id'], revision)
+        record_property('validation_response_matched', ms is not None)
+        if ms is not None:
+            record_property('validation_response_to_dom_ms', ms)
     finally:
+        context.close()
+
+
+def staffing_inputs(h, people, start, end):
+    """Keep all series defaults available. Four other candidates are restricted each morning and 16 are on leave."""
+    from .test_backend_reads_scale import insert_read_policies
+    from .test_rule_map import rule
+
+    # Defaults 0–79 work in history, 0–31 and 80 in the draft. The weekly limits allow their 28-hour weeks.
+    data = {'workspace': h.seed}
+    policies = [rule(data, 'Rest between duties', {'kind': 'min_rest', 'hours': 11}),
+                rule(data, 'Weekly hours', {'kind': 'max_hours', 'hours': 40, 'window': 'week'})]
+    policies += [rule(data, f'Weekly hours {i}', {'kind': 'max_hours', 'hours': 30 + i % 10, 'window': 'week'},
+                      {'person_id': person}) for i, person in enumerate(people[32:49])]
+    policies += [rule(data, f'Morning restriction {i}', {'kind': 'restriction'},
+                      {'person_id': person, 'weekdays': [i % 7], 'end_time': '12:00'})
+                 for i, person in enumerate(people[81:109])]
+    insert_read_policies(h, policies)
+
+    # Rotate through a separate pool so leave and restrictions always block distinct candidates.
+    pool = cycle(people[109:])
+    leave = []
+    for day in range((end - start).days):
+        on = local_midnight(start + timedelta(days=day), TEST_ZONE)
+        leave.extend({'person_id': next(pool), 'department_id': h.seed['department_id'],
+                      'kind': 'recorded_leave', 'private_reason': 'Synthetic leave', 'recorded_by': h.seed['identities']['coordinator'],
+                      'start': on, 'end': on + timedelta(days=1)} for _ in range(16))
+    with transaction(h.app.state.engine, write=True) as db:
+        db.execute(insert(m.Availability), leave)
+        db.get(m.Organisation, h.seed['organisation_id']).availability_revision += 1
+
+
+def six_month_rota(h, record_property):
+    """March–May published, June–August in one draft. The API expands and checks every session."""
+    from .test_pending_edit_delta_bounds import extra_people, single_clinic
+    from .unit_seed import fast_publish
+
+    people = extra_people(h, 260 - len(h.seed['people']), h.seed['people'][0])
+    duty, hall = single_clinic(h, staff=2)
+    # Forty staffed daily sessions for history. The draft uses sixteen plus a four-week series short one person.
+    start, end = date(2027, 3, 1), date(2027, 9, 1)
+    staffing_inputs(h, people, start, end)
+    series = []
+    with transaction(h.app.state.engine, write=True) as db:
+        for i in range(41):
+            gap = i == 40
+            definition = SeriesDefinition(timezone=TEST_ZONE, anchor=start, service_ids=h.seed['services'][:1],
+                days=[{'weekday': d, 'start_time': '08:00', 'end_time': '12:00'} for d in range(7)],
+                default_person_ids=people[2 * i:2 * i + (1 if gap else 2)], usual_assignees_fixed=False)
+            series.append(m.uid())
+            db.add(m.RecurringSeries(id=series[-1], department_id=h.seed['department_id'], name=f'Synthetic {i}',
+                assignment_type_id=duty, location_id=hall, starts_on=start, ends_on=date(2027, 6, 29) if gap else None,
+                definition=definition.model_dump(mode='json')))
+
+    def create(first, last, ids):
+        return h.command('coordinator', 'workspace.create', {'name': f'Synthetic {first}', 'starts_on': first,
+            'ends_on': last, 'series_ids': ids}, hydrate_validation=False)['workspace']
+
+    months = ['2027-03-01', '2027-04-01', '2027-05-01', '2027-06-01']
+    for first, last in pairwise(months):
+        fast_publish(h, create(first, last, series[:40]))
+    w = create(months[-1], end.isoformat(), [*series[:16], series[-1]])
+    with transaction(h.app.state.engine) as db:
+        published = [len(snapshot['shifts']) for snapshot in db.scalars(select(m.Publication.snapshot).where(
+            m.Publication.department_id == h.seed['department_id'], m.Publication.current).order_by(m.Publication.starts_on))]
+        leave = db.scalar(select(func.count()).select_from(m.Availability).where(
+            m.Availability.department_id == h.seed['department_id'], m.Availability.kind == 'recorded_leave'))
+    assert published == [1240, 1200, 1240]
+    data = h.snapshot(w)
+    rules = active_rules(data)
+    counts = {'people': len(data['people']), 'published_sessions': sum(published), 'draft_sessions': len(data['focus_ids']),
+              'recorded_leave': leave, 'active_rules': len(rules),
+              'person_rules': sum(bool(p['definition']['scope'].get('person_id')) for p in rules)}
+    assert counts == {'people': 260, 'published_sessions': 3680, 'draft_sessions': 1500,
+                      'recorded_leave': 2944, 'active_rules': 47, 'person_rules': 45}
+    # The picker loads the draft plus neighbouring dates, not all six months of leave.
+    counts['snapshot_leave'] = sum(row['kind'] == 'recorded_leave' for row in data['availability'])
+    assert counts['snapshot_leave'] >= 1472  # 16 per day across the 92-day draft.
+    for name, value in counts.items():
+        record_property(name, value)
+    gaps = {s['id']: s['participants'][0]['person_id'] for s in data['shifts']
+            if s.get('series_id') == series[-1] and len(s['participants']) == 1}
+    assert len(gaps) == 28
+    return w, gaps, counts['people'] - 1  # The colleague already on each of these sessions is excluded.
+
+
+# Capture the actual click, excluding Playwright's scroll and actionability checks. A held answer is inert while busy.
+# Only the final result has Show all, even when a provisional page already offers people who can take the place.
+WATCH_CLICK = """assigning => {
+  window.__clickTimes = {};
+  addEventListener('click', () => {
+    const start = performance.now(), times = window.__clickTimes;
+    const frame = () => {
+      const grid = document.querySelector('.wg-pbody:not([aria-busy=true])');
+      if (assigning) {
+        if (document.querySelector('.wg-done')?.checkVisibility()) times.confirmed = performance.now() - start;
+      } else if (grid?.querySelector('button.wg-put:not(.warn):enabled')?.checkVisibility()) {
+        times.usable ??= performance.now() - start;
+        if (grid.querySelector('.wg-wait button')) times.final = performance.now() - start;
+      }
+      if (times.final == null && times.confirmed == null) requestAnimationFrame(frame);
+    };
+    requestAnimationFrame(frame);
+  }, {capture:true, once:true});
+}"""
+
+
+def check_staffing_exclusions(h, w, selected):
+    """Inspect completed worker answers outside the timed clicks. Keep only aggregate counts."""
+    checked = set()
+    with transaction(h.app.state.engine) as db:
+        results = db.scalars(select(m.Job.result).where(m.Job.workspace_id == w['id'], m.Job.kind == 'fill_options',
+                                                       m.Job.status == 'succeeded'))
+        for result in results:
+            if result['shift_id'] not in selected:
+                continue
+            blocked = [{f['code'] for f in c['findings'] if f['severity'] == 'error'}
+                       for c in result['candidates'] if c['status'] == 'blocked']
+            assert sum('UNAVAILABLE' in codes for codes in blocked) == 16
+            assert sum('RESTRICTION' in codes for codes in blocked) == 4
+            checked.add(result['shift_id'])
+    assert checked == selected
+
+
+def test_six_month_availability_and_assignment(browser, h, request, tmp_path, record_property):
+    from .test_browser_autoschedule_liveness import DESKTOP, RealWorker
+    from .test_draft_edit_scale import same_check, stored, whole_check
+
+    w, open_places, candidate_count = six_month_rota(h, record_property)
+    h.live_worker = True
+    origin = request.getfixturevalue('live_server')
+    context, page = sign_in(browser, origin, 'coordinator', DESKTOP, todays_look=False)
+    worker = RealWorker(tmp_path, held=False)
+    try:
+        worker.until(page, 'worker ready', lambda: page.request.get(origin + '/health/service').ok)
+        # Start with a fresh document so a worker probe from before startup cannot select the synchronous path.
+        page.goto('about:blank')
+        page.goto(f"{origin}/#schedule/week/{w['starts_on']}?edit={w['id']}&look=new")
+        grid = page.locator('#schedule-view:not([data-reading]) .wk-grid')
+        gaps = grid.locator('button.pchip.gap[data-shift]')
+        expect(gaps.nth(1)).to_be_visible(timeout=PAGE_LOAD_MS)
+        first, other = (gaps.nth(i).get_attribute('data-shift') for i in range(2))
+        assert first != other and {first, other} <= open_places.keys()
+        bench = page.locator('.wg-bench')
+        asked = []
+        page.on('response', lambda r: asked.append((r.request.post_data_json['shift_id'], r.status))
+                if '/api/planner/fill-options' in r.url and r.request.method == 'POST' else None)
+        for label, shift in [('first', first), ('repeat', first), ('different', other)]:
+            page.evaluate(WATCH_CLICK, False)
+            grid.locator(f'button.pchip.gap[data-shift="{shift}"]').click()
+            all_people = bench.get_by_role('button', name=f'Show all {candidate_count}', exact=True)
+            expect(all_people).to_be_visible(timeout=PAGE_LOAD_MS)
+            times = page.wait_for_function('() => window.__clickTimes.final != null && window.__clickTimes',
+                                           timeout=PAGE_LOAD_MS).json_value()
+            for stage in ('usable', 'final'):
+                record_property(f'{label}_{stage}_ms', times[stage])
+            if shift == first:
+                bench.get_by_role('button', name='Everyone', exact=True).click()
+                expect(bench.locator('.wg-put')).to_have_count(0)
+        assert (first, 202) in asked and (other, 202) in asked, asked
+
+        check_staffing_exclusions(h, w, {first, other})
+
+        put = bench.locator('button.wg-put:not(.warn)').first
+        person = put.evaluate("b => b.closest('[data-bench-person]').dataset.benchPerson")
+        page.evaluate(WATCH_CLICK, True)
+        put.click()
+        done = bench.locator('.wg-done')
+        expect(done).to_contain_text('added to', timeout=PAGE_LOAD_MS)
+        times = page.wait_for_function('() => window.__clickTimes.confirmed != null && window.__clickTimes',
+                                       timeout=PAGE_LOAD_MS).json_value()
+        record_property('assignment_confirmed_ms', times['confirmed'])
+        expect(done).to_contain_text('Every place is filled', timeout=PAGE_LOAD_MS)
+        assigned = drawn_duty(grid, other, person)
+        expect(assigned).to_be_visible()
+        reload_started = perf_counter()
+        page.reload()
+        expect(assigned).to_be_visible(timeout=PAGE_LOAD_MS)
+        record_property('reload_ms', round((perf_counter() - reload_started) * 1000))
+        expect(grid.locator(f'.pchip.gap[data-shift="{other}"]')).to_have_count(0)
+        expect(grid.locator(f'.pchip.gap[data-shift="{first}"]')).to_be_visible()
+        saved = next(s for s in h.detail(w)['shifts'] if s['id'] == other)
+        assert sorted(p['person_id'] for p in saved['participants']) == sorted([open_places[other], person])
+        assert same_check(stored(h, w), whole_check(h, w))
+    finally:
+        worker.kill()
         context.close()

@@ -16,6 +16,7 @@ from apps.api.db import EngineRef, transaction
 from apps.api.read_io import AcceptAwareGZipMiddleware
 from apps.api.services.conditional_reads import conditional_json
 from packages.contracts.schemas import SCHEDULE_DETAIL_FIELDS
+from tests.clock_support import freeze_clock
 from tests.conftest import sqlite_harness
 from tests.governance_support import identity
 
@@ -273,7 +274,11 @@ def test_workspace_get_accept_encoding_negotiation(h, monkeypatch):
     serialization.clear_workspace_json_cache()
 
 
-def test_authorized_encoding_selection_and_denials(h):
+def test_authorized_encoding_selection_and_denials(h, monkeypatch):
+    from apps.api.services import branding as branding_service
+
+    freeze_clock(monkeypatch)
+    monkeypatch.setattr(branding_service, "asset_url", lambda name: f"/assets/{name}")
     workspace = _ensure_large_workspace(h)
     client = h.client("coordinator")
     base = f"/api/workspaces/{workspace['id']}"

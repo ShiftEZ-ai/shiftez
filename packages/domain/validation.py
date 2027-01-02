@@ -5836,7 +5836,8 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
     for pid, entries in commitments.items():
         entries.sort(key=lambda row: row[2])
     if person_order is None:
-        person_order = list(commitments.keys())
+        seen_pids = commitments.keys()
+        person_order = list(seen_pids)
     # A duty's own staffing and cover shared by several duties read the same bookings.
     double_booked = DoubleBooked(shifts, booked)
     overlap_groups = defaultdict(list)
@@ -6741,6 +6742,9 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
 
     for policy_index, policy, named, max_hours_counting in selected_person_rules:
         check()
+        # Assignment-only checks also visit people with retained findings but no rebuilt commitments.
+        if named is not None and seen_pids.isdisjoint(named):
+            continue
         rule = policy["definition"]["rule"]
         kind = rule["kind"]
         if policy["status"] != "active" or kind in NOT_PERSON_RULES:

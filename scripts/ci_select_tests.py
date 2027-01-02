@@ -67,11 +67,14 @@ WEB_REQUIRED = re.compile(r"client_modules|compiled_client|web_assets|build_web|
                           r"|[\"']apps[\"']\s*[/,]\s*[\"']web|generated\.[jt]s|playwright"
                           r"|[\"'](?:node|npm|npx|dist)[\"']|which\([\"']node|\bnode -", re.I)
 # Without a recorded run, anything that starts the app might serve the built client.
-WEB_POSSIBLE = re.compile(r"\bh\b|\bpg\b|harness|TestClient|create_app|\bclient\b", re.I)
 WEB_POSSIBLE_AST_NAMES = frozenset({
-    "h", "pg", "harness", "postgres_harness", "TestClient", "create_app",
-    "client", "getfixturevalue", "live_server", "cp_server",
+    "h", "pg", "harness", "postgres_harness", "sqlite_harness", "scale_harness",
+    "TestClient", "create_app", "client", "getfixturevalue", "live_server", "cp_server",
 })
+WEB_POSSIBLE = re.compile(
+    r"\b(?:" + "|".join(re.escape(name) for name in sorted(WEB_POSSIBLE_AST_NAMES)) + r")\b|harness",
+    re.I,
+)
 # On PRs where the marker audit narrows to changed files (plan["changed"] set), test_postgres_markers.py runs in ~1.5s
 # rather than main's ~234s full-tree scan. Keep the full duration whenever audit-escalating files change.
 MARKER_AUDIT_PR_SECONDS = 5.0
@@ -233,6 +236,10 @@ EXTRA_GUARDS = {
     "tests/test_ci_guard_lists.py": ("",),
     "tests/test_css_has_selector_guard.py": (WEB_PUBLIC,),
     "tests/test_web_has_selectors.py": (WEB_PUBLIC,),
+    # Pure AST/text source-scanning guards with no import edges to every scanned module.
+    "tests/test_unavailable_outcome_contract.py": ("apps/api/", "packages/contracts/"),
+    "tests/test_snapshot_input_writers.py": ("apps/api/", "apps/worker/", "packages/"),
+    "tests/test_web_copy.py": (WEB_SOURCE,),
     # Runs the generator in a subprocess, so no recorded use connects it to a route or a schema.
     "tests/v2/test_gate_0c_prep.py": ("apps/api/", "packages/contracts/", "apps/web-v2/", "scripts/generate_web_v2_contracts.py"),
 }
@@ -353,6 +360,10 @@ def words(text):
     return frozenset(word for word in WORD.findall(text) if len(word) > 3)
 
 
+def _is_web_possible_name(name):
+    return name in WEB_POSSIBLE_AST_NAMES or "harness" in name.lower()
+
+
 @cache
 def source_might_need_web(source):
     """AST-based check for app/harness fixtures or constructors, ignoring strings/comments (fails closed on SyntaxError)."""
@@ -363,11 +374,11 @@ def source_might_need_web(source):
     except (SyntaxError, ValueError):
         return True
     for node in ast.walk(tree):
-        if isinstance(node, ast.arg) and node.arg in WEB_POSSIBLE_AST_NAMES:
+        if isinstance(node, ast.arg) and _is_web_possible_name(node.arg):
             return True
-        if isinstance(node, ast.Name) and node.id in WEB_POSSIBLE_AST_NAMES:
+        if isinstance(node, ast.Name) and _is_web_possible_name(node.id):
             return True
-        if isinstance(node, ast.Attribute) and node.attr in WEB_POSSIBLE_AST_NAMES:
+        if isinstance(node, ast.Attribute) and _is_web_possible_name(node.attr):
             return True
     return False
 
@@ -470,15 +481,16 @@ def _expand_symbol_closure(seeds, ref_by):
 def diff_changed_symbols(old_source, new_source):
     """Return top-level symbols affected between old_source and new_source, or None to fail closed.
 
-    Fails closed (returns None) on missing/new/deleted files, SyntaxError, star imports, or any change to
-    module-level non-definition statements. Expands changed symbols across intra-module references so editing a
-    constant or helper referenced by an exported function marks the exported function affected too.
+    Fails closed (returns None) on missing/new/deleted files, SyntaxError, star imports, any change to
+    module-level non-definition statements, or when any affected symbol is referenced by a module-level
+    non-definition statement. Expands changed symbols across intra-module references so editing a constant
+    or helper referenced by an exported function marks the exported function affected too.
     """
     if old_source is None or new_source is None:
         return None
     try:
-        _, old_defs, old_nodes, old_other, _ = _parse_top_level_symbols(old_source)
-        _, new_defs, new_nodes, new_other, _ = _parse_top_level_symbols(new_source)
+        _, old_defs, old_nodes, old_other, old_other_refs = _parse_top_level_symbols(old_source)
+        _, new_defs, new_nodes, new_other, new_other_refs = _parse_top_level_symbols(new_source)
     except (SyntaxError, ValueError):
         return None
     if old_other != new_other:
@@ -490,7 +502,26 @@ def diff_changed_symbols(old_source, new_source):
     if not directly_changed:
         return frozenset()
     ref_by = _intra_module_ref_graph((old_nodes, new_nodes))
-    return _expand_symbol_closure(directly_changed, ref_by)
+    affected = _expand_symbol_closure(directly_changed, ref_by)
+    if affected & (old_other_refs | new_other_refs):
+        return None
+    return affected
+
+
+def _normalize_changed_symbols(changed_symbols):
+    if changed_symbols is None:
+        return None
+    normalized = {}
+    for path, symbols in changed_symbols.items():
+        key = ci_change_scope.normalize_repo_path(path)
+        if key in normalized:
+            prev = normalized[key]
+            normalized[key] = (
+                None if (prev is None or symbols is None) else (frozenset(prev) | frozenset(symbols))
+            )
+        else:
+            normalized[key] = symbols
+    return normalized
 
 
 def base_file_text(base, path, root=None):
@@ -659,6 +690,10 @@ class Repository:
         self._symbol_cache[path] = info
         return info
 
+    def _conftest_subtree_tests(self, path):
+        prefix = "" if path == CONFTEST else f"{Path(path).parent.as_posix()}/"
+        return [test for test in self.tests if not prefix or test.startswith(prefix)]
+
     def test_importers(self, changed, changed_symbols=None):
         """Every test file in tests/ affected via imports of a changed tests/*.py module.
 
@@ -667,7 +702,10 @@ class Repository:
         intra-module references. Any missing diff, new/deleted file, syntax error, module-level edit, wildcard/module
         import, or ``conftest.py`` edit fails closed.
         """
-        seeds = [path for path in changed if path.startswith("tests/") and path.endswith(".py")]
+        normalized_changed = [ci_change_scope.normalize_repo_path(path) for path in changed]
+        seeds = list(dict.fromkeys(
+            path for path in normalized_changed if path.startswith("tests/") and path.endswith(".py")
+        ))
         if not seeds:
             return set()
         seed_set = set(seeds)
@@ -677,9 +715,11 @@ class Repository:
             seen, pending = set(), []
             for seed in seeds:
                 if Path(seed).name == "conftest.py":
-                    prefix = "" if seed == CONFTEST else f"{Path(seed).parent.as_posix()}/"
-                    matched.update(path for path in self.tests if not prefix or path.startswith(prefix))
-                else:
+                    matched.update(self._conftest_subtree_tests(seed))
+                    if seed != CONFTEST and seed not in seen:
+                        seen.add(seed)
+                        pending.append(seed)
+                elif seed not in seen:
                     seen.add(seed)
                     pending.append(seed)
             while pending:
@@ -687,18 +727,24 @@ class Repository:
                     if importer.startswith("tests/") and importer != CONFTEST and importer not in seen:
                         seen.add(importer)
                         pending.append(importer)
+                        if Path(importer).name == "conftest.py":
+                            matched.update(self._conftest_subtree_tests(importer))
             return ((seen | matched) - seed_set) & set(self.tests)
 
+        normalized_symbols = _normalize_changed_symbols(changed_symbols)
         affected = {}
         pending = []
 
         for seed in seeds:
             if Path(seed).name == "conftest.py":
-                # Any conftest.py edit affects every test under its directory (fail closed).
-                prefix = "" if seed == CONFTEST else f"{Path(seed).parent.as_posix()}/"
-                matched.update(path for path in self.tests if not prefix or path.startswith(prefix))
+                # Any conftest.py edit affects every test under its directory (fail closed) and, for nested
+                # conftest.py modules, also propagates to explicit external importers.
+                matched.update(self._conftest_subtree_tests(seed))
+                if seed != CONFTEST and affected.get(seed, ()) is not None:
+                    affected[seed] = None
+                    pending.append(seed)
                 continue
-            symbols = None if (changed_symbols is None or seed not in changed_symbols) else changed_symbols[seed]
+            symbols = None if seed not in normalized_symbols else normalized_symbols[seed]
             affected[seed] = None if symbols is None else set(symbols)
             if affected[seed] is None or affected[seed]:
                 pending.append(seed)
@@ -714,6 +760,8 @@ class Repository:
                 info = self._symbol_info(importer)
                 if info is None:
                     matched.add(importer)
+                    if Path(importer).name == "conftest.py":
+                        matched.update(self._conftest_subtree_tests(importer))
                     if affected.get(importer, ()) is not None:
                         affected[importer] = None
                         pending.append(importer)
@@ -742,6 +790,8 @@ class Repository:
                 if not edge_hit:
                     continue
                 matched.add(importer)
+                if Path(importer).name == "conftest.py":
+                    matched.update(self._conftest_subtree_tests(importer))
                 if not fail_closed:
                     expanded = _expand_symbol_closure(local_seeds, info["ref_by"])
                     if expanded & info["other_refs"]:
@@ -1029,16 +1079,18 @@ def apply_fast_path(selection, changed, repository, *, changed_symbols=None, for
     Any runtime, contract, migration, workflow, script, config, helper, or conftest change classifies as ``standard``
     and keeps ``selection`` untouched so every mandatory clinical-safety, tenancy, and migration invariant runs.
     """
-    tier = ci_change_scope.classify_pr_tier(changed or ())
+    raw_changed = list(changed or ())
+    tier = ci_change_scope.classify_pr_tier(raw_changed)
     if tier == ci_change_scope.PR_TIER_STANDARD:
         return selection
 
+    normalized_changed = list(dict.fromkeys(ci_change_scope.normalize_repo_path(path) for path in raw_changed))
+    changed_set = set(normalized_changed)
     test_set = set(repository.tests)
     if tier == ci_change_scope.PR_TIER_DOCS_ONLY:
         chosen = {path: "full" for path in DOC_DEFAULT_GUARDS if path in test_set}
-        for path in changed:
-            normalized = ci_change_scope.normalize_repo_path(path)
-            for doc_test in DOC_TESTS.get(normalized, ()):
+        for path in normalized_changed:
+            for doc_test in DOC_TESTS.get(path, ()):
                 if doc_test in test_set:
                     chosen[doc_test] = "full"
         if chosen:
@@ -1051,25 +1103,28 @@ def apply_fast_path(selection, changed, repository, *, changed_symbols=None, for
         return fallback or selection
 
     # PR_TIER_TESTS_ONLY: run directly changed tests, symbol-matched reverse importers, and required test-tree guards.
-    chosen = {path: "full" for path in changed if path in test_set}
+    normalized_symbols = _normalize_changed_symbols(changed_symbols)
+    chosen = {path: "full" for path in normalized_changed if path in test_set}
     if force_test_importers:
-        for path in repository.test_importers(changed, changed_symbols=changed_symbols):
+        for path in repository.test_importers(normalized_changed, changed_symbols=normalized_symbols):
             chosen[path] = "full"
     for path in TESTS_ONLY_LIGHTWEIGHT_GUARDS:
         if path in test_set:
             chosen[path] = "full"
     for path in repository.tests:
         guards = invariant_guards(repository.text[path])
-        if guards and (path in changed or any(name.startswith(guards) for name in changed)):
+        if guards and (path in changed_set or any(name.startswith(guards) for name in normalized_changed)):
             chosen[path] = "full"
-    for path in guards_of(changed, repository, PERF_COUNTER_GUARDS):
+    for path in guards_of(normalized_changed, repository, PERF_COUNTER_GUARDS):
         chosen[path] = "full"
     for path, prefixes in EXTRA_GUARDS.items():
-        if path in test_set and (path in changed or any(prefix and name.startswith(prefix) for prefix in prefixes for name in changed)):
+        if path in test_set and (
+            path in changed_set
+            or any(prefix and name.startswith(prefix) for prefix in prefixes for name in normalized_changed)
+        ):
             chosen[path] = "full"
-    for path in changed:
-        normalized = ci_change_scope.normalize_repo_path(path)
-        for doc_test in DOC_TESTS.get(normalized, ()):
+    for path in normalized_changed:
+        for doc_test in DOC_TESTS.get(path, ()):
             if doc_test in test_set:
                 chosen[doc_test] = "full"
     if not any(not is_browser(path) for path in chosen):

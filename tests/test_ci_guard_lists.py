@@ -206,12 +206,22 @@ def test_extra_guards_exist_and_no_other_list_runs_them_within_the_budget(reposi
 
 LISTS, HAS = "tests/test_ci_guard_lists.py", {"tests/test_css_has_selector_guard.py", "tests/test_web_has_selectors.py"}
 V2_CONTRACTS = "tests/v2/test_gate_0c_prep.py"  # Static checks compares only the contracts of apps/web.
+UNAVAILABLE = "tests/test_unavailable_outcome_contract.py"
+INPUT_WRITERS = "tests/test_snapshot_input_writers.py"
+WEB_COPY = "tests/test_web_copy.py"
 
 
 @pytest.mark.parametrize("changed,expected", [
-    ("apps/web/public/assets/app.css", HAS), ("apps/web/public/assets/schedule_teams.css", HAS),
-    ("apps/api/main.py", {V2_CONTRACTS}), ("packages/contracts/rule_catalogue.py", {V2_CONTRACTS}),
-    ("apps/web-v2/src/contracts/types.ts", {V2_CONTRACTS}), ("apps/web/src/home.ts", set()), ("README.md", set()),
+    ("apps/web/public/assets/app.css", HAS),
+    ("apps/web/public/assets/schedule_teams.css", HAS),
+    ("apps/api/main.py", {V2_CONTRACTS, UNAVAILABLE, INPUT_WRITERS}),
+    ("apps/api/services/home.py", {V2_CONTRACTS, UNAVAILABLE, INPUT_WRITERS}),
+    ("apps/worker/main.py", {INPUT_WRITERS}),
+    ("packages/contracts/rule_catalogue.py", {V2_CONTRACTS, UNAVAILABLE, INPUT_WRITERS}),
+    ("packages/domain/quotas.py", {INPUT_WRITERS}),
+    ("apps/web-v2/src/contracts/types.ts", {V2_CONTRACTS}),
+    ("apps/web/src/home.ts", {WEB_COPY}),
+    ("README.md", set()),
 ])
 def test_extra_guards_run_for_what_they_check_even_without_a_budget(repository, seed, changed, expected):
     chosen = select([changed], repository, seed, budget=0)

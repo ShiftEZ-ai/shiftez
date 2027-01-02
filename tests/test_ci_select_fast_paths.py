@@ -233,19 +233,110 @@ def test_ast_symbol_aware_test_importers_breaks_unrelated_hub_edges_and_tracks_c
     assert repo.test_importers(["tests/conftest.py"]) == set(repo.tests)
 
 
+def test_diff_changed_symbols_fails_closed_when_affected_symbol_referenced_in_module_statement(
+    tmp_path: Path,
+) -> None:
+    # 1. Subscript-assign mutation (REGISTRY['item'] = BASE) -> editing BASE (or its dependency) fails closed.
+    subscript_src = (
+        "SEED = 1\n"
+        "BASE = SEED\n"
+        "REGISTRY = {}\n"
+        "REGISTRY['item'] = BASE\n"
+        "def unrelated():\n"
+        "    return 0\n"
+    )
+    assert diff_changed_symbols(subscript_src, subscript_src.replace("BASE = SEED", "BASE = 2")) is None
+    assert diff_changed_symbols(subscript_src, subscript_src.replace("SEED = 1", "SEED = 2")) is None
+    assert diff_changed_symbols(subscript_src, subscript_src.replace("return 0", "return 1")) == frozenset({"unrelated"})
+
+    # 2. Conditional definition (if FLAG: def exported) -> editing FLAG fails closed.
+    conditional_src = (
+        "FLAG = True\n"
+        "if FLAG:\n"
+        "    def exported():\n"
+        "        return 1\n"
+        "def unrelated():\n"
+        "    return 0\n"
+    )
+    assert diff_changed_symbols(conditional_src, conditional_src.replace("FLAG = True", "FLAG = False")) is None
+    assert diff_changed_symbols(conditional_src, conditional_src.replace("return 0", "return 1")) == frozenset({"unrelated"})
+
+    # 3. Top-level assert -> editing asserted symbol fails closed.
+    assert_src = (
+        "EXPECTED = 1\n"
+        "assert EXPECTED == 1\n"
+        "def unrelated():\n"
+        "    return 0\n"
+    )
+    assert diff_changed_symbols(assert_src, assert_src.replace("EXPECTED = 1", "EXPECTED = 2")) is None
+    assert diff_changed_symbols(assert_src, assert_src.replace("return 0", "return 1")) == frozenset({"unrelated"})
+
+    # End-to-end importer recall: editing BASE catches a test that imports REGISTRY.
+    _write_tree(
+        tmp_path,
+        {
+            "tests/conftest.py": "",
+            "tests/test_reg.py": subscript_src.replace("BASE = SEED", "BASE = 2"),
+            "tests/test_uses_reg.py": "from tests.test_reg import REGISTRY\ndef test_r():\n    assert REGISTRY['item']\n",
+        },
+    )
+    repo = Repository(tmp_path)
+    syms = diff_changed_symbols(subscript_src, repo.text["tests/test_reg.py"])
+    assert syms is None
+    assert repo.test_importers(["tests/test_reg.py"], changed_symbols={"tests/test_reg.py": syms}) == {
+        "tests/test_uses_reg.py",
+    }
+
+
 def test_nested_conftest_edit_fails_closed_to_subtree(tmp_path: Path) -> None:
     _write_tree(
         tmp_path,
         {
             "tests/conftest.py": "",
             "tests/test_root.py": "def test_r(): pass\n",
-            "tests/v2/conftest.py": "",
+            "tests/test_shared_helper.py": (
+                "def used_by_sub():\n"
+                "    return 1\n"
+                "def unused_by_sub():\n"
+                "    return 2\n"
+            ),
+            "tests/v2/conftest.py": (
+                "from tests.test_shared_helper import used_by_sub\n"
+                "def v2_fixture_helper():\n"
+                "    return used_by_sub()\n"
+            ),
             "tests/v2/test_a.py": "def test_a(): pass\n",
             "tests/v2/sub/test_b.py": "def test_b(): pass\n",
+            "tests/other/test_outside_imports_v2_conftest.py": (
+                "from tests.v2.conftest import v2_fixture_helper\n"
+                "def test_out():\n"
+                "    assert v2_fixture_helper() == 1\n"
+            ),
         },
     )
     repo = Repository(tmp_path)
-    assert repo.test_importers(["tests/v2/conftest.py"]) == {"tests/v2/test_a.py", "tests/v2/sub/test_b.py"}
+    expected = {
+        "tests/v2/test_a.py",
+        "tests/v2/sub/test_b.py",
+        "tests/other/test_outside_imports_v2_conftest.py",
+    }
+    # Nested conftest.py as seed: expands subtree AND traverses explicit external importers.
+    assert repo.test_importers(["tests/v2/conftest.py"]) == expected
+    assert repo.test_importers(
+        ["tests/v2/conftest.py"],
+        changed_symbols={"tests/v2/conftest.py": None},
+    ) == expected
+    # Nested conftest.py reached as importer (unfiltered and symbol-aware): expands subtree AND traverses onward.
+    assert repo.test_importers(["tests/test_shared_helper.py"]) == expected
+    assert repo.test_importers(
+        ["tests/test_shared_helper.py"],
+        changed_symbols={"tests/test_shared_helper.py": frozenset({"used_by_sub"})},
+    ) == expected
+    # Unrelated symbol change in shared helper does NOT trigger nested conftest subtree.
+    assert repo.test_importers(
+        ["tests/test_shared_helper.py"],
+        changed_symbols={"tests/test_shared_helper.py": frozenset({"unused_by_sub"})},
+    ) == set()
 
 
 def test_symbol_aware_recall_on_5436_and_6559_patterns(repository: Repository) -> None:
@@ -340,6 +431,16 @@ def test_static_postgres_markers_test_never_gets_false_pg_or_web_flags(repositor
     assert repository.needs({"files": {}})(path) == (False, False)
     # Meanwhile real PostgreSQL tests still self-heal to postgres=True even with empty history!
     assert repository.needs({"files": {}})("tests/test_mandatory_safety_rules.py")[0] is True
+
+
+def test_web_possible_regex_and_ast_names_are_aligned() -> None:
+    assert {"live_server", "cp_server", "getfixturevalue", "sqlite_harness"} <= ci_select_tests.WEB_POSSIBLE_AST_NAMES
+    for name in sorted(ci_select_tests.WEB_POSSIBLE_AST_NAMES):
+        arg_src = f"def test_uses_{name}({name}):\n    assert {name} is not None\n"
+        assert ci_select_tests.WEB_POSSIBLE.search(arg_src), f"WEB_POSSIBLE regex missed {name}"
+        assert ci_select_tests.source_might_need_web(arg_src) is True, f"AST check missed {name}"
+    assert ci_select_tests.source_might_need_web("def test_dyn(request):\n    request.getfixturevalue('x')\n") is True
+    assert ci_select_tests.source_might_need_web("NOTE = 'live_server cp_server getfixturevalue sqlite_harness'\n") is False
 
 
 def test_pr_planning_history_scopes_marker_audit_duration_without_mutating_caller() -> None:
@@ -532,3 +633,53 @@ def test_runtime_policy_and_migration_changes_never_drop_mandatory_guards(
         plan = _run_plan(repository, tmp_path, changed)
         planned_full = {path for path, depth in _files_of(plan["tests"]) if depth == "full"}
         assert required_guards <= planned_full
+
+
+def test_apply_fast_path_normalizes_dot_slash_and_rejects_path_bypasses(tmp_path: Path) -> None:
+    _write_tree(
+        tmp_path,
+        {
+            "tests/conftest.py": "",
+            "tests/test_about.py": "def helper():\n    return 1\ndef test_about():\n    assert helper() == 1\n",
+            "tests/test_about_importer.py": (
+                "from tests.test_about import helper\n"
+                "def test_imp():\n"
+                "    assert helper() == 1\n"
+            ),
+            "tests/test_browser.py": "def test_b(): pass\n",
+            "tests/test_sentinel.py": "def test_s(): pass\n",
+        },
+    )
+    repo = Repository(tmp_path)
+    sentinel_selection = {"tests/test_sentinel.py": "full", "tests/test_about.py": "full"}
+
+    # ./tests/test_about.py must normalize consistently so the changed test AND its importer run.
+    narrowed = apply_fast_path(sentinel_selection, ["./tests/test_about.py"], repo)
+    assert "tests/test_about.py" in narrowed
+    assert "tests/test_about_importer.py" in narrowed
+    assert repo.test_importers(["./tests/test_about.py"]) == {"tests/test_about_importer.py"}
+    assert repo.test_importers(
+        ["./tests/test_about.py"],
+        changed_symbols={"./tests/test_about.py": frozenset({"helper"})},
+    ) == {"tests/test_about_importer.py"}
+
+    # All path-normalization bypasses must fail closed and leave selection untouched.
+    for bypass in (
+        "tests/./test_browser.py",
+        "tests//test_browser.py",
+        "/etc/foo.md",
+        "/tests/test_about.py",
+        r"apps\api\README.md",
+    ):
+        assert apply_fast_path(sentinel_selection, [bypass], repo) is sentinel_selection
+
+
+def test_source_scanning_extra_guards_selected_for_api_service_and_web_edits(
+    repository: Repository, seed: dict,
+) -> None:
+    api_chosen = ci_select_tests.select(["apps/api/services/home.py"], repository, seed, budget=0)
+    assert api_chosen.get("tests/test_unavailable_outcome_contract.py") == "full"
+    assert api_chosen.get("tests/test_snapshot_input_writers.py") == "full"
+
+    web_chosen = ci_select_tests.select(["apps/web/src/home.ts"], repository, seed, budget=0)
+    assert web_chosen.get("tests/test_web_copy.py") == "full"

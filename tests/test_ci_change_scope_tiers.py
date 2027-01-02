@@ -28,6 +28,7 @@ def test_docs_only_paths_classify_as_docs_only(paths: list[str]) -> None:
     "paths",
     [
         ["tests/test_client_draft_window.py"],
+        ["./tests/test_about.py"],
         ["tests/test_about.py", "tests/test_version.py"],
         ["tests/v2/test_gate_0c_prep.py"],
         ["tests/test_client_draft_window.py", "README.md"],
@@ -47,9 +48,24 @@ def test_isolated_test_paths_classify_as_tests_only(paths: list[str]) -> None:
         [],
         [""],
         ["   "],
+        ["."],
+        ["./"],
         ["../README.md"],
         ["docs/../apps/api/main.py"],
         ["/etc/passwd"],
+        ["/etc/foo.md"],
+        ["/tests/test_about.py"],
+        ["tests/./test_browser.py"],
+        ["tests//test_browser.py"],
+        ["./tests/./test_browser.py"],
+        ["docs/./notes.md"],
+        ["docs//notes.md"],
+        ["tests/test_about.py/."],
+        [r"apps\api\README.md"],
+        [r"tests\test_about.py"],
+        ["docs/notes.md\x00"],
+        ["tests/test_about.py\n"],
+        ["tests/test_about.py\t"],
         # Shared test infrastructure and helpers never enter tests_only.
         ["tests/conftest.py"],
         ["tests/v2/conftest.py"],
@@ -98,3 +114,19 @@ def test_submodule_change_fails_closed_to_standard() -> None:
         ["README.md"],
         submodule_paths=["vendor/sub"],
     ) == ci_change_scope.PR_TIER_STANDARD
+
+
+@pytest.mark.parametrize(
+    "unsafe_path",
+    [
+        "tests/./test_browser.py",
+        "tests//test_browser.py",
+        "/etc/foo.md",
+        "/tests/test_about.py",
+        r"apps\api\README.md",
+        "tests/test_about.py\t",
+    ],
+)
+def test_direct_path_predicates_reject_unsafe_paths(unsafe_path: str) -> None:
+    assert ci_change_scope.is_docs_only_path(unsafe_path) is False
+    assert ci_change_scope.is_isolated_test_path(unsafe_path) is False

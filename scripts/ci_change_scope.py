@@ -75,24 +75,46 @@ _ZERO_SHA_RE = re.compile(r"^0+$")
 _GITLINK_MODE = "160000"
 
 
-def _has_unsafe_path_parts(path: str) -> bool:
-    if not path or "\0" in path or "\r" in path or "\n" in path:
+def _has_unsafe_path_parts(path: str, *, allow_leading_dot_slash: bool = True) -> bool:
+    if not path or not path.strip():
         return True
-    p = Path(path)
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in path):
+        return True
+    if path.startswith("/") or path.endswith("/") or "\\" in path or "//" in path:
+        return True
+    cleaned = path
+    if allow_leading_dot_slash:
+        while cleaned.startswith("./"):
+            cleaned = cleaned[2:]
+    if not cleaned or cleaned.startswith("/"):
+        return True
+    parts = cleaned.split("/")
+    if any(part in ("", ".", "..") for part in parts):
+        return True
+    p = Path(cleaned)
     return p.is_absolute() or ".." in p.parts
 
 
 def is_docs_only_path(path: str, *, from_git: bool = False) -> bool:
     """Return True when ``path`` is a pure documentation file that cannot change runtime, tests, or config."""
+    if _has_unsafe_path_parts(path, allow_leading_dot_slash=not from_git):
+        return False
     normalized = normalize_repo_path(path, from_git=from_git)
-    if _has_unsafe_path_parts(normalized):
+    if _has_unsafe_path_parts(normalized, allow_leading_dot_slash=False):
         return False
-    if normalized in DEPLOYABLE_EXACT_FILES or normalized.startswith(DEPLOYABLE_PREFIXES):
+    p = Path(normalized)
+    posix = p.as_posix()
+    if (
+        normalized in DEPLOYABLE_EXACT_FILES
+        or posix in DEPLOYABLE_EXACT_FILES
+        or normalized.startswith(DEPLOYABLE_PREFIXES)
+        or posix.startswith(DEPLOYABLE_PREFIXES)
+    ):
         return False
-    suffix = Path(normalized).suffix.lower()
+    suffix = p.suffix.lower()
     if suffix == ".md":
         return True
-    return normalized.startswith("docs/") and suffix in _DOCS_EXTENSIONS
+    return posix.startswith("docs/") and suffix in _DOCS_EXTENSIONS
 
 
 def is_isolated_test_path(path: str, *, from_git: bool = False) -> bool:
@@ -101,10 +123,15 @@ def is_isolated_test_path(path: str, *, from_git: bool = False) -> bool:
     Excludes any ``conftest.py``, shared harness/seed/support helper modules, non-Python files, and paths outside
     ``tests/``.
     """
+    if _has_unsafe_path_parts(path, allow_leading_dot_slash=not from_git):
+        return False
     normalized = normalize_repo_path(path, from_git=from_git)
-    if _has_unsafe_path_parts(normalized) or normalized in TEST_INFRA_EXACT_FILES:
+    if _has_unsafe_path_parts(normalized, allow_leading_dot_slash=False):
         return False
     p = Path(normalized)
+    posix = p.as_posix()
+    if normalized in TEST_INFRA_EXACT_FILES or posix in TEST_INFRA_EXACT_FILES:
+        return False
     if not p.parts or p.parts[0] != "tests":
         return False
     if p.name == "conftest.py" or p.suffix != ".py":
@@ -140,8 +167,10 @@ def classify_pr_tier(
     for raw in raw_paths:
         if not isinstance(raw, str):
             return PR_TIER_STANDARD
+        if _has_unsafe_path_parts(raw, allow_leading_dot_slash=not from_git):
+            return PR_TIER_STANDARD
         normalized = normalize_repo_path(raw, from_git=from_git)
-        if _has_unsafe_path_parts(normalized):
+        if _has_unsafe_path_parts(normalized, allow_leading_dot_slash=False):
             return PR_TIER_STANDARD
         if is_deployable_path(normalized, from_git=True):
             return PR_TIER_STANDARD

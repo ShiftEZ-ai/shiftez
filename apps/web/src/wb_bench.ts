@@ -14,7 +14,7 @@ import {attendance,benchFill,coverOf,hourFacts,NOT_ALONE,restFact,rotaWords,shor
 import {leftToChoose,moreReasons,reasonLines,reasonsCut,sayFinding as findingWords} from './findings.js';
 import {rankOn} from './team_view.js';
 import {hourIcon,iconTile} from './wb_grid.js';
-import {wbIcon} from './wb_icons.js';
+import {wbIcon} from './icons.js';
 import {applyCover,checkFirst,needsCheck,planCover,type CoverPlan,type CoverRow} from './wb_cover.js';
 import type {ScheduleView} from './wb_view.js';
 import type {Row as Saved,WorkspaceData} from './types.js';

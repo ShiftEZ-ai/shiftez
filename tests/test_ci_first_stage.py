@@ -11,7 +11,7 @@ import yaml
 
 from scripts import ci_first_stage, ci_select_tests
 from scripts.ci_select_tests import Repository
-from scripts.ci_shard_tests import durations, run_shard
+from scripts.ci_shard_tests import NO_TESTS_COLLECTED, durations, run_shard
 from tests.test_ci_select_tests import evaluate, gate_passes, planned_work
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -216,6 +216,18 @@ def test_lists_of_failed_tests_are_only_a_hint(tmp_path, checkout):
     assert failed == {("tests/test_part_3.py", "test_4"), ("tests/test_gone.py", "test_b")}
     assert choose(checkout, failed=failed).keys() <= set(checkout.tests)
     assert ci_first_stage.read_failed(tmp_path / "missing") == ci_first_stage.read_failed(None) == set()
+
+
+def test_both_stages_request_v2_but_only_the_hint_can_collect_no_browser_tests(monkeypatch, tmp_path):
+    # A missing browser marker leaves the planned test out of both pytest runs.
+    path = "tests/v2/test_browser_page.py"
+    small = write(tmp_path / "checkout", {CHANGED: "", "tests/conftest.py": "", path: "def test_page(): pass\n"})
+    plan, outputs = planned(small, monkeypatch, tmp_path, 20, (CHANGED, path), seconds=1)
+    first, = json.loads(outputs["first"])
+    browser, = json.loads(outputs["browser"])
+    assert first["browser"] and first["needs_web_v2"] and browser["needs_web_v2"]
+    assert real_pytest(small.root, monkeypatch, plan, "first") == [0]
+    assert real_pytest(small.root, monkeypatch, plan, "browser") == [NO_TESTS_COLLECTED]
 
 
 def test_a_first_shard_runs_with_the_markers_of_its_own_kind(checkout, monkeypatch, tmp_path):

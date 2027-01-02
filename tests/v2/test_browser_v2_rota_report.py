@@ -6,16 +6,10 @@ import pytest
 from playwright.sync_api import expect
 
 from tests.test_schedule_export import draft_source, published_source
-from tests.v2.test_v2_verifier_suite import _assert_clean, _ensure_v2_build, _open, _sign_in_v2
+from tests.v2.test_browser_v2_verifier_suite import _assert_clean, _open, _sign_in_v2
 
 pytest_plugins = ("tests.test_browser",)
 pytestmark = pytest.mark.browser
-
-
-@pytest.fixture(scope="module", autouse=True)
-def v2_bundle():
-    # FastAPI registers the v2 assets mount when live_server starts.
-    _ensure_v2_build()
 
 
 def _download(page, source, name, shift_id, excluded):

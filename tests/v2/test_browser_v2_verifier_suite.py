@@ -8,9 +8,6 @@ from __future__ import annotations
 
 import json
 import re
-import shutil
-import subprocess
-from pathlib import Path
 
 import pytest
 from playwright.sync_api import expect
@@ -18,7 +15,6 @@ from playwright.sync_api import expect
 from tests.conftest import TEST_PASSWORD
 from tests.test_browser import new_context
 
-ROOT = Path(__file__).parents[2]
 pytest_plugins = ("tests.test_browser",)
 pytestmark = pytest.mark.browser
 
@@ -55,13 +51,6 @@ def _install_observers(page):
         } catch (_) {}
         """
     )
-
-
-def _ensure_v2_build():
-    v2 = ROOT / "apps" / "web-v2"
-    if not (v2 / "node_modules").exists():
-        subprocess.run([shutil.which("npm") or "npm", "ci", "--ignore-scripts"], cwd=v2, check=True)
-    subprocess.run([shutil.which("npm") or "npm", "run", "build"], cwd=v2, check=True)
 
 
 def _sign_in_v2(browser, origin, role, viewport=None):
@@ -114,7 +103,6 @@ def _route_capability_map():
 
 def test_v2_multi_role_live_rbac_and_behavioral_sweep(browser, live_server):
     """Each seeded role gets only its capability-gated navigation and routes."""
-    _ensure_v2_build()
     for role in ("coordinator", "admin", "approver", "staff", "auditor"):
         context, page = _sign_in_v2(browser, live_server, role)
         errors: list[str] = []
@@ -150,7 +138,6 @@ def test_v2_multi_role_live_rbac_and_behavioral_sweep(browser, live_server):
 
 @pytest.mark.parametrize("color_scheme", ["light", "dark"])
 def test_v2_responsive_overflow_phone_scope_and_touch_targets(browser, live_server, color_scheme):
-    _ensure_v2_build()
     context, page = _sign_in_v2(browser, live_server, "coordinator", viewport={"width": 1440, "height": 900})
     errors: list[str] = []
     page.on("pageerror", lambda error: errors.append(str(error)))
@@ -183,7 +170,6 @@ def test_v2_responsive_overflow_phone_scope_and_touch_targets(browser, live_serv
 
 
 def test_v2_accessibility_keyboard_identity_and_invalid_form(browser, live_server):
-    _ensure_v2_build()
     context, page = _sign_in_v2(browser, live_server, "coordinator")
     errors: list[str] = []
     page.on("pageerror", lambda error: errors.append(str(error)))
@@ -236,7 +222,6 @@ def test_v2_large_department_performance_metrics(browser, live_server):
     exercised by the lane's live seed job before this benchmark in deployment CI, while
     this test keeps the browser gate deterministic for disposable local databases.
     """
-    _ensure_v2_build()
     context, page = _sign_in_v2(browser, live_server, "coordinator", viewport={"width": 1440, "height": 900})
     _install_observers(page)
     metrics = {}

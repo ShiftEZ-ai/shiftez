@@ -76,6 +76,7 @@ jobs:
       - name: Install dependencies
         run: |
           npm ci --ignore-scripts
+          npm --prefix apps/web-v2 ci --ignore-scripts
           python -m pip install --require-hashes --only-binary=:all: -r requirements/uv-tool.lock
           uv pip install --system --require-hashes --only-binary=:all: \
             -r requirements/build.lock \
@@ -216,6 +217,23 @@ jobs:
           retention-days: 1
           overwrite: true
 
+      # Keep v2 separate. Only its browser shards should mount the new client.
+      - name: Build the v2 client
+        run: &build_web_v2 |
+          npm --prefix apps/web-v2 ci --ignore-scripts
+          npm --prefix apps/web-v2 run build
+          test -s apps/web-v2/dist/index.html
+          test -s apps/web-v2/dist/asset-manifest.json
+          test -d apps/web-v2/dist/assets-v2
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: web-client-v2
+          path: apps/web-v2/dist
+          if-no-files-found: error
+          retention-days: 1
+          overwrite: true
+
   # Pull requests run the planned selection. Every other event, the full-ci label and a change to a critical path run
   # every test file.
   tests:
@@ -348,6 +366,12 @@ jobs:
         if: matrix.needs_web
         with:
           name: web-client # Its paths start at the checkout's root
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: matrix.needs_web_v2
+        with:
+          name: web-client-v2
+          path: apps/web-v2/dist
 
       # Some tests run the pinned compiler and bundler themselves, so the packages are still installed. Nothing is built
       # here: a client without the stamp of exactly this checkout's sources fails the shard.
@@ -767,6 +791,9 @@ jobs:
           browser=false
           if [[ "$retry" == true ]] && grep -q '^[^:]*/test_browser' "$RUNNER_TEMP/failed_nodeids.txt"; then
             browser=true
+            if grep -q '^tests/v2/test_browser' "$RUNNER_TEMP/failed_nodeids.txt"; then
+              echo "web_v2=true" >> "$GITHUB_OUTPUT"
+            fi
           fi
           echo "failed tests=$count, failures outside a test=$outside, retry=$retry"
           printf '%s\n' "count=$count" "retry=$retry" "browser=$browser" >> "$GITHUB_OUTPUT"
@@ -790,6 +817,11 @@ jobs:
       - name: Build web assets for tests
         if: steps.failed.outputs.retry == 'true'
         run: *build_web
+
+      - name: Build the v2 client for retry
+        if: steps.failed.outputs.web_v2 == 'true'
+        timeout-minutes: 2
+        run: *build_web_v2
 
       - name: Install Chromium
         if: steps.failed.outputs.browser == 'true'
@@ -851,6 +883,12 @@ jobs:
         timeout-minutes: 2
         working-directory: ${{ runner.temp }}/current-main
         run: *build_web
+
+      - name: Build current main's v2 client
+        if: steps.current.outputs.sha != '' && steps.failed.outputs.web_v2 == 'true'
+        timeout-minutes: 2
+        working-directory: ${{ runner.temp }}/current-main
+        run: *build_web_v2
 
       - name: Run the failed tests on current main
         id: recheck

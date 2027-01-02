@@ -335,19 +335,6 @@ def run_collection_audit(report: Path, *, root: Path = ROOT, changed_files=None,
     )
 
 
-# These seven v2 cases need the separate client build in #6055. Remove the entries with that change.
-# This is an exact comparison against the audit result. It never filters what pytest runs.
-V2_GAPS = {
-    "tests/v2/test_csp_spike.py::test_csp_spike_all_browsers",
-    "tests/v2/test_v2_verifier_suite.py::test_v2_multi_role_live_rbac_and_behavioral_sweep",
-    "tests/v2/test_v2_verifier_suite.py::test_v2_responsive_overflow_phone_scope_and_touch_targets[light]",
-    "tests/v2/test_v2_verifier_suite.py::test_v2_responsive_overflow_phone_scope_and_touch_targets[dark]",
-    "tests/v2/test_v2_verifier_suite.py::test_v2_accessibility_keyboard_identity_and_invalid_form",
-    "tests/v2/test_v2_verifier_suite.py::test_v2_large_department_performance_metrics",
-    "tests/v2/test_walking_slice_e2e.py::test_live_fastapi_v2_walking_slice",
-}
-
-
 def check_shard_coverage(cases, paths):
     """Compare the real pytest collection with a full plan, including split functions and classes."""
     from scripts import ci_test_history
@@ -384,8 +371,7 @@ def check_shard_coverage(cases, paths):
             assert hits <= 1, f'{node} assigned to {hits} shards'
             if not hits:
                 missing.add(node)
-    expected = {node for node in V2_GAPS if full or node.partition('::')[0] in paths}
-    assert missing == expected, f'Unassigned cases: {missing - expected}. Stale #6055 entries: {expected - missing}'
+    assert not missing, f'Unassigned cases: {sorted(missing)}'
 
 
 def test_postgres_fixture_dependencies_have_selectable_marker(tmp_path):

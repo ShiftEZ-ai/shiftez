@@ -16,9 +16,13 @@ print(f"Migration head: {heads[0]}")
 
 def checks(event):
     python = sys.executable
+    v2 = ["npm", "--prefix", "apps/web-v2"]
     commands = {
         "Tenancy": [python, "scripts/check_tenancy.py"],
         "TypeScript": ["npm", "run", "typecheck"],
+        "V2 TypeScript": [*v2, "run", "typecheck"],
+        "V2 Vitest": [*v2, "test"],
+        "V2 guards": [*v2, "run", "check:guards"],
         "Contracts": [python, "scripts/generate_contracts.py", "--check-exact"],
         "Python lint": [python, "-m", "ruff", "check", "."],
         "Web permissions": [python, "scripts/check_web_permission_literals.py"],

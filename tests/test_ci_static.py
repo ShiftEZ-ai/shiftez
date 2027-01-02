@@ -14,7 +14,8 @@ from scripts.check_changed_python_lint import changed_diff_range, main, parse_ad
 def test_all_checks_are_required_and_all_failures_reported(capsys):
     commands = ci_static.checks("pull_request")
     assert set(commands) == {"Tenancy", "TypeScript", "Contracts", "Python lint", "Web permissions",
-                             "Web save base", "Migration head", "Changed Python lines"}
+                             "Web save base", "Migration head", "Changed Python lines",
+                             "V2 TypeScript", "V2 guards", "V2 Vitest"}
     assert not ci_static.run({})
     assert not ci_static.run({
         "failure": [sys.executable, "-c", "raise SystemExit(1)"],

@@ -28,9 +28,9 @@ from packages.domain.assignment_override import assignment_reason_allowed, retai
 
 from apps.api import input_changes, models as m, snapshots
 from apps.api.change_snapshots import compact_before_snapshot, materialize_before_snapshot
-from apps.api.db import require_compatible_formats
+from apps.api.db import PreparedJson, require_compatible_formats
 from apps.api.auth import department_person, require_role, person_access, current_roles, require_catalogue_read
-from apps.api.errors import Problem, require, safe_message, unique_violation, validation_issues
+from apps.api.errors import Problem, may_hold_new_format, require, safe_message, unique_violation, validation_issues
 from apps.api.serialization import json_value, record, job_progress_record
 from apps.api.serialization import job_reconciliation_columns, job_result_with_reconciliation, retain_job_reconciliation
 from apps.api.snapshots import (domain_snapshot, fingerprint, publication_snapshot,
@@ -451,7 +451,8 @@ def revalidate(db, workspace, own=None, *, data_out=None, external_snapshot=None
         db, workspace, external_snapshot=external_snapshot, shared_inputs=shared_inputs, mandatory_rules=mandatory_rules,
         current_mandatory=current_mandatory, current_openings=current_openings,
         current_place_capacity=current_place_capacity, edit_sources=edit_sources,
-        _known_own_shifts=known_own_shifts)
+        _known_own_shifts=known_own_shifts,
+        **(snapshots.draft_edit_manifest_options(db, workspace) if final_compute else {}))
     if defer_full_validation:
         # Large structural writes are persisted synchronously and checked by the
         # durable validation worker. Keep the previous evidence visibly stale and
@@ -2301,8 +2302,8 @@ def require_session_setup(typ, definition, start, end, zone, service_ids, attrib
     require(definition.session_unit_basis == 'fixed', 'FIXED_SESSION_UNITS_REQUIRED',
             'Update this duty type to count session units per complete assignment')
     s.validate_attributes(definition, attributes)
-    require(within_duty_duration_limit(start, end, definition.maximum_duration_minutes, zone),
-            "DURATION_LIMIT", duration_refusal(typ.name, start, end, definition.maximum_duration_minutes, zone))
+    if not within_duty_duration_limit(start, end, definition.maximum_duration_minutes, zone):
+        require(False, "DURATION_LIMIT", duration_refusal(typ.name, start, end, definition.maximum_duration_minutes, zone))
     require(len(service_ids) <= 1 or definition.allow_shared_services, "UNSUPPORTED_SHARED_DUTY", "Type does not support a reviewed common duty")
     require(definition.purpose != "staffed" or bool(service_ids), "SERVICE_REQUIRED", "A staffed duty needs at least one service")
 
@@ -2507,14 +2508,37 @@ def write_shift(db, actor, workspace, value, existing=None, series_id=None, batc
     return row
 
 
-def insert_values(row):
-    """What a bulk insert saves for `row`, its column defaults included; `row` then holds the same values."""
-    held = vars(row)
-    for field in inspect(type(row)).column_attrs:
-        default = field.columns[0].default
-        if field.key not in held and default is not None:
-            setattr(row, field.key, default.arg(None) if default.is_callable else default.arg)
-    return {k: v for k, v in held.items() if k != '_sa_instance_state'}
+def insert_values(cls, rows):
+    """Resolve the mapper defaults once, but call each factory for every row that needs it."""
+    defaults = [(field.key, field.columns[0].default) for field in inspect(cls).column_attrs
+                if field.columns[0].default is not None]
+    values = []
+    for row in rows:
+        held = vars(row)
+        for key, default in defaults:
+            if key not in held:
+                setattr(row, key, default.arg(None) if default.is_callable else default.arg)
+        fields = held.copy()
+        fields.pop('_sa_instance_state')
+        values.append(fields)
+    return values
+
+
+def prepare_recurring_snapshots(values):
+    """Only the insert parameters share encoded text. The original records stay plain for validation."""
+    prepared = {}
+    for fields in values:
+        for key in ('type_snapshot', 'series_snapshot'):
+            value = fields.get(key)
+            if value is None:
+                continue
+            # Batch rows retain the source objects throughout the insert. Equal revisions alone
+            # do not prove that two frozen records contain the same values.
+            token = id(value)
+            if token not in prepared:
+                # Leave potential versioned formats on their normal write path.
+                prepared[token] = value if may_hold_new_format(value) else PreparedJson(value)
+            fields[key] = prepared[token]
 
 
 def flush_shift_batch(db, batch):
@@ -2525,7 +2549,10 @@ def flush_shift_batch(db, batch):
     for cls, rows in ((m.Shift, shifts), *((cls, [row for row in links if isinstance(row, cls)])
                                            for cls in (m.ShiftService, m.Assignment, m.CapacitySlotAbsenceClosure))):
         if rows:
-            db.execute(insert(cls), [insert_values(row) for row in rows])
+            values = insert_values(cls, rows)
+            if cls is m.Shift and batch.get('series_snapshots'):
+                prepare_recurring_snapshots(values)
+            db.execute(insert(cls), values)
     db.flush()
     return shifts, links
 
@@ -2624,6 +2651,7 @@ def prime_series_batch(db, actor, batch, series_rows):
         (m.Location, {row.location_id for row in series_rows}),
         (m.Service, {sid for definition in definitions for sid in definition.service_ids}),
         (m.Person, {pid for definition in definitions for pid in definition.default_person_ids})), saved_people=True)
+    return zip(series_rows, definitions, strict=True)
 
 
 def series_left_out(db, actor, series, definition, occurrences):
@@ -3032,11 +3060,9 @@ def create_workspace(db, actor, command, settings, *, trial=False):
                                         include_fairness=False, include_objectives=False, include_manifest=False)
     skipped_people = []
     series_rows = selected_series(db, actor, value.series_ids)
-    prime_series_batch(db, actor, batch, series_rows)
     selection = {}
-    for series in series_rows:
+    for series, definition in prime_series_batch(db, actor, batch, series_rows):
         require(series.active, 'SERIES_INACTIVE', 'Choose active recurring templates')
-        definition = stored_series_definition(series.definition)
         start, end = max(workspace.starts_on, series.starts_on), min(workspace.ends_on, series.ends_on or workspace.ends_on)
         omissions = {}
         occurrences = series_occurrences(template_data, series, definition, start, end, omissions=omissions)
@@ -5030,12 +5056,14 @@ def series_occurrences(snapshot, series, definition, start, end, *, time_issues=
 
 def materialise_occurrence(db, actor, workspace, series, definition, occurrence, snapshot, batch=None):
     from packages.domain.validation import index_person_rows
+    b = occurrence['end']
     if '_template_bookings' not in snapshot:
         snapshot['_person_rows'] = index_person_rows(snapshot)
-        snapshot['_template_bookings'] = template_bookings(snapshot)
-    a, b = occurrence['start'], occurrence['end']
+        horizon = max(b, local_midnight(workspace.ends_on, snapshot['organisation']['timezone']))
+        snapshot['_template_bookings'] = template_bookings(snapshot, until=horizon)
+        snapshot['_template_bookings_until'] = horizon
     bookings = snapshot['_template_bookings']
-    if b > snapshot.get('_template_bookings_until', local_midnight(workspace.ends_on, snapshot['organisation']['timezone'])):
+    if b > snapshot['_template_bookings_until']:
         # A last night ends after the rota: whoever is booked by then counts too. What this batch booked stays.
         for pid, rows in template_bookings(snapshot, until=b).items():
             held = {row[0] for row in bookings.get(pid, ())}
@@ -5044,7 +5072,7 @@ def materialise_occurrence(db, actor, workspace, series, definition, occurrence,
     participants, skipped = occurrence_participants(definition, occurrence, snapshot, bookings)
     row = write_shift(db, actor, workspace, s.ShiftInput(assignment_type_id=series.assignment_type_id,
         location_id=series.location_id, service_ids=definition.service_ids, attributes=definition.attributes,
-        participants=participants, start=a, end=b), series_id=series.id, batch=batch, source='recurring',
+        participants=participants, start=occurrence['start'], end=b), series_id=series.id, batch=batch, source='recurring',
         source_people=definition.default_person_ids,
         setup_checked=batch is not None)  # a batch has just asked series_left_out about every one of them
     row.template_skipped = skipped
@@ -5056,7 +5084,7 @@ def materialise_occurrence(db, actor, workspace, series, definition, occurrence,
     if batch is None:
         snapshot['shifts'].append(shift_record(db, row))
     for p in participants:
-        snapshot['_template_bookings'].setdefault(p.person_id, []).append((row.id, p.start, p.end))
+        bookings.setdefault(p.person_id, []).append((row.id, p.start, p.end))
     return row
 
 
@@ -5081,16 +5109,15 @@ def expand_series(db, actor, command):
         template_data = domain_snapshot(db, workspace, edit_sources=edit_sources)
     skipped_people, batch, created_ids, left_out = [], {'inputs': {'organisation': organisation}}, [], []
     series_rows = selected_series(db, actor, value.series_ids or [value.series_id])
-    prime_series_batch(db, actor, batch, series_rows)
+    prepared_series = prime_series_batch(db, actor, batch, series_rows)
     series_ids = {r.id for r in series_rows}
     selection = dict(workspace.series_selection or {})
     previous_rows = list(db.scalars(select(m.Shift).where(m.Shift.workspace_id == workspace.id,
         m.Shift.series_id.in_(series_ids)))) if any(r['series_id'] in series_ids for r in before['shifts']) else []
-    for series in series_rows:
+    for series, definition in prepared_series:
         require(series.active, "SERIES_INACTIVE", "This recurring series is inactive")
         start, end = max(workspace.starts_on, series.starts_on), min(workspace.ends_on, series.ends_on or workspace.ends_on)
         require(start < end, "NO_OCCURRENCES", "The series and workspace do not intersect")
-        definition = stored_series_definition(series.definition)
         previous = [r for r in previous_rows if r.series_id == series.id]
         require(all(r.occurrence_on is not None and r.series_revision is not None for r in previous),
                 "SERIES_LINEAGE_UNKNOWN", "Legacy instances have unknown template provenance. Edit them individually; do not infer occurrence identities.", 409)

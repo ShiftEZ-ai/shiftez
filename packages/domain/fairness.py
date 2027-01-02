@@ -16,7 +16,7 @@ from math import ceil, gcd
 import math
 from functools import lru_cache, reduce
 
-from .conditions import (_month_shift, _source_points, change_points, conditions_match, counting_key, counting_views,
+from .conditions import (_month_shift, _source_points, bound_fact_cache, change_points, conditions_match, counting_key, counting_views,
                          freeze_key, published_places, safety_scope_inputs, scope_tree, selector_sources, scope_matches_throughout)
 from . import leadership
 from .time import (
@@ -1319,10 +1319,29 @@ def _goal_people(data, policy, *, preload=False):
     return {'who': who, 'partners': partners}
 
 
+def _eligibility_context(data):
+    """Reuse only rule expansion within one immutable audience pass, never a goal's working view."""
+    from .conditions import resolved_rule_context
+    if data.get('_check_budget') is not None:
+        return resolved_rule_context(data)
+    # Catalogue sources and materialization state are additional to the dated scope facts.
+    cache = bound_fact_cache(data.get('_eligibility_rule_cache'), data, extra=(
+        'source_bindings', 'scheduling_facts', 'policy_seed_lines', '_catalogue_v2_materialized',
+        '_active_policies', '_overtime_originals'))
+    if cache is None:
+        return resolved_rule_context(data)
+    if 'patch' in cache:
+        return {**data, **cache['patch']}
+    context = resolved_rule_context(data)
+    # Already resolved EvaluationSnapshots retain their own fast path and slot caches.
+    if type(context) is dict:
+        cache['patch'] = {key: value for key, value in context.items() if key not in data or value is not data[key]}
+    return context
+
+
 def eligible_people(data, policy, people):
     """The fixed Fair share audience: people able to work a matching focused session."""
-    from .conditions import resolved_rule_context
-    data = resolved_rule_context(data)
+    data = _eligibility_context(data)
     from .candidate_evidence import candidate_eligible, potential_candidate_people
     from .validation import person_rows, session_matches
     focus = set(data['focus_ids'])
@@ -2289,8 +2308,8 @@ def goal_sources(policy, pid):
 
 def goal_reports(data, groups=None, planned_values=None):
     """The validator, score, solver and dashboard compare the same across-line audiences and amounts."""
-    elig = data.get('_fair_share_eligibility', {})
-    data = data.view(_fair_share_eligibility=elig) if hasattr(data, 'view') else {**data, '_fair_share_eligibility': elig}
+    private = {'_fair_share_eligibility': data.get('_fair_share_eligibility', {}), '_eligibility_rule_cache': {}}
+    data = data.view(**private) if hasattr(data, 'view') else {**data, **private}
     return [goal_report(data, comparison_goal(policies), planned_values=planned_values)
             for policies in (goal_groups(data) if groups is None else groups)]
 

@@ -951,8 +951,9 @@ def series_participants(definition, occurrence):
 
 def fixed_series_participants(definition, occurrence, snapshot, existing_person_ids=()):
     """Keep existing placements; only force available usual people into an active occurrence."""
-    state = series_state(snapshot, {**occurrence,
-        'series_snapshot': {'definition': definition.model_dump()}})
+    # The state reader only looks up validated fields. It never needs a serialized copy of every
+    # weekday, exclusion and clock correction for each date.
+    state = series_state(snapshot, {**occurrence, 'series_snapshot': {'definition': vars(definition)}})
     # Closed occurrences retain their assignments as evidence and never enter allocation.
     absent = {} if state['closed'] else {row['person_id']: row for row in state['usual_assignee_unavailability']}
     participants, skipped = [], []

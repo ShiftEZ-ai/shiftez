@@ -4,15 +4,16 @@ from datetime import date
 from functools import partial
 import json
 
-from .conditions import (FLAT_ONE, TAG_FIELDS, EvaluationSnapshot, _condition_points, _session_answer, absolute_values, active_rules,
+from .conditions import (FLAT_ONE, TAG_FIELDS, EvaluationSnapshot, _session_answer, absolute_values, active_rules,
                          change_points, flat_scope_values, reported_rule_id, safety_scope_inputs,
                          scope_matches_throughout, scope_segments, setup_excludes, tag_scope)
 from .staffing_selection import first_tier
-from .time import aware, dated_span, local_midnight
+from .time import aware, local_midnight
 from packages.contracts.schemas import LEAD_FIELDS, SESSION_SCOPE_FIELDS
 from .participation import presence_intervals
 from .generation_scope import pooled_anchor
 from .recurrence import inactive
+from .rule_evaluator.catalogue import STAFFING_KINDS, evaluate_catalogue_pool
 
 
 LEAD_QUALIFICATION_MESSAGE = 'This team lead does not meet who may lead this duty'
@@ -608,7 +609,6 @@ def ordered_candidate_pool(data, shift, requirements_, candidates, a, b, *, over
     return pool
 
 
-_STAFFING_KINDS = ('team_lead_requirement', 'minimum_cover', 'handover_overlap')
 _STAFFING_SCALARS = {**FLAT_ONE, 'service_ids': 'service_id', 'person_ids': 'person_id'}
 _SETUP_FIELDS = ('service_ids', 'assignment_type_ids', 'location_ids')
 _MAX_DNF_BRANCHES = 64
@@ -771,7 +771,7 @@ def _selection_order_for(*, rule=None, line=None, selection_order=None):
         return ()
     from .rule_lines import _settings
     settings = _settings(rule or {}, line or {})
-    for kind in _STAFFING_KINDS:
+    for kind in STAFFING_KINDS:
         configured = settings.get(kind)
         if configured is not None and configured.get('selection_order'):
             return tuple(configured['selection_order'])
@@ -957,70 +957,17 @@ def _person_matches_branch(data, pid, branch, env, lo, hi, zone, *, check_types=
         partial(passes, choice), branch, singles, shared)) for choice in env)
 
 
-def catalogue_staffing_pool(data, candidates, scope, a, b, *, line=None, rule=None, selection_order=None):
+def catalogue_staffing_pool(data, candidates, scope, a, b, *, line=None, rule=None, selection_order=None, explain=False):
     """Bound a catalogue line's person reach by facts the duty-side solver reads.
 
-    The result is a new set.  Evaluates over change-point segments of ``[a, b)``
+    Return a new set, or the complete funnel with explain=True. Evaluates over change-point segments of ``[a, b)``
     (clipped to ``line`` dates when given), preserving ``match: 'any'``
     disjunctions, ``op: 'any'`` vs ``op: 'all'`` service semantics, location
     descendants, duty-type qualification, and rule/line ``selection_order``.
     """
-    candidates = set(candidates)
-    if not candidates:
-        return set()
-    from .validation import index_person_rows
-
-    zone = data['organisation']['timezone']
-    a, b = aware(a), aware(b)
-    if line is not None and (line.get('starts_on') or line.get('ends_on')):
-        a, b = dated_span(line, a, b, zone)
-    if a >= b:
-        return set()
-    scope = _tagged_staffing_scope(data, scope)
-    order = _selection_order_for(rule=rule, line=line, selection_order=selection_order)
-    branches = _compile_setup_branches(scope)
-    if not branches:
-        return set()
-    if not order and not any(br.constrained for br in branches):
-        return candidates
-    setup_points = _setup_change_points(data, branches, a, b, zone)
-    tier_scopes = tuple(tag_scope(data, {'conditions': tier}) for tier in order)
-    env_cache = {}
-    # Each candidate is asked about several duties: index the dated person rows once, beside the caller's snapshot.
-    indexed = data if data.get('_person_rows') is not None else {**data, '_person_rows': index_person_rows(data)}
-
-    def env_for(idx, branch, lo, hi):
-        key = (idx, lo, hi)
-        if key not in env_cache:
-            env_cache[key] = _branch_environment(data, branch, lo, hi, zone)
-        return env_cache[key]
-
-    admitted = set()
-    people_map = data.get('people') or {}
-    for pid in candidates:
-        if order:
-            pts = set()
-            for tier in order:
-                pts.update(_condition_points(data, tier, pid, a, b))
-        else:
-            pts = set(change_points(indexed, pid, a, b))
-        pts.update(setup_points)
-        person = people_map.get(pid)
-        if person and person.get('inactive_from'):
-            point = local_midnight(str(person['inactive_from']), zone)
-            if a < point < b:
-                pts.add(point)
-        sorted_pts = sorted(pts)
-        for lo, hi in zip(sorted_pts, sorted_pts[1:] + [b], strict=True):
-            if not any(_person_matches_branch(indexed, pid, branch, env_for(idx, branch, lo, hi), lo, hi, zone)
-                       for idx, branch in enumerate(branches)):
-                continue
-            if tier_scopes and not any(scope_matches_throughout(data, tier_scope, pid, None, lo, hi)
-                                       for tier_scope in tier_scopes):
-                continue
-            admitted.add(pid)
-            break
-    return admitted
+    result = evaluate_catalogue_pool(data, candidates, scope, a, b, line=line, rule=rule,
+                                     selection_order=selection_order)
+    return result if explain else set(result.eligible_person_ids)
 
 
 def staffing_pool_funnel(data, candidates, scope, a, b, *, available=(), tier_people=None,

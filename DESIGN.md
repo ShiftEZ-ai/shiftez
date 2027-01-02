@@ -597,6 +597,10 @@ and a desktop window narrowed below it gets the same rule at once.
   count that failed, or a result without one, is said, never taken for covered; it never stops a run or a page.
 - The opening hours form shades the weekend. Its copy button names the days it fills, from the first day that is not
   weekend. Hours in force open on at least one day; the list names the open days.
+- In an editable draft, **Rota tools › Review opening hours** checks one calendar and date set across recurring sessions.
+  Suggest current rules and saved closures first. Keep other visible calendars and date sets available for sessions omitted by a removed rule.
+  Show the last day included, counts to close, reopen or hold, and the people and reasons behind each session on demand.
+  Apply requires the exact preview on screen. It changes only the draft and leaves Auto-schedule to a separate action.
 - The Setup guide orders its steps so that what a form chooses from comes first (hours before services, ranks before duty
   types). A list it opens filtered is filtered for that visit only (`openOnce`); a filter someone sets stays theirs.
 - An action that needs a choice asks for it ("Choose…"), never takes the first of several.
@@ -614,8 +618,8 @@ and a desktop window narrowed below it gets the same rule at once.
 - Console (`#console`, last in the sidebar under Platform; `platform_organisations.ts`) is the platform operator's alone
   (the operator capability, never an admin role). Organisations lists every organisation on the deployment with its
   status, departments, people who can sign in and last sign-in; New organisation makes one with its first department and
-  administrator and shows the invitation link once. A row opens the docked panel: its facts, its history with each
-  reason, and Pause, Reactivate or New invitation link, each with a required reason. Pausing refuses every sign-in,
+  administrator and shows the invitation link once. A row opens the docked panel with facts and action history.
+  Pause, Reactivate and New invitation link require a reason. Only the organisation’s audit shows it. Pausing refuses every sign-in,
   session, agent and calendar feed there and holds its background work; nothing is deleted. The server names nobody
   but the administrator invited here. The operator's own organisation cannot be paused and offers New department where
   the deployment allows it. Desktop only.
@@ -641,7 +645,9 @@ and a desktop window narrowed below it gets the same rule at once.
   yet").
 - Duty types show the reason when a staffing change is waiting for approval. The fields show the current version.
   Rules › Duty staffing approvals shows the current and proposed values. A different authorised person can approve
-  and activate the complete version with a reason.
+  and activate the complete version with a reason. For mandatory compensation, the duty type editor and approval
+  comparison show the total rate in basis points and as a percentage of ordinary pay including base pay. Only an
+  administrator can set or explicitly clear it. The editor never suggests a rate.
 - Short codes (Places & services): a service or location may carry an optional short code by the duty type's rule (A–Z
   and 0–9, up to 6; `ShortCode` in the contracts), set in its form or in place on one row or many, with Undo; a grid
   chip says the code while its tip and accessible name keep the name, a schedule image copies the drawn grid, and a
@@ -1729,7 +1735,7 @@ and a desktop window narrowed below it gets the same rule at once.
     from it otherwise. Where the file has no hours, nobody is said to work none.
   - Columns are as wide as whole days allow: none stands cut at the edge, and nothing spills out of its box at any width.
   - The key opens beside the schedule, only with what is drawn, and says when the file was made; paper has it at the end.
-  - Icons are the Schedule's (`wb_icons.ts`), colours and sizes its tokens, and role marks the department's own registry (`legendMark`),
+  - Icons are the Schedule's (`icons.ts`), colours and sizes its tokens, and role marks the department's own registry (`marks.ts` / `legendMark`),
     written into the file. It cannot load `dom.ts`, so its lists are the browser's own, styled on the tokens.
   - With a place open, *Coverage* counts filled places only: one more than needed on another session never hides it. Hours are of the days shown, or of the rota beside a target.
   - One file with no address in it: its data, one program allowed by its hash, its styles

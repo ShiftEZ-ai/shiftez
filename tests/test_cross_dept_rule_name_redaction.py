@@ -1,5 +1,6 @@
 """#4893: cross-department rest and next-day findings keep rule names and IDs private."""
 import json
+from datetime import timedelta
 from types import SimpleNamespace
 
 import pytest
@@ -11,20 +12,24 @@ from apps.api.services import swaps
 from apps.api.services.schedule_view import staff_safe_findings
 
 from .test_cross_rota_scoped_rest_safety import (
-    A, B, LATE, MORNING, limited, published_elsewhere, rota,
+    A, B, LATE, MORNING, limited_with_policy, published_elsewhere, rota,
 )
 
 
 PRIVATE_RULE = "Synthetic Department B private rest policy"
 
 
-def _cross_department_case(h, limit, *, local_people=None):
-    late, day, code = limited(h, 'rest for every duty' if limit == 'rest' else 'no day duty after a late')
+def _private_limit(h, limit):
+    rule = 'rest for every duty' if limit == 'rest' else 'no day duty after a late'
+    late, day, code, policy_id = limited_with_policy(h, rule)
     with transaction(h.app.state.engine, write=True) as db:
-        policy = db.scalar(select(m.Policy).order_by(m.Policy.created_at.desc(), m.Policy.id.desc()))
-        policy_id = policy.id
         db.get(m.Policy, policy_id).name = PRIVATE_RULE
         db.get(m.Organisation, h.seed['organisation_id']).input_revision += 1
+    return late, day, code, policy_id
+
+
+def _cross_department_case(h, limit, *, local_people=None):
+    late, day, code, policy_id = _private_limit(h, limit)
     foreign = ('Department B rota', A, LATE, late)
     local = ('Department A rota', B, MORNING, day)
     published_elsewhere(h, foreign, h.seed['people'][0], owner='the other department')
@@ -45,6 +50,23 @@ def _assert_redacted(payload, policy_id, *, limit, expected_wording=True):
         assert expected_prefix in blob, blob
         assert "duty in another department" in blob, blob
         assert "Move this duty, or ask the other department's coordinator." in blob, blob
+
+
+def test_private_rule_matches_the_finding_when_a_seeded_policy_has_a_later_timestamp(h):
+    with transaction(h.app.state.engine, write=True) as db:
+        seeded = db.scalar(select(m.Policy).where(m.Policy.department_id == h.seed['department_id']))
+        seeded_id, seeded_name = seeded.id, seeded.name
+        seeded.created_at = m.now() + timedelta(days=1)
+
+    workspace, code, policy_id, _ = _cross_department_case(h, 'rest')
+    with transaction(h.app.state.engine) as db:
+        stored = db.get(m.Workspace, workspace['id']).validation
+        finding = next(row for row in stored['findings'] if row['code'] == code)
+        rule = db.get(m.Policy, finding['rule_id'])
+        seeded = db.get(m.Policy, seeded_id)
+        assert seeded.created_at > rule.created_at
+        assert seeded.name == seeded_name
+        assert (rule.id, rule.name) == (policy_id, PRIVATE_RULE)
 
 
 @pytest.mark.parametrize('limit', ['rest', 'next-day'])
@@ -161,12 +183,7 @@ def test_planner_fill_options_why_preview_and_suggestions_redact_rule_name_and_i
 @pytest.mark.parametrize('limit', ['rest', 'next-day'])
 def test_swap_refusal_staff_safe_findings_and_published_change_redact_rule_name_and_id(h, limit):
     tired, giver, _rested = h.seed['people']
-    late, day, code = limited(h, 'rest for every duty' if limit == 'rest' else 'no day duty after a late')
-    with transaction(h.app.state.engine, write=True) as db:
-        policy = db.scalar(select(m.Policy).order_by(m.Policy.created_at.desc(), m.Policy.id.desc()))
-        policy_id = policy.id
-        policy.name = PRIVATE_RULE
-        db.get(m.Organisation, h.seed['organisation_id']).input_revision += 1
+    late, day, code, policy_id = _private_limit(h, limit)
     published_elsewhere(h, ('Department B rota', A, LATE, late), tired, owner='the other department')
     current = rota(h, 'Department A rota', B, MORNING, day, [giver])
     issued = h.publish(current)['publication_id']
@@ -254,12 +271,7 @@ def test_rest_after_duty_run_from_other_department_is_redacted(h):
 
 
 def test_same_department_and_org_wide_rules_keep_exact_names_and_ids(h):
-    late, day, code = limited(h, 'rest for every duty')
-    with transaction(h.app.state.engine, write=True) as db:
-        policy = db.scalar(select(m.Policy).order_by(m.Policy.created_at.desc(), m.Policy.id.desc()))
-        own_policy_id = policy.id
-        db.get(m.Policy, own_policy_id).name = PRIVATE_RULE
-        db.get(m.Organisation, h.seed['organisation_id']).input_revision += 1
+    late, day, code, own_policy_id = _private_limit(h, 'rest')
     workspace = h.workspace('Same department rota', A[0], B[1])
     workspace = h.shift(workspace, *LATE, people=[h.seed['people'][0]], typ=late)['workspace']
     workspace = h.shift(workspace, *MORNING, people=[h.seed['people'][0]], typ=day)['workspace']

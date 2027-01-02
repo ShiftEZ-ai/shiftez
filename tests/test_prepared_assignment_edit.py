@@ -2,6 +2,7 @@
 from contextlib import contextmanager
 from datetime import date, datetime, timedelta, timezone
 from threading import local
+from types import SimpleNamespace
 
 import pytest
 from sqlalchemy import select, update
@@ -71,6 +72,117 @@ def between(monkeypatch, act):
         return real(engine, operation, *args, **kwargs)
     monkeypatch.setattr(commands, 'retry_write', at_writer)
     return done
+
+
+@pytest.mark.parametrize('move', [None, 'revision', 'input_revision', 'availability_revision', 'tenant', 'observed'])
+def test_pending_group_catalogue_matches_a_fresh_read_after_flush(monkeypatch, move):
+    """Count raw acquisitions for guard + provenance, independently of SQL statements or elapsed time."""
+    org = m.Organisation(id='one', revision=1, input_revision=2, availability_revision=3)
+    db = SimpleNamespace(info={'_assignment_reply': True, '_assignment_reply_inputs': {}})
+    reference = SimpleNamespace(info={'_assignment_reply': True, '_assignment_reply_inputs': {}})
+    reads, flushed = [], []
+
+    def acquire(db, org):
+        reads.append((db is reference, org.id))
+        return {'organisation': snapshots.record(org), 'people': {org.id: {}},
+                'policies': [{'id': 'policy', 'department_id': org.id}],
+                'scheduling_facts': [{'id': 'fact', 'department_id': org.id}]}
+
+    def flush():
+        flushed.append(True)
+        if move == 'observed':
+            db.info['_snapshot_input_revisions'] = {'general': {org.id}, 'availability': set()}
+        elif move and move != 'tenant':
+            setattr(org, move, getattr(org, move) + 1)
+
+    db.flush = flush
+    monkeypatch.setattr(snapshots, '_snapshot_inputs', acquire)
+    snapshots.prepared_snapshot_inputs(reference, org)
+    raw = snapshots.prepared_snapshot_inputs(db, org)
+    if move == 'tenant':
+        org = m.Organisation(id='two', revision=1, input_revision=2, availability_revision=3)
+    db.info['_finding_privacy_policies'] = dict.fromkeys(('policy', 'fact'), ('draft', None, None))
+    actual = snapshots.pending_group_inputs(db, org)
+    assert flushed == [True]
+    # The previous path took a fresh catalogue for provenance after the same guard.
+    assert actual == snapshots.snapshot_inputs(reference, org)
+    assert [key for old, key in reads if old] == ['one', org.id]
+    assert [key for old, key in reads if not old] == (['one', org.id] if move else ['one'])
+    assert (actual is raw) == (move is None)
+    assert db.info['_finding_privacy_policies'] == dict.fromkeys(('policy', 'fact'), (org.id, None, None))
+
+
+@pytest.mark.parametrize('info', [{'_assignment_reply': True}, {'_assignment_reply_inputs': {}}])
+def test_group_attribution_outside_a_shift_writer_does_not_use_a_preparation_or_swap_memo(monkeypatch, info):
+    db = SimpleNamespace(info={**info, '_planning_preparation': {'replay': False}})
+    org = m.Organisation(id='one')
+    current = {'organisation': snapshots.record(org)}
+    monkeypatch.setattr(snapshots, '_snapshot_inputs', lambda db, org: current)
+    assert snapshots.pending_group_inputs(db, org) is current
+    assert not db.info.get('_assignment_reply_inputs')
+
+
+@BOTH
+@pytest.mark.parametrize('scenario', ['scoped', 'moved', 'retry', 'observed'])
+def test_integrated_assignment_attributes_the_edit_from_current_writer_inputs(h, monkeypatch, scenario):
+    from apps.api.services import overtime_availability, planning_groups
+    from tests.test_planning_groups_drafts import REASON, edit as group_edit, integrated
+
+    freeze_clock(monkeypatch)
+    person = h.seed['people'][0]
+    if scenario == 'observed':
+        from tests.test_overtime_volunteer import offer_rule
+        offer_rule(h, person=person)
+    grant = h.command('admin', 'role.grant', {'identity_id': h.seed['identities']['staff'],
+        'role': 'credentialer', 'starts_on': '2026-10-04', 'ends_on': '2026-10-05', 'reason': REASON})['record']
+    membership = {'conditions': [{'field': 'roles', 'values': [grant['role']]}]}
+    workspace, shift, group = integrated(h, people=[person], typ=optional_type(h), membership=membership)
+    worker_up(h)
+    if scenario == 'moved':
+        # The unrestricted coordinator skips the scoped guard. Admission has to acquire the writer's inputs.
+        def advance():
+            with transaction(h.app.state.engine, write=True) as db:
+                db.get(m.Organisation, h.seed['organisation_id']).input_revision += 1
+        moved = between(monkeypatch, advance)
+    if scenario == 'observed':
+        # An inconclusive observation comparison must let the real flush stamp the shared draft.
+        monkeypatch.setattr(overtime_availability, 'draft_observations_unchanged', lambda *_: False)
+    acquire, attribute = snapshots._snapshot_inputs, planning_groups.record_group_changes
+    writers, compared = [], []
+
+    def counted(db, org, **kwargs):
+        if db.connection().info.get('rota_write'):
+            writers.append(db)
+        return acquire(db, org, **kwargs)
+
+    def compare(db, workspace, change, before, data):
+        # A separate, uncounted reference read includes no captured draft overrides.
+        fresh = acquire(db, db.get(m.Organisation, h.seed['organisation_id']))
+        assert {key: data[key] for key in fresh} == fresh
+        attribute(db, workspace, change, before, data)
+        compared.append(db)
+        if scenario == 'retry' and len(compared) == 1:
+            class Conflict(Exception):
+                sqlstate = '40001'
+            raise OperationalError('synthetic conflict', {}, Conflict())
+
+    monkeypatch.setattr(snapshots, '_snapshot_inputs', counted)
+    monkeypatch.setattr(planning_groups, 'record_group_changes', compare)
+    saved = group_edit(h, workspace, shift, [], role='admin' if scenario == 'moved' else 'coordinator')
+    if scenario == 'moved':
+        assert moved
+    assert len(set(compared)) == len(compared) == (2 if scenario == 'retry' else 1)
+    assert writers == (compared * 2 if scenario == 'observed' else compared)
+    assert saved['inputs_moved'] is (scenario == 'observed')
+    assert saved['workspace']['revision'] == workspace['revision'] + 1
+    assert saved['health']['checked'] is False and saved['shifts'][0]['participants'] == []
+    with transaction(h.app.state.engine) as db:
+        change = db.get(m.ChangeSet, saved['workspace']['undo_change_id'])
+        assert change.before_snapshot['_planning_group_ids'] == [group['group_id']]
+        assert db.get(m.Job, saved['delta']['validation_job_id']).status == 'queued'
+        receipt = db.get(m.CommandReceipt, saved['receipt_id'])
+        audit = db.scalars(select(m.AuditEvent).where(m.AuditEvent.action == 'shift.update')).one()
+        assert audit.detail['receipt_id'] == receipt.id and audit.actor_id == receipt.actor_id == change.actor_id
 
 
 @BOTH

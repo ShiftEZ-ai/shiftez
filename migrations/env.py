@@ -1,9 +1,9 @@
 from alembic import context
-from sqlalchemy import MetaData, Table, create_engine
+from sqlalchemy import MetaData, Table
 from sqlalchemy.schema import SetTableComment
 from apps.api.models import Base
 from apps.api.schema import compatibility_note
-from migrations import safety
+from migrations import safety, writer
 
 config = context.config
 target_metadata = Base.metadata
@@ -34,11 +34,17 @@ else:
     from apps.api.db import make_engine
     # Deliberately long: schema changes and backfills can run for minutes, so they take no read statement bound.
     engine = make_engine(config.get_main_option("sqlalchemy.url"), long_statements=True)
+    guard = config.attributes.get('migration_guard')
     try:
-        with engine.connect() as connection:
+        with (writer.guarded_connection(engine) if guard else engine.connect()) as connection:
             context.configure(connection=connection, target_metadata=target_metadata, compare_type=True,
                               on_version_apply=record_compatibility)
             with context.begin_transaction():
-                context.run_migrations()
+                if connection.dialect.name == 'postgresql':
+                    writer.exclude_writers(connection)
+                if guard:
+                    guard(context.get_context(), context.run_migrations)
+                else:
+                    context.run_migrations()
     finally:
         engine.dispose()

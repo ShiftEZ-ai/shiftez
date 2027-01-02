@@ -31,10 +31,10 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
-from scripts import ci_first_stage, ci_test_history  # noqa: E402 - needs the path above
-from scripts.ci_review_gate import CRITICAL_PATHS, names_on
-from scripts.ci_shard_tests import (
-    MATRIX_LIMIT, STARTUP_SECONDS, WEB_BLAST_STARTUP_SECONDS, _make_postgres_audit_cache, durations, is_browser, matrix, plan_shards,
+from scripts import ci_change_scope, ci_first_stage, ci_test_history  # noqa: E402 - needs the path above
+from scripts.ci_review_gate import CRITICAL_PATHS, names_on  # noqa: E402 - needs the path above
+from scripts.ci_shard_tests import (  # noqa: E402 - needs the path above
+    MARKER_AUDIT_TEST, MATRIX_LIMIT, STARTUP_SECONDS, _make_postgres_audit_cache, durations, is_browser, matrix, plan_shards,
     source_needs_postgres,
 )
 
@@ -67,7 +67,34 @@ WEB_REQUIRED = re.compile(r"client_modules|compiled_client|web_assets|build_web|
                           r"|[\"']apps[\"']\s*[/,]\s*[\"']web|generated\.[jt]s|playwright"
                           r"|[\"'](?:node|npm|npx|dist)[\"']|which\([\"']node|\bnode -", re.I)
 # Without a recorded run, anything that starts the app might serve the built client.
-WEB_POSSIBLE = re.compile(r"\bh\b|\bpg\b|harness|TestClient|create_app|\bclient\b", re.I)
+WEB_POSSIBLE_AST_NAMES = frozenset({
+    "h", "pg", "harness", "postgres_harness", "sqlite_harness", "scale_harness",
+    "TestClient", "create_app", "client", "getfixturevalue", "live_server", "cp_server",
+})
+WEB_POSSIBLE = re.compile(
+    r"\b(?:" + "|".join(re.escape(name) for name in sorted(WEB_POSSIBLE_AST_NAMES)) + r")\b|harness",
+    re.I,
+)
+# On PRs where the marker audit narrows to changed files (plan["changed"] set), test_postgres_markers.py runs in ~1.5s
+# rather than main's ~234s full-tree scan. Keep the full duration whenever audit-escalating files change.
+MARKER_AUDIT_PR_SECONDS = 5.0
+MARKER_AUDIT_FULL_CONFIG_NAMES = frozenset({
+    "conftest.py", "pyproject.toml", "pytest.ini", ".pytest.ini", "setup.cfg", "tox.ini",
+})
+# Lightweight, non-PostgreSQL guards for fast-path PR tiers (docs_only / tests_only).
+DOC_DEFAULT_GUARDS = ("tests/test_legacy_prefix_guard.py",)
+DOC_TESTS = {
+    "DESIGN.md": ("tests/test_web_design.py", "tests/test_touch_target_caret.py"),
+    "AGENTS.md": ("tests/test_web_design.py",),
+    "DELIVERY.md": ("tests/test_ci_lkgr_revert.py", "tests/test_ci_tailscale_oidc.py", "tests/test_deploy_digest.py"),
+    ".github/pull_request_template.md": ("tests/test_ci_review_gate.py",),
+}
+TESTS_ONLY_LIGHTWEIGHT_GUARDS = (
+    MARKER_AUDIT_TEST,
+    "tests/test_ci_guard_lists.py",
+    "tests/test_legacy_prefix_guard.py",
+    "tests/test_no_control_characters.py",
+)
 FULL_RUNS = ("merge_group", "push", "schedule", "workflow_dispatch")
 # A pull request that changes one of these runs every test file, as with the full-ci label: the paths that need a
 # review, and the parts of the worker, the data model, the job queue and the rules whose faults show far from the change.
@@ -209,6 +236,10 @@ EXTRA_GUARDS = {
     "tests/test_ci_guard_lists.py": ("",),
     "tests/test_css_has_selector_guard.py": (WEB_PUBLIC,),
     "tests/test_web_has_selectors.py": (WEB_PUBLIC,),
+    # Pure AST/text source-scanning guards with no import edges to every scanned module.
+    "tests/test_unavailable_outcome_contract.py": ("apps/api/", "packages/contracts/"),
+    "tests/test_snapshot_input_writers.py": ("apps/api/", "apps/worker/", "packages/"),
+    "tests/test_web_copy.py": (WEB_SOURCE,),
     # Runs the generator in a subprocess, so no recorded use connects it to a route or a schema.
     "tests/v2/test_gate_0c_prep.py": ("apps/api/", "packages/contracts/", "apps/web-v2/", "scripts/generate_web_v2_contracts.py"),
 }
@@ -329,6 +360,236 @@ def words(text):
     return frozenset(word for word in WORD.findall(text) if len(word) > 3)
 
 
+def _is_web_possible_name(name):
+    return name in WEB_POSSIBLE_AST_NAMES or "harness" in name.lower()
+
+
+@cache
+def source_might_need_web(source):
+    """AST-based check for app/harness fixtures or constructors, ignoring strings/comments (fails closed on SyntaxError)."""
+    if not WEB_POSSIBLE.search(source):
+        return False
+    try:
+        tree = ast.parse(source)
+    except (SyntaxError, ValueError):
+        return True
+    for node in ast.walk(tree):
+        if isinstance(node, ast.arg) and _is_web_possible_name(node.arg):
+            return True
+        if isinstance(node, ast.Name) and _is_web_possible_name(node.id):
+            return True
+        if isinstance(node, ast.Attribute) and _is_web_possible_name(node.attr):
+            return True
+    return False
+
+
+def _assign_target_names(node):
+    if isinstance(node, ast.Name):
+        return (node.id,)
+    if isinstance(node, (ast.Tuple, ast.List)):
+        names = []
+        for elt in node.elts:
+            sub = _assign_target_names(elt)
+            if sub is None:
+                return None
+            names.extend(sub)
+        return tuple(names)
+    return None
+
+
+def _parse_top_level_symbols(source):
+    """Split a Python module body into named bindings, their AST nodes, and non-binding module-level statements."""
+    tree = ast.parse(source)
+    defs, def_nodes, other_dumps, other_refs = {}, {}, [], set()
+    for node in tree.body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            defs.setdefault(node.name, []).append(ast.dump(node))
+            def_nodes.setdefault(node.name, []).append(node)
+        elif isinstance(node, ast.Assign):
+            names, ok = [], True
+            for target in node.targets:
+                target_names = _assign_target_names(target)
+                if not target_names:
+                    ok = False
+                    break
+                names.extend(target_names)
+            if ok and names:
+                dumped = ast.dump(node)
+                for name in names:
+                    defs.setdefault(name, []).append(dumped)
+                    def_nodes.setdefault(name, []).append(node)
+            else:
+                other_dumps.append(ast.dump(node))
+                other_refs.update(sub.id for sub in ast.walk(node) if isinstance(sub, ast.Name))
+        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+            defs.setdefault(node.target.id, []).append(ast.dump(node))
+            def_nodes.setdefault(node.target.id, []).append(node)
+        elif isinstance(node, ast.Import):
+            for alias in node.names:
+                local = alias.asname or alias.name.split(".", 1)[0]
+                defs.setdefault(local, []).append(f"import:{alias.name}:{alias.asname}")
+                def_nodes.setdefault(local, []).append(node)
+        elif isinstance(node, ast.ImportFrom):
+            if any(alias.name == "*" for alias in node.names):
+                other_dumps.append(ast.dump(node))
+            else:
+                for alias in node.names:
+                    local = alias.asname or alias.name
+                    defs.setdefault(local, []).append(
+                        f"from:{node.level}:{node.module}:{alias.name}:{alias.asname}",
+                    )
+                    def_nodes.setdefault(local, []).append(node)
+        else:
+            other_dumps.append(ast.dump(node))
+            other_refs.update(sub.id for sub in ast.walk(node) if isinstance(sub, ast.Name))
+    return tree, defs, def_nodes, other_dumps, other_refs
+
+
+def _intra_module_ref_graph(def_nodes_maps):
+    """Reverse intra-module reference map: symbol -> top-level definitions that reference it."""
+    all_names = set()
+    for node_map in def_nodes_maps:
+        all_names.update(node_map.keys())
+    ref_by = defaultdict(set)
+    for node_map in def_nodes_maps:
+        for sym, nodes in node_map.items():
+            for node in nodes:
+                for sub in ast.walk(node):
+                    if isinstance(sub, ast.Name):
+                        if sub.id == "globals":
+                            for any_sym in all_names:
+                                ref_by[any_sym].add(sym)
+                        else:
+                            ref_by[sub.id].add(sym)
+                    elif isinstance(sub, ast.arg):
+                        ref_by[sub.arg].add(sym)
+    return ref_by
+
+
+def _expand_symbol_closure(seeds, ref_by):
+    affected = set(seeds)
+    pending = list(seeds)
+    while pending:
+        current = pending.pop()
+        for user in ref_by.get(current, ()):
+            if user not in affected:
+                affected.add(user)
+                pending.append(user)
+    return frozenset(affected)
+
+
+def diff_changed_symbols(old_source, new_source):
+    """Return top-level symbols affected between old_source and new_source, or None to fail closed.
+
+    Fails closed (returns None) on missing/new/deleted files, SyntaxError, star imports, any change to
+    module-level non-definition statements, or when any affected symbol is referenced by a module-level
+    non-definition statement. Expands changed symbols across intra-module references so editing a constant
+    or helper referenced by an exported function marks the exported function affected too.
+    """
+    if old_source is None or new_source is None:
+        return None
+    try:
+        _, old_defs, old_nodes, old_other, old_other_refs = _parse_top_level_symbols(old_source)
+        _, new_defs, new_nodes, new_other, new_other_refs = _parse_top_level_symbols(new_source)
+    except (SyntaxError, ValueError):
+        return None
+    if old_other != new_other:
+        return None
+    directly_changed = {
+        name for name in (old_defs.keys() | new_defs.keys())
+        if old_defs.get(name) != new_defs.get(name)
+    }
+    if not directly_changed:
+        return frozenset()
+    ref_by = _intra_module_ref_graph((old_nodes, new_nodes))
+    affected = _expand_symbol_closure(directly_changed, ref_by)
+    if affected & (old_other_refs | new_other_refs):
+        return None
+    return affected
+
+
+def _normalize_changed_symbols(changed_symbols):
+    if changed_symbols is None:
+        return None
+    normalized = {}
+    for path, symbols in changed_symbols.items():
+        key = ci_change_scope.normalize_repo_path(path)
+        if key in normalized:
+            prev = normalized[key]
+            normalized[key] = (
+                None if (prev is None or symbols is None) else (frozenset(prev) | frozenset(symbols))
+            )
+        else:
+            normalized[key] = symbols
+    return normalized
+
+
+def base_file_text(base, path, root=None):
+    """Read a file's contents at commit ``base``, returning None on any error (caller fails closed)."""
+    if not base or not path:
+        return None
+    proc = subprocess.run(
+        ["git", "show", f"{base}:{path}"],
+        cwd=root or ROOT,
+        check=False,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        text=True,
+    )
+    return proc.stdout if proc.returncode == 0 else None
+
+
+def changed_test_symbols(base, changed, repository, root=None):
+    """Map each changed ``tests/*.py`` path to its affected top-level symbols (or None to fail closed).
+
+    Returns ``None`` (full unfiltered reverse-importer fallback) when ``base`` is missing or is not a valid commit.
+    """
+    if not base:
+        return None
+    verify = subprocess.run(
+        ["git", "rev-parse", "--verify", "--quiet", f"{base}^{{commit}}"],
+        cwd=root or ROOT,
+        check=False,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    if verify.returncode != 0:
+        return None
+    result = {}
+    for path in changed:
+        if not (path.startswith("tests/") and path.endswith(".py")):
+            continue
+        if Path(path).name == "conftest.py" or path not in repository.text:
+            result[path] = None
+            continue
+        result[path] = diff_changed_symbols(base_file_text(base, path, root=root), repository.text[path])
+    return result
+
+
+def pr_planning_history(history, changed):
+    """Return a non-mutated planning history with PR-scoped cost for test_postgres_markers.py when applicable."""
+    if not changed:
+        return history
+    if any(
+        path == MARKER_AUDIT_TEST
+        or path.startswith("requirements/")
+        or Path(path).name in MARKER_AUDIT_FULL_CONFIG_NAMES
+        for path in changed
+    ):
+        return history
+    files = history.get("files") or {}
+    record = files.get(MARKER_AUDIT_TEST)
+    if not record or record.get("seconds", 0) <= MARKER_AUDIT_PR_SECONDS:
+        return history
+    adjusted = {
+        **record,
+        "seconds": min(record["seconds"], MARKER_AUDIT_PR_SECONDS),
+        "items": {},
+        "cases": {},
+    }
+    return {**history, "files": {**files, MARKER_AUDIT_TEST: adjusted}}
+
+
 class Repository:
     """The Python import graph of the checkout, read once."""
 
@@ -340,6 +601,7 @@ class Repository:
         self.web_modules = {path.stem for path in (root / WEB_SOURCE).rglob("*.ts")}
         self.imports = {path: self.resolve(path) for path in self.text}
         self.importers = defaultdict(set)
+        self._symbol_cache = {}
         for path, targets in self.imports.items():
             for target in targets:
                 self.importers[target].add(path)
@@ -374,18 +636,178 @@ class Repository:
             frontier = step
         return found
 
-    def test_importers(self, changed):
-        """Every test file in tests/ that imports a changed tests/*.py module, directly or transitively."""
-        seeds = [path for path in changed if path.startswith("tests/") and path.endswith(".py") and path != CONFTEST]
+    def _symbol_info(self, path):
+        """Cached AST symbol graph and resolved test-import edges for one file, or None on SyntaxError."""
+        if path in self._symbol_cache:
+            return self._symbol_cache[path]
+        source = self.text.get(path)
+        if source is None:
+            self._symbol_cache[path] = None
+            return None
+        try:
+            tree, _, def_nodes, _, other_refs = _parse_top_level_symbols(source)
+        except (SyntaxError, ValueError):
+            self._symbol_cache[path] = None
+            return None
+        ref_by = _intra_module_ref_graph((def_nodes,))
+        package = path.split("/")[:-1]
+        edges = defaultdict(list)
+
+        def record_import(stmt, scope):
+            if isinstance(stmt, ast.Import):
+                for alias in stmt.names:
+                    target = self.modules.get(alias.name)
+                    if target and target != path:
+                        edges[target].append((None, alias.asname or alias.name.split(".", 1)[0], scope))
+            elif isinstance(stmt, ast.ImportFrom):
+                base = (
+                    ".".join([*package[:len(package) - stmt.level + 1], *filter(None, [stmt.module or ""])])
+                    if stmt.level else (stmt.module or "")
+                )
+                for alias in stmt.names:
+                    if alias.name == "*":
+                        target = self.modules.get(base)
+                        if target and target != path:
+                            edges[target].append((None, None, scope))
+                        continue
+                    sub_candidate = f"{base}.{alias.name}" if base else alias.name
+                    if sub_candidate in self.modules and self.modules[sub_candidate] != path:
+                        # Importing a submodule object (e.g. ``from tests import test_foo``) fails closed.
+                        edges[self.modules[sub_candidate]].append((None, alias.asname or alias.name, scope))
+                    elif base in self.modules and self.modules[base] != path:
+                        edges[self.modules[base]].append((alias.name, alias.asname or alias.name, scope))
+
+        for top in tree.body:
+            scope = top.name if isinstance(top, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) else None
+            for node in ast.walk(top):
+                if isinstance(node, (ast.Import, ast.ImportFrom)):
+                    record_import(node, scope)
+        info = {
+            "ref_by": ref_by,
+            "other_refs": frozenset(other_refs),
+            "edges": {target: tuple(items) for target, items in edges.items()},
+        }
+        self._symbol_cache[path] = info
+        return info
+
+    def _conftest_subtree_tests(self, path):
+        prefix = "" if path == CONFTEST else f"{Path(path).parent.as_posix()}/"
+        return [test for test in self.tests if not prefix or test.startswith(prefix)]
+
+    def test_importers(self, changed, changed_symbols=None):
+        """Every test file in tests/ affected via imports of a changed tests/*.py module.
+
+        When ``changed_symbols`` maps a changed path to a frozenset of affected top-level symbol names, only importers
+        referencing those symbols (or importing the whole module / using ``*``) are traversed, propagating through
+        intra-module references. Any missing diff, new/deleted file, syntax error, module-level edit, wildcard/module
+        import, or ``conftest.py`` edit fails closed.
+        """
+        normalized_changed = [ci_change_scope.normalize_repo_path(path) for path in changed]
+        seeds = list(dict.fromkeys(
+            path for path in normalized_changed if path.startswith("tests/") and path.endswith(".py")
+        ))
         if not seeds:
             return set()
-        seen, pending = set(seeds), list(seeds)
+        seed_set = set(seeds)
+        matched = set()
+        if changed_symbols is None:
+            # No symbol diff supplied: fail closed with full transitive reverse-importer traversal.
+            seen, pending = set(), []
+            for seed in seeds:
+                if Path(seed).name == "conftest.py":
+                    matched.update(self._conftest_subtree_tests(seed))
+                    if seed != CONFTEST and seed not in seen:
+                        seen.add(seed)
+                        pending.append(seed)
+                elif seed not in seen:
+                    seen.add(seed)
+                    pending.append(seed)
+            while pending:
+                for importer in self.importers[pending.pop()]:
+                    if importer.startswith("tests/") and importer != CONFTEST and importer not in seen:
+                        seen.add(importer)
+                        pending.append(importer)
+                        if Path(importer).name == "conftest.py":
+                            matched.update(self._conftest_subtree_tests(importer))
+            return ((seen | matched) - seed_set) & set(self.tests)
+
+        normalized_symbols = _normalize_changed_symbols(changed_symbols)
+        affected = {}
+        pending = []
+
+        for seed in seeds:
+            if Path(seed).name == "conftest.py":
+                # Any conftest.py edit affects every test under its directory (fail closed) and, for nested
+                # conftest.py modules, also propagates to explicit external importers.
+                matched.update(self._conftest_subtree_tests(seed))
+                if seed != CONFTEST and affected.get(seed, ()) is not None:
+                    affected[seed] = None
+                    pending.append(seed)
+                continue
+            symbols = None if seed not in normalized_symbols else normalized_symbols[seed]
+            affected[seed] = None if symbols is None else set(symbols)
+            if affected[seed] is None or affected[seed]:
+                pending.append(seed)
+
         while pending:
-            for importer in self.importers[pending.pop()]:
-                if importer.startswith("tests/") and importer != CONFTEST and importer not in seen:
-                    seen.add(importer)
-                    pending.append(importer)
-        return (seen - set(seeds)) & set(self.tests)
+            source_path = pending.pop()
+            source_syms = affected[source_path]
+            if source_syms is not None and not source_syms:
+                continue
+            for importer in self.importers[source_path]:
+                if not importer.startswith("tests/") or importer == CONFTEST:
+                    continue
+                info = self._symbol_info(importer)
+                if info is None:
+                    matched.add(importer)
+                    if Path(importer).name == "conftest.py":
+                        matched.update(self._conftest_subtree_tests(importer))
+                    if affected.get(importer, ()) is not None:
+                        affected[importer] = None
+                        pending.append(importer)
+                    continue
+                edges = info["edges"].get(source_path, ())
+                if not edges:
+                    continue
+                fail_closed = False
+                local_seeds = set()
+                edge_hit = False
+                for imported_name, local_name, scope in edges:
+                    if imported_name is None:
+                        edge_hit = True
+                        if scope is None:
+                            fail_closed = True
+                        else:
+                            local_seeds.add(scope)
+                    elif source_syms is None or imported_name in source_syms:
+                        edge_hit = True
+                        if scope is not None:
+                            local_seeds.add(scope)
+                        elif local_name in info["other_refs"]:
+                            fail_closed = True
+                        elif local_name:
+                            local_seeds.add(local_name)
+                if not edge_hit:
+                    continue
+                matched.add(importer)
+                if Path(importer).name == "conftest.py":
+                    matched.update(self._conftest_subtree_tests(importer))
+                if not fail_closed:
+                    expanded = _expand_symbol_closure(local_seeds, info["ref_by"])
+                    if expanded & info["other_refs"]:
+                        fail_closed = True
+                prev = affected.get(importer, ())
+                if fail_closed:
+                    if prev is not None:
+                        affected[importer] = None
+                        pending.append(importer)
+                elif prev is not None:
+                    merged = set(prev) | expanded
+                    if prev == () or len(merged) > len(prev):
+                        affected[importer] = merged
+                        pending.append(importer)
+
+        return (matched - seed_set) & set(self.tests)
 
     @cache
     def helpers(self, path):
@@ -412,8 +834,8 @@ class Repository:
 
     @cache
     def signature(self, path):
-        """Changes whenever the test file, its helpers or conftest do."""
-        parts = sorted({*self.helpers(path), CONFTEST} & self.text.keys())
+        """Changes whenever the test file or its tests/ helpers do (independent of conftest.py churn)."""
+        parts = sorted(self.helpers(path) & self.text.keys())
         return hashlib.blake2b(b"".join(map(self.digest, parts)), digest_size=8).hexdigest()
 
     def needs(self, history):
@@ -422,19 +844,36 @@ class Repository:
         def answer(path):
             record = history["files"].get(path, {})
             current = record.get("signature") == self.signature(path)
-            uses = lambda pattern: any(self.matches(pattern, helper) for helper in self.helpers(path))
-            need = lambda key, pattern: (record[key] if current and key in record
-                                         else record.get(key, False) or uses(pattern))
-            postgres = need("postgres", POSTGRES)
+
+            def uses(pattern):
+                return any(self.matches(pattern, helper) for helper in self.helpers(path))
+
+            if current and "postgres" in record:
+                postgres = record["postgres"]
+            else:
+                postgres = bool(record.get("postgres", False))
             if not postgres and path in self.text:
                 if uses(POSTGRES) or any("getfixturevalue" in self.text[helper] for helper in self.helpers(path)):
                     postgres = source_needs_postgres(
                         self.text[path], path=path, read=self.text.__getitem__, _cache=pg_cache, _fast=True,
                     )
+                    # Top-level whole-module audit is exhaustive even across import cycles; memoize to avoid O(N^2) re-walks.
+                    pg_cache["results"][(path, None)] = postgres
                 else:
                     pg_cache["results"][(path, None)] = False
+            elif not postgres and path not in self.text:
+                postgres = uses(POSTGRES)
             required = Path(path).name.startswith("test_web_") or uses(WEB_REQUIRED)
-            return postgres, required or need("web", WEB_POSSIBLE)
+            if required:
+                web = True
+            elif current and "web" in record:
+                web = record["web"]
+            else:
+                web = bool(record.get("web", False)) or any(
+                    self.matches(WEB_POSSIBLE, helper) and source_might_need_web(self.text[helper])
+                    for helper in self.helpers(path)
+                )
+            return postgres, web
 
         answer._pg_cache = pg_cache
         answer._pg_read = self.text.__getitem__
@@ -494,7 +933,7 @@ def relevance(tests, sources, edited, repository, users, cost):
     return {test: sum(map(weight.get, features)) / math.sqrt(cost(test) + 20) for test, features in shared.items()}
 
 
-def reverse_importer_escalation(changed, repository, history, budget):
+def reverse_importer_escalation(changed, repository, history, budget, changed_symbols=None):
     """When forced reverse importers of changed tests/*.py modules exceed budget, return escalation details else None.
 
     Forcing a widely imported test module (such as tests/test_events.py) onto 16 ordinary-PR workers pushes shards past
@@ -502,7 +941,7 @@ def reverse_importer_escalation(changed, repository, history, budget):
     """
     if budget <= 0:
         return None
-    importers = repository.test_importers(changed)
+    importers = repository.test_importers(changed, changed_symbols=changed_symbols)
     if not importers:
         return None
     cost = durations(history)
@@ -511,8 +950,8 @@ def reverse_importer_escalation(changed, repository, history, budget):
         return None
     files = sorted({
         path for path in changed
-        if path.startswith("tests/") and path.endswith(".py") and path != CONFTEST
-        and repository.test_importers([path])
+        if path.startswith("tests/") and path.endswith(".py")
+        and repository.test_importers([path], changed_symbols=changed_symbols)
     })
     return {
         "files": files,
@@ -523,7 +962,7 @@ def reverse_importer_escalation(changed, repository, history, budget):
 
 
 def select(changed, repository, history, budget, edited="", python_budget=None, browser_floor=BROWSER_FLOOR,
-           force_test_importers=True):
+           force_test_importers=True, changed_symbols=None):
     """Map each test file a pull request runs to "full" or "unit". edited is the text of its changed code lines.
 
     python_budget is what a change without web code gets: the extra workers of a web change are for browser tests.
@@ -545,7 +984,7 @@ def select(changed, repository, history, budget, edited="", python_budget=None, 
 
     cost = durations(history)  # What plan_shards() packs, or a plan would take longer than its budget says.
     if force_test_importers:
-        importers = repository.test_importers(changed)
+        importers = repository.test_importers(changed, changed_symbols=changed_symbols)
         if importers and budget > 0 and sum(cost(path, "full") for path in importers) > budget:
             print(f"Reverse importers ({len(importers)} files) exceed ordinary budget ({budget:.0f}s); selecting full suite")
             return dict.fromkeys(repository.tests, "full")
@@ -632,6 +1071,67 @@ def without_empty_unit_layers(selection, repository):
         return selection
     print("No unit tests in these integration modules: " + ", ".join(sorted(omitted)))
     return {path: depth for path, depth in selection.items() if path not in omitted}
+
+
+def apply_fast_path(selection, changed, repository, *, changed_symbols=None, force_test_importers=True):
+    """Narrow non-escalated docs-only or isolated tests-only PR selections without dropping required guards.
+
+    Any runtime, contract, migration, workflow, script, config, helper, or conftest change classifies as ``standard``
+    and keeps ``selection`` untouched so every mandatory clinical-safety, tenancy, and migration invariant runs.
+    """
+    raw_changed = list(changed or ())
+    tier = ci_change_scope.classify_pr_tier(raw_changed)
+    if tier == ci_change_scope.PR_TIER_STANDARD:
+        return selection
+
+    normalized_changed = list(dict.fromkeys(ci_change_scope.normalize_repo_path(path) for path in raw_changed))
+    changed_set = set(normalized_changed)
+    test_set = set(repository.tests)
+    if tier == ci_change_scope.PR_TIER_DOCS_ONLY:
+        chosen = {path: "full" for path in DOC_DEFAULT_GUARDS if path in test_set}
+        for path in normalized_changed:
+            for doc_test in DOC_TESTS.get(path, ()):
+                if doc_test in test_set:
+                    chosen[doc_test] = "full"
+        if chosen:
+            return chosen
+        # Fallback for synthetic checkouts without DOC_DEFAULT_GUARDS: keep non-browser unguarded invariants.
+        fallback = {
+            path: "full" for path in selection
+            if not is_browser(path) and invariant_guards(repository.text[path]) == ()
+        }
+        return fallback or selection
+
+    # PR_TIER_TESTS_ONLY: run directly changed tests, symbol-matched reverse importers, and required test-tree guards.
+    normalized_symbols = _normalize_changed_symbols(changed_symbols)
+    chosen = {path: "full" for path in normalized_changed if path in test_set}
+    if force_test_importers:
+        for path in repository.test_importers(normalized_changed, changed_symbols=normalized_symbols):
+            chosen[path] = "full"
+    for path in TESTS_ONLY_LIGHTWEIGHT_GUARDS:
+        if path in test_set:
+            chosen[path] = "full"
+    for path in repository.tests:
+        guards = invariant_guards(repository.text[path])
+        if guards and (path in changed_set or any(name.startswith(guards) for name in normalized_changed)):
+            chosen[path] = "full"
+    for path in guards_of(normalized_changed, repository, PERF_COUNTER_GUARDS):
+        chosen[path] = "full"
+    for path, prefixes in EXTRA_GUARDS.items():
+        if path in test_set and (
+            path in changed_set
+            or any(prefix and name.startswith(prefix) for prefix in prefixes for name in normalized_changed)
+        ):
+            chosen[path] = "full"
+    for path in normalized_changed:
+        for doc_test in DOC_TESTS.get(path, ()):
+            if doc_test in test_set:
+                chosen[doc_test] = "full"
+    if not any(not is_browser(path) for path in chosen):
+        for path in selection:
+            if not is_browser(path) and invariant_guards(repository.text[path]) == ():
+                chosen[path] = "full"
+    return chosen or selection
 
 
 def git(*arguments, check=True):
@@ -772,6 +1272,7 @@ def main():
     parser.add_argument("--history", type=Path, default=ROOT / "ci-history/history.json")
     parser.add_argument("--plan", type=Path, default=ROOT / "ci-plan.json")
     parser.add_argument("--changed", nargs="*", help="plan a pull request that changes these paths")
+    parser.add_argument("--base", help="optional base git commit/ref for AST symbol-aware test_importers")
     parser.add_argument("--failed-before", type=Path, help="a directory with lists of tests that failed earlier")
     parser.add_argument("--prepare-base", action="append", metavar="BRANCH", help="only make origin/BRANCH usable")
     options = parser.parse_args()
@@ -782,6 +1283,7 @@ def main():
     draft = options.changed is None and draft_pull_request()
     labelled = options.changed is None and full_ci() and not draft
     changed = options.changed
+    base = options.base
     # Without a comparison, every line of the given files counts as changed.
     edited = "\n".join((ROOT / path).read_text(encoding="utf-8") for path in changed or ()
                        if path.endswith(CODE_FILES) and not path.startswith("tests/") and (ROOT / path).is_file())
@@ -816,9 +1318,12 @@ def main():
     if draft:
         workers = min(workers, fixed)
     repository = Repository(removed=[path for path in changed if path.endswith(".py")]) if changed else Repository()
+    changed_symbols = changed_test_symbols(base, changed, repository) if base and changed else None
     importer_overflow = None
     if selected is not None:
-        importer_overflow = reverse_importer_escalation(changed, repository, history, workers * target * cores)
+        importer_overflow = reverse_importer_escalation(
+            changed, repository, history, workers * target * cores, changed_symbols=changed_symbols,
+        )
     if importer_overflow and not draft:
         fixed = setting("CI_MAIN_MAX_WORKERS", FULL_WORKERS, int, 1, MATRIX_LIMIT)
         target = setting("CI_MAIN_TARGET_SHARD_SECONDS", FULL_TARGET_SECONDS, float, MIN_TARGET_SECONDS, MAX_TARGET_SECONDS)
@@ -841,20 +1346,32 @@ def main():
         else:
             selection = dict.fromkeys(repository.tests, "full")
     else:
-        selection = select(changed, repository, history, budget=workers * target * cores, edited=edited,
-                           python_budget=fixed * target * cores,
-                           browser_floor=setting("CI_PR_BROWSER_FLOOR", BROWSER_FLOOR, float, 0, 0.5),
-                           force_test_importers=not (draft and importer_overflow))
+        select_options = dict(
+            budget=workers * target * cores,
+            edited=edited,
+            python_budget=fixed * target * cores,
+            browser_floor=setting("CI_PR_BROWSER_FLOOR", BROWSER_FLOOR, float, 0, 0.5),
+            force_test_importers=not (draft and importer_overflow),
+        )
+        if changed_symbols is not None:
+            select_options["changed_symbols"] = changed_symbols
+        selection = select(changed, repository, history, **select_options)
+        selection = apply_fast_path(
+            selection, changed, repository,
+            changed_symbols=changed_symbols,
+            force_test_importers=not (draft and importer_overflow),
+        )
     if web and not draft:
         threshold = setting("CI_PR_WEB_BLAST_THRESHOLD", WEB_BLAST_THRESHOLD, float, 0, 1, above_low=True)
         blast = web_blast_radius(changed, repository, history, threshold)
     if blast:  # The Python tests stay as selected above.
         selection.update((path, "full") for path in repository.tests if is_browser(path))
         workers = setting("CI_PR_FULL_WEB_WORKERS", FULL_WEB_WORKERS, int, 1, MATRIX_LIMIT)
-        # Thousands of browser tests spend roughly 261s in collection before xdist starts.
-        packed = max(target - WEB_BLAST_STARTUP_SECONDS, target / 4)
+        target = setting("CI_MAIN_TARGET_SHARD_SECONDS", FULL_TARGET_SECONDS, float, MIN_TARGET_SECONDS, MAX_TARGET_SECONDS)
+        packed = max(target - STARTUP_SECONDS, target / 4)
     selection = without_empty_unit_layers(selection, repository)
-    plan = plan_shards(selection, history, repository.needs(history), max_workers=workers, target=packed, cores=cores,
+    plan_history = pr_planning_history(history, changed) if selected is not None else history
+    plan = plan_shards(selection, plan_history, repository.needs(plan_history), max_workers=workers, target=packed, cores=cores,
                        read=repository.text.__getitem__)
     # The first stage only adds shards: nothing above knows of it, so the full suite is the same with and without it. Only
     # a pull request that runs the full suite has changed paths and no selection. The full-ci label reads no paths.

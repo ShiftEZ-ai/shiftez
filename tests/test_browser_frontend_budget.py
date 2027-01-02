@@ -3,6 +3,7 @@
 - A page opened again shows what this tab last read for it at once (api.ts keptReads): it is drawn while every one of
   its reads to the server is still held unanswered, within RE_OPEN_MS.
 - The Planner's first open draws a usable December-sized week within PLANNER_FIRST_MS (a fresh tab, nothing kept).
+- Golden clinics report a single return to each view in the same tab, without a time budget.
 
 Budgets are the owner's targets, without an allowance for a slow machine: the nightly report gives the machine's own
 speed beside a failure. A time near its limit is taken five times and the middle one counts. No fixed waits.
@@ -14,10 +15,14 @@ import pytest
 from playwright.sync_api import expect
 
 from packages.contracts.schemas import WEB_KEPT_READS
+from scripts.golden_department import day
 
+from .synthetic_departments import seed_synthetic
 from .test_backend_scale import scale_department
 from .test_browser import PAGE_LOAD_MS, browser, holding, live_server, navigate, sign_in  # noqa: F401
-from .test_browser import whole_list
+from .test_browser import loaded_page, reads_settled, whole_list
+from .test_browser_rule_catalogue import flag
+from .test_browser_schedule import checked
 
 pytestmark = pytest.mark.browser
 
@@ -43,15 +48,26 @@ def within_limit(measure, limit, record_property):
 # Opens an address in-app (as the sidebar does) and answers when its page is loaded and painted (two frames).
 # page.evaluate has no timeout of its own: a page that is never drawn must fail here, within `limit` ms, not hang the shard.
 # A page change replaces #main (app.ts shell), so it is looked up afresh each time and the watch is on the body.
-OPEN = r"""([hash, view, selector, limit]) => {
-  const main = () => document.querySelector('#main'); main().removeAttribute('data-loaded-view');
-  const t0 = performance.now(), ready = () => main()?.getAttribute('data-loaded-view') === view && (!selector || main().querySelector(selector));
+# For visible DOM, native Chromium marks bypass Clocked's virtual performance.now() and frame clock.
+OPEN = r"""([hash, view, selector, limit, visibleDOM]) => {
+  const main = () => document.querySelector('#main');
+  if (!visibleDOM) main().removeAttribute('data-loaded-view');
+  const now = visibleDOM ? () => new PerformanceMark('open').startTime : () => performance.now();
+  const ready = () => {
+    if (main()?.getAttribute('data-loaded-view') !== view) return false;
+    if (!selector) return true;
+    const node = main().querySelector(selector);
+    return visibleDOM ? node?.checkVisibility({visibilityProperty: true}) && node.getClientRects().length : node;
+  };
+  const attributeFilter = ['data-loaded-view'];
+  if (visibleDOM) attributeFilter.push('data-reading', 'aria-busy', 'hidden');
+  const t0 = now();
   location.hash = hash;
   const drawn = (async () => {
     await new Promise(done => { if (ready()) return done(); const o = new MutationObserver(() => { if (ready()) { o.disconnect(); done(); } });
-      o.observe(document.body, {subtree: true, childList: true, attributeFilter: ['data-loaded-view']}); });
-    await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
-    return performance.now() - t0;
+      o.observe(document.body, {subtree: true, childList: true, attributeFilter}); });
+    if (!visibleDOM) await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+    return now() - t0;
   })();
   return Promise.race([drawn, new Promise((_, fail) => setTimeout(() => fail(new Error(
     `${hash} not drawn within ${limit} ms: data-loaded-view=${main()?.getAttribute('data-loaded-view')}, ` +
@@ -59,9 +75,9 @@ OPEN = r"""([hash, view, selector, limit]) => {
 }"""
 
 
-def timed_open(page, hash, view, selector=None):
-    """Milliseconds until the page is drawn; raises (never hangs) when it is not drawn within PAGE_LOAD_MS."""
-    return page.evaluate(OPEN, [hash, view, selector, PAGE_LOAD_MS])
+def timed_open(page, hash, view, selector=None, *, visible_dom=False):
+    """Milliseconds to two frames after load, or to visible content. Both waits are bounded by PAGE_LOAD_MS."""
+    return page.evaluate(OPEN, [hash, view, selector, PAGE_LOAD_MS, visible_dom])
 
 
 @pytest.fixture
@@ -163,3 +179,56 @@ def test_the_december_sized_planner_is_usable_within_its_budget_on_first_open(br
         finally:
             context.close()
     within_limit(measure, PLANNER_FIRST_MS, record_property)
+
+
+def visible_open_ms(page, route, selector):
+    view = loaded_page(route)
+    assert page.locator('#main').get_attribute('data-loaded-view') != view, route
+    ms = timed_open(page, '#' + route, view, selector, visible_dom=True)
+    assert ms > 0, (route, ms)
+    # Finish pending reads outside the sample so they don't spill into the next navigation.
+    reads_settled(page)
+    expect(page.locator('#main ' + selector).first).to_be_visible()
+    expect(page.locator('#main [role=alert]')).to_have_count(0)
+    return round(ms, 1)
+
+
+@pytest.mark.wall_benchmark
+@pytest.mark.parametrize('size', ['s', 'm', 'l'])
+def test_golden_clinic_warm_navigation(browser, live_server, h, record_property, size):
+    """One clinic and one tab per role. Leave Schedule between layouts so each return rebuilds the page."""
+    flag(h, legacy=False)
+    clinic = seed_synthetic(h, size, 'clinic', seed=0)
+    draft = checked(h, clinic.receipt['workspace'])
+    edit = f"{day(2)}?edit={draft['id']}&look=new"
+    grid = '#schedule-view:not([data-reading])'
+    routes = [
+        ('week', f'schedule/week/{edit}', f'{grid} .wk-grid .wk-cell[data-session]'),
+        ('rules', 'rules?look=new', '.wr-item[data-rule]'),
+        ('month', f'schedule/month/{edit}', f'{grid} .wl-month .wl-line[data-session]'),
+        ('people', 'people', 'tbody tr[data-row]'),
+        ('people_days', f'schedule/people/{edit}', f'{grid} .people-grid [data-row-person] .pg-name'),
+        ('requests', 'requests', '.requests .dt-body[aria-busy=false] :is([data-row], .empty-state)'),
+    ]
+    context, page = sign_in(browser, live_server, 'coordinator', route='home', todays_look=False)
+    try:
+        for _, route, selector in routes:
+            navigate(page, route)
+            expect(page.locator('#main ' + selector).first).to_be_visible(timeout=PAGE_LOAD_MS)
+            reads_settled(page)
+        for name, route, selector in routes:
+            record_property(f'warm_{name}_ms', visible_open_ms(page, route, selector))
+    finally:
+        context.close()
+
+    # A coordinator can see the setup guide. Only an admin gets the Department settings form.
+    context, page = sign_in(browser, live_server, 'admin', route='home')
+    try:
+        settings = ('configuration/department', '.config-pane[data-kind=department] [data-setting=department_name] input')
+        reads_settled(page)
+        record_property('first_admin_configuration_ms', visible_open_ms(page, *settings))
+        navigate(page, 'home')
+        reads_settled(page)
+        record_property('warm_admin_configuration_ms', visible_open_ms(page, *settings))
+    finally:
+        context.close()

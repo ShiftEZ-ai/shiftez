@@ -79,15 +79,23 @@ def grant_gap(data, shift, person_id, capability_id, a, b):
     return 'NOT_QUALIFIED'
 
 
-def _candidate_entries(context, target, person_id):
+def _candidate_entries(context, target, person_id, *, cache=None):
     """The candidate's duties plus the proposed target, without private facts."""
-    entries = []
-    for shift in context.get('shifts', ()):
-        if shift.get('id') == target['id'] or inactive(shift):
-            continue
-        for participant in shift.get('participants', ()):
-            if participant.get('person_id') == person_id:
-                entries.append((shift, participant, aware(participant['start']), aware(participant['end'])))
+    if cache is not None and 'duties' in cache:
+        # Duties are chronological. Even a warm proposal can reorder otherwise unchanged sessions.
+        if 'positions' not in cache:
+            cache['positions'] = {row['id']: i for i, row in enumerate(context['shifts'])}
+        positions = cache['positions']
+        entries = [entry for entry in cache['duties'].get(person_id, ()) if entry[0]['id'] != target['id']]
+        entries.sort(key=lambda entry: positions[entry[0]['id']])
+    else:
+        entries = []
+        for shift in context.get('shifts', ()):
+            if shift.get('id') == target['id'] or inactive(shift):
+                continue
+            for participant in shift.get('participants', ()):
+                if participant.get('person_id') == person_id:
+                    entries.append((shift, participant, aware(participant['start']), aware(participant['end'])))
     for participant in target.get('participants', ()):
         if participant.get('person_id') == person_id:
             entries.append((target, participant, aware(participant['start']), aware(participant['end'])))
@@ -99,7 +107,7 @@ def _rest_reasons(context, target, person_id, *, cache=None):
     key = (person_id, target['id'])
     if cache is not None and key in cache:
         return cache[key]
-    entries = _candidate_entries(context, target, person_id)
+    entries = _candidate_entries(context, target, person_id, cache=cache)
     codes = []
     policies = context.get('_active_policies')
     if policies is None:

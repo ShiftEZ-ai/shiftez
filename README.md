@@ -20,7 +20,9 @@ ShiftEZ is built to support any organisation across sectors—including clinical
 
 ### Planned contractual compensation
 
-An administrator can set `definition.mandatory_compensation` on a staffed duty type through the catalogue API. Choose a department `date_set_id`, a `participation` role and the contract's total overtime-equivalent rate in `overtime_rate_bps` (basis points of ordinary pay, including base pay). This designates regular placements in that role on matching local duty start dates as mandatory. Extra cover and voluntary overtime are excluded. Omission preserves an existing setting on edit. Explicit `null` clears it.
+In Configuration › Duty types, an administrator can set mandatory compensation for a staffed duty without extra cover. Select an active date set with entries, choose the participation role and enter the total rate in whole basis points. The editor shows the equivalent percentage of ordinary pay, including base pay. Select **Clear mandatory compensation** and save a version to remove the setting.
+
+The catalogue API uses `definition.mandatory_compensation`. Choose a department `date_set_id`, a `participation` role and the contract's total overtime-equivalent rate in `overtime_rate_bps` (basis points of ordinary pay, including base pay). This designates regular placements in that role on matching local duty start dates as mandatory. Extra cover and voluntary overtime are excluded. Omission preserves an existing setting on edit. Explicit `null` clears it.
 
 Administrators and team publication readers can see current and historical terms in the catalogue. Only team publication readers can see those terms alongside assignments. A staffing reduction and an explicit rate removal take effect together after independent approval.
 
@@ -164,6 +166,7 @@ python scripts/manage.py init-institution \
 - `ROTA_SMTP_SENDER_ALLOWLIST` (optional) lists the addresses or domains, separated by commas, that departments may send as through the installation's own mail account or a private relay. Empty allows any.
 - `--output` must be a new file in an existing directory that only the user running the command can access. The setup link is written there, not emailed, and is valid for 72 hours.
 - `--timezone` (IANA name) and `--week-start` (`0` Monday to `6` Sunday, default `6`) are optional.
+- New organisations use the installation’s `default_timezone`. If it is absent or set to inherit, the fallback is `ROTA_DEFAULT_TIMEZONE`, then `UTC`. The console, bootstrap commands and initial seed accept a different IANA time zone unless the installation default is locked. Existing organisations keep their scheduling time zone, shared by all their departments.
 - The command applies pending migrations first, so it then needs the database role that owns the schema. It refuses an installation that already has an organisation.
 
 If the link expires before it is used, `python scripts/manage.py reissue-first-admin --reason "…" --output <new file>` writes a new one ([limits](DELIVERY.md#data-safety--backups)).

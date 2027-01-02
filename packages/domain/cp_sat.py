@@ -1237,6 +1237,17 @@ def _discard_model(prepared):
         del prepared[name]
 
 
+def _footer_score_model(search):
+    """Record footer arithmetic at the same variable indices as a clone, without copying search constraints."""
+    footer = cp_model.CpModel()
+    # Copy every domain, including search auxiliaries, so new score variables keep their frozen indices.
+    append = footer.proto.variables.append
+    for variable in search.proto.variables:
+        append(variable)
+    footer.rebuild_constant_map()
+    return footer
+
+
 def _discard_build_tables(data):
     """The final check works out for itself who may work: a wrong answer from the model build must not reach it."""
     from .date_sets import prepare_date_sets
@@ -3165,14 +3176,22 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                 shift_staffing = []
         else:
             shift_staffing = []
+        # Within a duty, ordered person IDs identify the exact choice terms. Keep each
+        # interval's constraints and weights, but let both identity caches reuse the sum.
+        previous_present = previous_available = None
+        total = cover = 0
         for a, b in duty_intervals:
             minutes = max(1, (b - a) // timedelta(minutes=1))
             present = present_at(shift, a, b)
             available = present_at(shift, a, b, True)
-            total = cp_model.LinearExpr.sum([choices[sid, pid] for pid in present]) if present else 0
+            if present != previous_present:
+                total = cp_model.LinearExpr.sum([choices[sid, pid] for pid in present]) if present else 0
             # Availability filters the ordered present list, so equal length means the same terms.
-            cover = total if len(available) == len(present) else (
-                cp_model.LinearExpr.sum([choices[sid, pid] for pid in available]) if available else 0)
+            if len(available) == len(present):
+                cover = total
+            elif available != previous_available:
+                cover = cp_model.LinearExpr.sum([choices[sid, pid] for pid in available]) if available else 0
+            previous_present, previous_available = present, available
             capability_by_person = None
             selector_throughout_cache = {}
             for policy, selector, skey in shift_staffing:
@@ -4163,7 +4182,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                 or footer_options.balance_measure != options.balance_measure):
             # Footer settings/history can differ from the search objective; record them without changing its model.
             # Run selection and search freezes constrain the search only; the footer scores the saved draft.
-            score_model = model.clone()
+            score_model = _footer_score_model(model)
             score_model._check_budget = control.check
             if hasattr(model, '_score_domains'):
                 score_model._score_domains = dict(model._score_domains)

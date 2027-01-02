@@ -990,6 +990,7 @@ export type BlockQuota = {
   "weekend_days"?: number;
   "workload_mode"?: "exact" | null;
   "proration_bounds"?: "none" | "minimum" | "maximum" | "both" | null;
+  "relief_date_set_id"?: string | null;
   "exclude_fixed_schedule"?: boolean;
   "adjust_mode"?: "offset" | "zero" | "skip" | null;
   "adjust_by"?: number | null;
@@ -2376,6 +2377,8 @@ export type DutySeriesDefinition = {
   "usual_assignees_fixed"?: boolean;
   "close_when_all_usual_unavailable"?: boolean;
   "capacity_slot_absence_closure"?: boolean;
+  "excluded_date_set_ids"?: Array<string>;
+  "suspend_default_date_set_ids"?: Array<string>;
   "time_overrides"?: Record<string, SeriesTimeOverride>;
 };
 
@@ -4060,6 +4063,16 @@ export type LeaveBalanceSettingsChange = {
   "configuration": LeaveBalanceConfiguration | null;
 };
 
+export type LeaveImpactFinding = {
+  "area": "cover" | "supervision" | "unavailable";
+  "code": string;
+  "severity": "error" | "warning";
+  "start": string | null;
+  "end": string | null;
+  "required": number | null;
+  "available": number | null;
+};
+
 export type LeaveInput = {
   "start": string;
   "end": string;
@@ -4075,6 +4088,39 @@ export type LeaveInput = {
   "effective_from"?: string | null;
   "effective_until"?: string | null;
   "unresolved"?: boolean;
+};
+
+export type LeaveQuotaChange = {
+  "person_id": string;
+  "starts_on": string;
+  "ends_on": string;
+  "metric": "duties" | "session_units" | "scheduled_hours" | "reserved_hours" | "workload_credit" | "training_credit" | "lead_turns" | "weekends";
+  "comparison": "minimum" | "maximum" | "target";
+  "before": LeaveQuotaValue | null;
+  "after": LeaveQuotaValue | null;
+};
+
+export type LeaveQuotaValue = {
+  "actual": number;
+  "amount": number;
+  "status": string;
+};
+
+export type LeaveSimulation = {
+  "counts_as_unavailable": boolean;
+  "rules_note"?: string | null;
+  "before": Array<LeaveImpactFinding>;
+  "after": Array<LeaveImpactFinding>;
+  "quotas_complete": boolean;
+  "quota_changes": Array<LeaveQuotaChange>;
+};
+
+export type LeaveSimulationInput = {
+  "start": string;
+  "end": string;
+  "person_ids": Array<string>;
+  "kind": "recorded_leave" | "actual_absence";
+  "leave_type_id": string;
 };
 
 export type LeaveTypeInput = {
@@ -4372,6 +4418,11 @@ export type NamedInput = {
   "description"?: string;
 };
 
+export type NewOrganisationTimezone = {
+  "value": string;
+  "locked": boolean;
+};
+
 export type NotificationAudienceGroup = {
   "reason": "on_rota" | "coordinator" | "approver" | "has_wish";
   "count": number;
@@ -4542,9 +4593,60 @@ export type OpenPlaceLimitBlocks = {
   "limits": Array<OpenPlaceLimitBlock>;
 };
 
+export type OpeningCounts = {
+  "closed_count": number;
+  "reopened_count": number;
+  "review_count": number;
+};
+
 export type OpeningDay = {
   "weekday": number;
   "windows"?: Array<OpeningWindow>;
+};
+
+export type OpeningImpact = {
+  "shift_id": string | null;
+  "series_id": string | null;
+  "occurrence_on": string | null;
+  "calendar_id": string;
+  "date_set_id": string;
+  "start": string;
+  "end": string;
+  "action": "close" | "reopen" | "review" | "unchanged";
+  "reasons": Array<"ASSIGNMENT_FIXED" | "ASSIGNMENT_LOCKED" | "SERIES_MODIFIED" | "SERIES_LINEAGE_UNKNOWN" | "SERIES_CHANGED" | "OTHER_CLOSURE" | "APPROVAL" | "EXCEPTION" | "CLOSURE_DISALLOWED_BY_POLICY" | "REOPEN_UNSAFE" | "CALENDAR_CLOSED">;
+  "participants": Array<OpeningParticipant>;
+};
+
+export type OpeningParticipant = {
+  "person_id": string;
+  "source": string | null;
+  "fixed": boolean;
+};
+
+export type OpeningPreview = {
+  "preview": true;
+  "committed": false;
+  "source_revision": number;
+  "source_fingerprint": string;
+  "opening_impact": Array<OpeningImpact>;
+  "counts": OpeningCounts;
+  "validation": Record<string, unknown>;
+};
+
+export type OpeningReconcile = {
+  "workspace_id": string;
+  "calendar_id": string;
+  "date_set_id": string;
+  "from_on": string;
+  "until_on": string;
+  "reason": string;
+};
+
+export type OpeningResult = {
+  "closed_count": number;
+  "reopened_count": number;
+  "review_count": number;
+  "opening_impact": Array<OpeningImpact>;
 };
 
 export type OpeningWindow = {
@@ -5486,6 +5588,17 @@ export type PlatformDepartmentAdmin = {
   "display_name": string;
 };
 
+export type PlatformEntitlements = {
+  "organisation_id": string;
+  "paused": boolean;
+  "today": string;
+  "status": "none" | "trial" | "trial_ended" | "active" | "ended";
+  "subscription": PlatformSubscription | null;
+  "job_period_starts_on": string;
+  "job_period_ends_on": string;
+  "usage": PlatformQuotaUsage;
+};
+
 export type PlatformFirstAdmin = {
   "display_name": string;
   "username": string;
@@ -5521,7 +5634,7 @@ export type PlatformOrganisationChanged = {
 export type PlatformOrganisationCreate = {
   "id": string;
   "name": string;
-  "timezone": string;
+  "timezone"?: string;
   "week_start": number;
   "department_name": string;
   "first_admin": PlatformFirstAdmin;
@@ -5545,8 +5658,34 @@ export type PlatformOrganisationEvent = {
 
 export type PlatformOrganisationList = {
   "organisations": Array<PlatformOrganisation>;
+  "creation_timezone": NewOrganisationTimezone;
   "total": number;
   "next_cursor"?: string | null;
+};
+
+export type PlatformQuota = {
+  "used": number;
+  "limit": number | null;
+  "remaining": number | null;
+};
+
+export type PlatformQuotaUsage = {
+  "people": PlatformQuota;
+  "departments": PlatformQuota;
+  "solver_jobs": PlatformQuota;
+  "ai_jobs": PlatformQuota;
+  "api_jobs": PlatformQuota;
+};
+
+export type PlatformSubscription = {
+  "id": string;
+  "revision": number;
+  "plan_id": string;
+  "interval": "month" | "year";
+  "started_on": string;
+  "trial_ends_on": string | null;
+  "activated_on": string | null;
+  "ends_on": string | null;
 };
 
 export type PlatformSupport = {
@@ -6084,7 +6223,7 @@ export type PwaUnreadSnapshot = {
 
 export type QuotaExcludedDate = {
   "date": string;
-  "reason": "outside_planned_period" | "not_a_member" | "out_of_scope" | "rotation_away" | "off_duty" | "leave" | "rotation_calendar_closed" | "calendar_closed";
+  "reason": "outside_planned_period" | "not_a_member" | "out_of_scope" | "rotation_away" | "off_duty" | "leave" | "rotation_calendar_closed" | "calendar_closed" | "workload_relief";
 };
 
 export type QuotaProration = {
@@ -8305,6 +8444,7 @@ export type SeriesPreviewOccurrence = {
   "start": string;
   "end": string;
   "occurrence_on": string;
+  "defaults_suspended"?: boolean;
 };
 
 export type SeriesReconcile = {
@@ -9935,6 +10075,8 @@ export const TRAINING_YEAR_LIMITS = {"max_year": 99, "max_periods": 100} as cons
 export const ORG_FLOOR_ALLOWED_KINDS = ["max_consecutive_days", "max_consecutive_weekends", "max_duties", "max_hours", "min_rest", "restriction"] as const;
 export const ROTATION_BLOCK_UNITS = ["weeks", "months"] as const;
 export const GOAL_WINDOWS = {"duties": {"period": "rolling", "period_months": 12, "period_days": null}, "hours": {"period": "rolling", "period_months": 12, "period_days": null}, "session_units": {"period": "rolling", "period_months": 12, "period_days": null}, "weekends": {"period": "rolling", "period_months": 12, "period_days": null}, "overtime_duties": {"period": "rolling", "period_months": 12, "period_days": null}, "overtime_hours": {"period": "rolling", "period_months": 12, "period_days": null}, "lead_turns": {"period": "rolling", "period_months": 12, "period_days": null}, "supervision": {"period": "rolling", "period_months": 12, "period_days": null}, "pair_exposure": {"period": "rolling", "period_months": 12, "period_days": null}, "workload": {"period": "rota"}} as const;
+export const PARTICIPATION_KINDS = ["staff", "trainee", "supervisor"] as const;
+export const COMPENSATION_RATE_BPS_LIMITS = {"min": 1, "max": 2147483647} as const;
 export const SPREAD_GAP_LIMITS = {"bounds": [0, 100], "levelled": 1} as const;
 export const AUTOSCHEDULE_ANIMATION_DEFAULTS = {"mode": "hybrid", "big_move": {"min_row_distance": 4, "swaps": true, "fills_from_open": true, "cross_session": true}, "big_style": "fly", "small_style": "roll", "max_concurrent_flights": 16, "max_updates_per_second": 3, "step_change": "roll", "speed": 1.0} as const;
 export const AUTOSCHEDULE_ANIMATION_LIMITS = {"max_concurrent_flights": [4, 32], "max_updates_per_second": [1, 8], "speed": [0.5, 2.0], "min_row_distance": [1, 40]} as const;
@@ -10034,6 +10176,7 @@ export const NOTICE_KINDS_HEADER = "X-Rota-Notice-Kinds" as const;
 export const COVER_ALERT_EVENT_ID = "cover_shortfall" as const;
 export const EVENT_OCCURRENCE_RANGE_MAX_DAYS = 366 as const;
 export const SCHEDULE_SESSIONS_MAX_DAYS = 92 as const;
+export const MAX_DUTY_DURATION_MINUTES = 2160 as const;
 export const AVAILABILITY_RANGE_MAX_DAYS = 366 as const;
 export const SCHEDULE_EXPORT_PATH = "/api/schedule/export" as const;
 export const SCHEDULE_EXPORT_MAX_SHIFTS = 2000 as const;

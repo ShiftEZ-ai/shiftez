@@ -83,6 +83,63 @@ def test_a_mandatory_breach_caps_at_59_and_blocks_publishing():
     assert gate['text'].startswith('Capped at 59: not publishable until the rota check errors are fixed')
 
 
+def test_personless_findings_skip_unused_policy_and_detail_work():
+    lookups, formatted = [], []
+
+    class Detail(dict):
+        def __contains__(self, key):
+            if key == 'rule_severity':
+                lookups.append(self['index'])
+            return super().__contains__(key)
+
+        def __str__(self):
+            formatted.append(self['index'])
+            return super().__str__()
+
+    d = data([shift('s', 1, ['a'])])
+    error = warning(None, None, 'GAP', 'error')
+    later = dict(error, end=d['shifts'][0]['end'])
+    rows = [warning(None, None, 'RULE_EXCEPTION'), warning(None, '', 'QUOTA_MAXIMUM'),
+            later, later.copy(), dict(error, message='First')]
+    for i, row in enumerate(rows):
+        row['detail'] = Detail(index=i)
+    result = schedule_score(d, {'findings': rows, 'goals': []})
+    assert result['gate'] == {'code': 'GAP', 'message': 'First'} and result['blocking_count'] == 3
+    assert lookups == [4]  # Only the cap contribution needs the selected policy.
+    assert formatted == []
+
+
+def test_gate_breaks_prefix_ties_by_detail_then_message_and_keeps_first_source():
+    d = data([shift('s', 1, ['a'])])
+    error = warning(None, None, 'GAP', 'error')
+    rows = [dict(error, detail={'n': n}, message=message, person_id=pid)
+            for n, message, pid in [(2, 'A', None), (1, 'Z', None), (1, 'B', ''), (1, 'B', None)]]
+    for ordered, first in [(rows, ''), (rows[::-1], None)]:
+        result = schedule_score(d, {'findings': ordered, 'goals': []}, limit=0)
+        assert result['gate'] == {'code': 'GAP', 'message': 'B'}
+        gate, = result['contributions']
+        assert gate['component'] == 'gate' and gate['person_id'] == first and gate['points'] == 41
+    below = schedule_score(data([shift('s', 1, [])]), {'findings': rows, 'goals': []})
+    assert below['score'] == 0 and not below['capped'] and not below['publishable']
+    assert below['gate'] == result['gate']
+
+
+def test_derived_breaches_and_shape_findings_keep_distinct_person_requirements():
+    shape = policy('shape', name='Run')
+    shape['definition']['rule'] = {'kind': 'run_length'}
+    d = data([shift('s', 1, ['a'])], [policy('rest'), shape])
+    child = warning('rest', 'a')
+    parent = dict(warning(None, None, 'RULE_EXCEPTION'), detail={'derived_findings': [child]})
+    run = warning('shape', 'a', 'RUN_LENGTH', 'error')
+    missing = warning(None, None, 'RULE_EXCEPTION')
+    del missing['person_id']
+    result = schedule_score(d, {'findings': [parent, run, missing], 'goals': []})
+    assert result == schedule_score(d, {'findings': [child, run], 'goals': []})
+    assert {row['component'] for row in result['contributions']} >= {'rules', 'preferences'}
+    with pytest.raises(KeyError, match='person_id'):
+        schedule_score(d, {'findings': [dict(missing, rule_id='shape')], 'goals': []})
+
+
 def test_strength_weights_rules_and_per_person_scores():
     d = data([shift('s1', 1, ['a']), shift('s2', 2, ['b'])], [policy('soft', strength='low', name='Soft'),
                                                               policy('hard', strength='critical', name='Hard')])

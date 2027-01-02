@@ -137,7 +137,8 @@ def _write(engine, authorise, organisation_id, operation, correlation_id):
         require_current_schema(db)
         actor = authorise(db)
         require_permission(actor, PERMISSION)
-        bind_organisation(db, organisation_id)
+        if organisation_id is not None:
+            bind_organisation(db, organisation_id)
         return operation(db, actor)
     return retry_write(engine, run, context={'correlation_id': correlation_id})
 
@@ -154,6 +155,7 @@ def create(engine, authorise, value, settings, correlation_id):
         made = db.get(m.Organisation, value.id, options=[WITHOUT_PAUSE_REASON])
         if made is not None:
             # The same request again: say what it made, and change nothing.
+            bind_organisation(db, made.id)
             maker = db.scalar(select(m.AuditEvent.actor_id).join(
                 m.Department, m.Department.id == m.AuditEvent.department_id).where(
                 m.Department.organisation_id == made.id, m.AuditEvent.action == CREATED))
@@ -175,7 +177,8 @@ def create(engine, authorise, value, settings, correlation_id):
         _audit(db, actor.identity_id, department, CREATED, value.reason, correlation_id, target_label=organisation.name,
                first_admin_identity_id=result['record']['id'])
         return _changed(db, actor, organisation)
-    return _write(engine, authorise, value.id, operation, correlation_id)
+    # Provisioning resolves installation defaults before binding. Replays bind only to the prior result.
+    return _write(engine, authorise, None, operation, correlation_id)
 
 
 def change_state(db, actor_id, organisation_id, paused, reason, correlation_id, *, billed=None, **detail):
@@ -212,6 +215,19 @@ def set_paused(engine, authorise, organisation_id, paused, reason, settings, cor
                     'Give an administrator of another organisation a password account first, then pause it', 409)
         return _changed(db, actor, organisation)
     return _write(engine, authorise, organisation_id, operation, correlation_id)
+
+
+def entitlements(engine, authorise, organisation_id):
+    """Authenticate in the operator's own organisation before opening the target's read snapshot."""
+    from .organisation_usage import entitlement_snapshot
+    with transaction(engine) as db:
+        actor = authorise(db)
+        require_permission(actor, PERMISSION)
+        require(actor.support_grant_id is None and actor.agent_grant_id is None,
+                'FORBIDDEN', 'An operator session is required', 403)
+        _found(db, organisation_id)
+    with transaction(organisation_engine(engine, organisation_id), snapshot=True) as db:
+        return entitlement_snapshot(db, _found(db, organisation_id))
 
 
 def billing_account(engine, authorise, organisation_id):

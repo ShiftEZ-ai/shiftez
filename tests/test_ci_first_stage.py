@@ -59,7 +59,7 @@ def planned(checkout, monkeypatch, tmp_path, minutes, changed=(CHANGED,), second
     plan, output = tmp_path / "plan.json", tmp_path / "output"
     output.write_text("", encoding="utf-8")
     (tmp_path / "history.json").write_text(json.dumps(known or history_of(checkout, seconds)), encoding="utf-8")
-    for name in ("GH_TOKEN", "CI_ORG_CONCURRENCY", "EVENT_NAME", "FULL_CI", "PR_DRAFT", "GITHUB_STEP_SUMMARY"):
+    for name in ("EVENT_NAME", "FULL_CI", "PR_DRAFT", "GITHUB_STEP_SUMMARY"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("GITHUB_OUTPUT", str(output))
     monkeypatch.setenv("CI_PR_FIRST_STAGE_MINUTES", str(minutes))

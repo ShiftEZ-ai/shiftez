@@ -1361,6 +1361,31 @@ def _ephemeral_snapshot(index):
         index['fast'] = orig
 
 
+def _removal_check_people(policies):
+    """People who may need more than fixed upper bounds checked on removal. None means anyone."""
+    from packages.domain.conditions import has_session_lines, read_for
+    from packages.domain.validation import NOT_PERSON_RULES, named_people
+
+    people = set()
+    for policy in policies:
+        rule = policy['definition']['rule']
+        if policy['status'] != 'active' or rule['kind'] in NOT_PERSON_RULES:
+            continue
+        # Use the same counted copy and necessary person predicate as evaluate. A
+        # rank split can hide changing limits in the underlying reading of a copy.
+        base, _ = read_for(policy)
+        if (rule['kind'] in {'max_duties', 'max_hours'} and rule.get('window') in {'day', 'week'}
+                and rule.get('group_by', 'all') == 'all' and '_counted_scope' not in base
+                and not base.get('_older_version') and not base['definition'].get('overrides')
+                and not has_session_lines(base['definition']['scope'].get('conditions'), {'person_ids'})):
+            continue
+        named = named_people(policy['definition']['scope'])
+        if named is None:
+            return None
+        people.update(named)
+    return frozenset(people)
+
+
 def people_index(source):
     """What check_people reads about everyone, worked out once per rota: the live sessions and their times, each
     person's duties in session order with their times, each person's dated records and the active rules. Resolve
@@ -1457,6 +1482,10 @@ def people_index(source):
         and p['definition']['rule']['kind'] in {'max_hours', 'max_duties'}
         and p['definition']['rule'].get('window') == 'rolling'
         for p in fast['_counted_policies'])
+    removal_check_people = None
+    if has_duty_run_policies and not (overrides or has_rolling_workload_policies
+                                     or fast.get('exceptions') or fast.get('_older_rules')):
+        removal_check_people = _removal_check_people(fast['_counted_policies'])
     has_consecutive_days_policies = any(
         p['status'] == 'active' and p['definition']['rule']['kind'] == 'max_consecutive_days'
         for p in fast['_counted_policies'])
@@ -1515,6 +1544,7 @@ def people_index(source):
             'has_global_alloc_rules': has_global_alloc_rules,
             'has_closure_policies': bool(active_absence_closure_policies(fast)),
             'has_duty_run_policies': has_duty_run_policies,
+            'removal_check_people': removal_check_people,
             'has_rolling_workload_policies': has_rolling_workload_policies,
             'has_consecutive_days_policies': has_consecutive_days_policies,
             'weekend_run_policies': weekend_run_policies,
@@ -2055,7 +2085,7 @@ def _shift_policy_scope(index, shift):
     return _ShiftPolicyScope(index, shift)
 
 
-def pairing_check(index, data, shift, participants, people, *, policy_scope=None):
+def pairing_check(index, data, shift, participants, people, *, policy_scope=None, excluded_setup=None):
     """The session with these participants: its own capacity and the named-supervisor rules of these trainees, not
     department-wide fairness/shapes. The selected placement still receives one complete check."""
     from packages.domain.conditions import EvaluationSnapshot
@@ -2103,9 +2133,13 @@ def pairing_check(index, data, shift, participants, people, *, policy_scope=None
         '_supervision_commitments': _trial_supervision_commitments(data, shift, participants),
         '_reuse_supervision_commitments': True,
         'quota_subjects': (),
-        '_partial': {'shifts': {shift['id']}, 'people': set(people),
-                     'setup_cache': index.setdefault('supervision_setup_cache', {})},
+        '_partial': {'shifts': {shift['id']}, 'people': set(people)},
     }
+    # Only the excluded candidate differs from the empty-seat trial. Without another
+    # duty they add no peers even to _kept_near_shift_ids, nor any extra policies.
+    # The snapshot cache accepts an empty mapping and replays setup through add().
+    if excluded_setup is not None and not extra_shifts:
+        extra['_setup_cache'] = excluded_setup
     base = (policy_scope.snapshot(data, partial=True, extra_shifts=extra_shifts)[0]
             if policy_scope is not None else data)
     view = base.view(**extra) if type(base) is EvaluationSnapshot else {**base, **extra}
@@ -2659,9 +2693,10 @@ def _session_cache_for(index, policies):
 
 def supervision_plan(index, shift, kept, candidate, info, *, selected=None, retain=False, resolution_keys=None,
                      require_proposal=False, quota_scope=None, check_quota_baseline=None, choices_only=False, arranged=None,
-                     incremental_balance=None, quota_safe_fn=None, policy_scope=None):
+                     incremental_balance=None, quota_safe_fn=None, policy_scope=None, prepared_pool=None):
     """One named association, checked in the complete roster; never move any other seat. `arranged`: the possible
-    supervisors, each with the other seats as `pairings` found them to work together."""
+    supervisors, each with the other seats as `pairings` found them to work together. `prepared_pool` supplies only
+    the trainee intervals and their common pool for this proposal, never the result of a pairing trial."""
     from packages.domain.conditions import EvaluationSnapshot, snapshot_with_token
     from packages.domain.feasibility import compare_findings
     from packages.domain.validation import coverage_boundary_inputs, trainee_intervals, policy_applies, PERSON_ROWS
@@ -2669,7 +2704,7 @@ def supervision_plan(index, shift, kept, candidate, info, *, selected=None, reta
     from packages.domain.time import aware, zone_info
     from datetime import timedelta
     data = index['fast']
-    intervals = trainee_intervals(data, shift, candidate)
+    intervals, pool = prepared_pool if prepared_pool is not None else (trainee_intervals(data, shift, candidate), None)
     if not intervals:
         return None
     if policy_scope is None:
@@ -2838,7 +2873,9 @@ def supervision_plan(index, shift, kept, candidate, info, *, selected=None, reta
     choices = []
     if not retain:
         # Same attendance, eligibility, restrictions, grant and independent-commitment helpers as validation.
-        supervisors = set(arranged or supervisor_pool(index, data, shift, kept, intervals)) - {candidate['person_id']}
+        if pool is None:
+            pool = arranged or supervisor_pool(index, data, shift, kept, intervals)
+        supervisors = set(pool) - {candidate['person_id']}
         from packages.domain.supervision_levelling import levelled_order, session_spread_policies
         balanced = any(session_spread_policies(
             data['policies'],
@@ -3077,7 +3114,7 @@ def _check_people(source, shift, replaced, candidates, best=False, index=None, *
                   progress=None, cancelled=None, holds=None, own_role=False, nobody=None):
     from datetime import timedelta
     from zoneinfo import ZoneInfo
-    from packages.domain.time import aware, week_start_of, zone_info
+    from packages.domain.time import aware, local_midnight, week_start_of, zone_info
     from packages.domain.validation import (qualification_failures, is_trainee, PERSON_ROWS, index_person_rows,
         trainee_intervals, attendance_blockers, policy_group_tiers, rotation_blocks, available_for_coverage, blocking_restrictions, policy_applies,
         pair_scope, pair_matches, forbidden_transition_concerns, forbidden_transition_pairs, named_people, rest_required_hours, shortest_rest_hours,
@@ -3124,7 +3161,8 @@ def _check_people(source, shift, replaced, candidates, best=False, index=None, *
         hour=0, minute=0, second=0, microsecond=0,
     )
     week_hi = week_lo + timedelta(days=7)
-    definition = effective_type_definition(source, shift)
+    # The source may still share its line cache with the retained base index.
+    definition = effective_type_definition(index['fast'], shift)
     quota_lo = (start.astimezone(zone) - timedelta(days=1)).date().isoformat()
     quota_hi = (end.astimezone(zone) + timedelta(days=1)).date().isoformat()
     assigned = {p['person_id'] for p in kept} | ({replaced['person_id']} if replaced else set())
@@ -3160,15 +3198,26 @@ def _check_people(source, shift, replaced, candidates, best=False, index=None, *
             own = {row['id']: row for pid in outgoing for row, _, _, _ in duties.get(pid, ())}
             if len(own) > 1 and any(p['definition']['rule']['kind'] not in NOT_PERSON_RULES
                                      for p in index['fast']['_counted_policies']):
-                # Fixed-window upper-bound counting and next-day transition rules are monotone under duty removal;
-                # only duty-run/rolling rules, overlapping duties, a rest/travel pair bridging the removed seat,
-                # or splitting an existing consecutive-day/weekend run can create a new finding window.
+                # A fixed-window count can only fall, but the violation can move to a different
+                # shift. A shift straddling the rota end can change outside_rota and window
+                # even when the person's own participation ends earlier.
+                workspace = source.get('workspace')
+                rota_end = local_midnight(str(workspace['ends_on']), zone.key) if workspace else None
+                crosses_end = rota_end is not None and any(times[sid][0] < rota_end < times[sid][1] for sid in own)
                 skip_removal = False
-                if (not index.get('has_duty_run_policies', True)
+                # A run for someone else cannot split here. Keep the ordinary comparison
+                # for shared seats, role changes, manual reasons and outside commitments.
+                out_pid = replaced['person_id']
+                out_mine = duties.get(out_pid, ())
+                check_people_on_removal = index.get('removal_check_people')
+                fixed_limits_only = (
+                    check_people_on_removal is not None and out_pid not in check_people_on_removal
+                    and not kept and not replaced.get('supervisor_person_id') and not replaced.get('team_lead')
+                    and not any(p.get('override_reason') for _, p, _, _ in out_mine)
+                    and not any(r['kind'] == 'external_commitment' for r in rows_of['availability'].get(out_pid, ())))
+                if (not crosses_end and (not index.get('has_duty_run_policies', True) or fixed_limits_only)
                         and not index.get('has_rolling_workload_policies', True)
                         and len(outgoing) == 1):
-                    out_pid = next(iter(outgoing))
-                    out_mine = duties.get(out_pid, ())
                     out_start, out_end = aware(replaced['start']), aware(replaced['end'])
                     other_mine = [(a, b) for r, p, a, b in out_mine if p['id'] != replaced['id']]
                     if not any(a < out_end and out_start < b for a, b in other_mine):
@@ -3177,7 +3226,9 @@ def _check_people(source, shift, replaced, candidates, best=False, index=None, *
                         gap_safe = (not prev_ends or not next_starts
                                     or (min(next_starts) - max(prev_ends)).total_seconds() / 3600
                                     >= index.get('max_rest_travel_hours', 0.0))
-                        if gap_safe:
+                        if gap_safe and fixed_limits_only:
+                            skip_removal = True
+                        elif gap_safe:
                             out_lo_day = out_start.astimezone(zone).date()
                             out_hi_day = (out_end - timedelta(microseconds=1)).astimezone(zone).date()
                             day_safe = True
@@ -3222,7 +3273,6 @@ def _check_people(source, shift, replaced, candidates, best=False, index=None, *
                     after = [dict(row, participants=kept) if row['id'] == shift['id'] else row for row in before]
                     before_res = None
                     if len(outgoing) == 1:
-                        out_pid = next(iter(outgoing))
                         ob_cache = index.setdefault('replacement_outgoing_before', {})
                         ob_key = (out_pid, index.get('person_version', {}).get(out_pid, 0), len(before))
                         before_res = ob_cache.get(ob_key)
@@ -3980,6 +4030,10 @@ def _check_people(source, shift, replaced, candidates, best=False, index=None, *
         return outgoing_quota_state
 
     excluded_focus_view = None
+    # Keep setup local to one frozen slot, focus and location/resource snapshot.
+    # Capacity-slot projections may change which sessions are live with a new seat.
+    excluded_setup = ({} if shift.get('series_state_frozen') and not (own_role or holds or retain_assignment)
+                      and not (index['fast'].get('_series_state_cache') or {}).get('has_capacity_evidence') else None)
     from packages.domain.recurrence import series_definition as _series_def
     _shift_hours = max(0.0, (end - start).total_seconds() / 3600.0)
     _tight_max_policies = ()
@@ -4131,9 +4185,11 @@ def _check_people(source, shift, replaced, candidates, best=False, index=None, *
                         excluded_focus_view = (fast.view(focus_ids=[shift['id']])
                                                if type(fast) is EvaluationSnapshot else {**fast, 'focus_ids': [shift['id']]})
                     if without_anyone is None:
-                        without_anyone = pairing_check(index, excluded_focus_view, shift, kept, (), policy_scope=policy_scope)
+                        without_anyone = pairing_check(index, excluded_focus_view, shift, kept, (),
+                                                       policy_scope=policy_scope, excluded_setup=excluded_setup)
                     found = _new_candidate_findings(without_anyone, pairing_check(
-                        index, excluded_focus_view, shift, candidate_participants, {pid}, policy_scope=policy_scope))
+                        index, excluded_focus_view, shift, candidate_participants, {pid},
+                        policy_scope=policy_scope, excluded_setup=excluded_setup))
             else:
                 from packages.domain.validation import programme_missing_message, required_programme_names
                 q_failures = qualification_failures(index['fast'], pid, shift, definition, start, end)

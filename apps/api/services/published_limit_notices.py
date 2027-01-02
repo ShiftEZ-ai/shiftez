@@ -421,11 +421,6 @@ def tell_missed_batch(db, entries):
     return added
 
 
-def tell_missed(db, department_id, publication_id, workspace_id, breaches):
-    """Queue one planner notice for this publication, once. Returns whether a new outbox row was added."""
-    return bool(tell_missed_batch(db, [(department_id, publication_id, workspace_id, breaches)]))
-
-
 def _days_text(spans) -> str:
     parts = []
     for start_iso, end_iso in spans:

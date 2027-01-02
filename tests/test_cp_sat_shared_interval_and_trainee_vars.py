@@ -1,4 +1,5 @@
 """Deterministic parity and model-size proofs for CP-SAT interval sharing."""
+from itertools import pairwise
 from math import gcd
 
 from ortools.sat.python import cp_model
@@ -81,6 +82,71 @@ def test_non_identical_interval_expressions_are_not_shared():
     coverage_component(model, [(first, 1, (2,), 60), (second, 1, (2,), 90)])
     # Each distinct cover expression needs its own shortfall arithmetic.
     assert sum(variable.name == 'score_max' for variable in model.proto.variables) >= 4
+
+
+def test_duty_sums_reuse_only_unchanged_populations(monkeypatch):
+    from packages.contracts.schemas import GenerationOptions
+    from packages.domain import cp_sat
+    from packages.domain.solver_control import SolverControl
+    from tests.golden_checks import place
+    from tests.test_hotfix_placement_seniority import _base_snapshot
+
+    people = [uid(i) for i in range(11, 16)]
+    first, second, kept = people[:3]
+    edges = [0, 40, 65, 135, 180, 240, 320, 400, 480]
+    requirements = [{'minimum': 1, 'target': 2, 'maximum': 4, 'from_minute': a, 'to_minute': b}
+                    for a, b in pairwise(edges)]
+    data = _base_snapshot(
+        people_specs=[{'id': pid, 'name': pid} for pid in people],
+        locations=[{'id': uid(21), 'name': 'Room'}], services=[{'id': uid(22), 'name': 'Service'}],
+        types=[{'id': uid(23), 'name': 'Night', 'definition': {'requirements': requirements}}],
+        shifts=[{'id': uid(day), 'location_id': uid(21), 'service_ids': [uid(22)], 'assignment_type_id': uid(23),
+                 'start': f'2027-01-{day:02}T20:00:00+00:00', 'end': f'2027-01-{day + 1:02}T04:00:00+00:00'}
+                for day in (4, 5)])
+    data['generation_options']['mode'] = 'rebalance'
+    for day, shift in enumerate(data['shifts'], 4):
+        midnight = f'2027-01-{day + 1:02}T00:00:00+00:00'
+        # Two movable bookings trade breaks at midnight. One fixed booking stops counting earlier.
+        place(data, shift['id'], [
+            {'person_id': first, 'segments': [{'start': shift['start'], 'end': midnight},
+                {'start': f'2027-01-{day + 1:02}T02:40:00+00:00', 'end': shift['end']}]},
+            {'person_id': second, 'segments': [{'start': shift['start'], 'end': f'2027-01-{day:02}T20:40:00+00:00'},
+                {'start': midnight, 'end': shift['end']}]},
+            {'person_id': kept, 'fixed': True}])
+        data['availability'].append({'id': uid(30 + day), 'person_id': kept, 'kind': 'recorded_leave',
+            'start': f'2027-01-{day:02}T22:15:00+00:00', 'end': f'2027-01-{day + 1:02}T02:40:00+00:00'})
+
+    make_sum, flatten = cp_model.LinearExpr.sum, cp_model.FlatIntExpr
+    sums, flattened = [], []
+
+    def counted_sum(terms):
+        if isinstance(terms, list) and all(isinstance(x, cp_model.IntVar) for x in terms):
+            sums.append(tuple(x.index for x in terms))
+        return make_sum(terms)
+
+    def counted_flatten(expr):
+        flattened.append(expr)
+        return flatten(expr)
+
+    monkeypatch.setattr(cp_model.LinearExpr, 'sum', staticmethod(counted_sum))
+    monkeypatch.setattr(cp_model, 'FlatIntExpr', counted_flatten)
+    options = GenerationOptions.model_validate(data['generation_options'])
+    prepared = cp_sat._prepare(data, 5, 1, SolverControl(), options, False, False, deterministic=True)
+    assert [row['minutes'] for row in prepared['coverage_floor_rows']] == [40, 25, 70, 45, 60, 80, 80, 80] * 2
+    for sid in data['focus_ids']:
+        def terms(*excluded, sid=sid):
+            return tuple(prepared['choices'][sid, pid].index for pid in people if pid not in excluded)
+
+        full, early, late = terms(), terms(second), terms(first)
+        before, after = terms(second, kept), terms(first, kept)
+        # Four total sums and two filtered sums. Equal availability uses the current total.
+        assert [row for row in sums if row in (full, early, late, before, after)] == [
+            full, early, before, late, after, full]
+        covers = [expr for duty, expr, _ in prepared['live_coverage'] if duty == sid]
+        expected = [full, early, early, before, before, after, after, full]
+        assert [list(v.index for v in flatten(expr).vars) for expr in covers] == list(map(sorted, expected))
+        # Each run reaches the shortfall key and score compiler once each.
+        assert sum(any(expr is cover for cover in covers) for expr in flattened) == 2 * 5
 
 
 def test_shared_trainee_presence_has_one_boolean_for_identical_candidate_sets():

@@ -11,10 +11,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from packages.contracts import schemas as s
 
 ROOT = Path(__file__).resolve().parents[1]
-CLASSES = [s.DisplaySettingsRestore, s.PersonPropertiesInput, s.ContactTypeInput, s.PersonContactInput, s.PersonCard, s.PlanningGroupInput, s.PlanningSettingsInput, s.PlanningRollback, s.ScoreSettingsInput, s.ScoreSettingsRollback, s.ScoreReview, s.LegacyLeadCheckInput, s.JobRecovery, s.LeadContextInput, s.LeadContext, s.Me, s.RuleCheckComparison, s.PolicyActivationDecision, s.JobInput, s.JobCancelInput, s.GenerationExtension, s.JobTimeInput, s.GenerationContinue, s.JobResult, s.GenerationApply, s.ImportPreview, s.ImportApply, s.ImportRefresh, s.StaffImportPreview, s.StaffImportReview, s.StaffAccessBulkInput, s.CreatedUndo, s.ReferenceRotaPreview, s.DepartmentSettingsInput, s.StaffingSuggestionsInput, s.FillOptionsInput, s.FillOptionsResult, s.WhyInput, s.IssueBatch, s.IssuePreviewInput, s.ExceptionBatch, s.CategoryInput, s.DisplaySettingsInput, s.SeriesReconcile, s.SeriesExpand, s.OperatingCalendarInput, s.ResourcePoolInput, s.ResourceRequirement, s.PlannerViewInput, s.PlannerViewDefinition, s.PlannerViewSettings, s.FairnessViewSettings, s.RulesViewSettings, s.AssignmentTypeInput, s.PolicyInput, s.SeriesInput, s.ShiftInput, s.Command,
+CLASSES = [s.DisplaySettingsRestore, s.PersonPropertiesInput, s.ContactTypeInput, s.PersonContactInput, s.PersonCard, s.PlanningGroupInput, s.PlanningSettingsInput, s.PlanningRollback, s.ScoreSettingsInput, s.ScoreSettingsRollback, s.ScoreReview, s.LegacyLeadCheckInput, s.JobRecovery, s.LeadContextInput, s.LeadContext, s.Me, s.RuleCheckComparison, s.PolicyActivationDecision, s.JobInput, s.JobCancelInput, s.GenerationExtension, s.JobTimeInput, s.GenerationContinue, s.JobResult, s.GenerationApply, s.ImportPreview, s.ImportApply, s.ImportRefresh, s.StaffImportPreview, s.StaffImportReview, s.StaffAccessBulkInput, s.CreatedUndo, s.ReferenceRotaPreview, s.DepartmentSettingsInput, s.StaffingSuggestionsInput, s.FillOptionsInput, s.FillOptionsResult, s.WhyInput, s.IssueBatch, s.IssuePreviewInput, s.ExceptionBatch, s.CategoryInput, s.DisplaySettingsInput, s.OpeningReconcile, s.OpeningImpact, s.OpeningPreview, s.OpeningResult, s.SeriesReconcile, s.SeriesExpand, s.OperatingCalendarInput, s.ResourcePoolInput, s.ResourceRequirement, s.PlannerViewInput, s.PlannerViewDefinition, s.PlannerViewSettings, s.FairnessViewSettings, s.RulesViewSettings, s.AssignmentTypeInput, s.PolicyInput, s.SeriesInput, s.ShiftInput, s.Command,
            s.LivePulse, s.ScheduleSession, s.WorkspaceCompactDetail, s.WorkspacePartQuery, s.WorkspacePartPage,
            s.DraftEditDelta, s.WorkspaceUndoInput, s.UndoEdit, s.InputUseDefault, s.InputKeep, s.InputUseAllDefaults,
-           s.MembershipInput, s.ProgrammeMembershipInput, s.ProgrammeCalendarInput, s.MentorshipInput, s.RotationInput, s.EligibilityInput, s.GrantInput, s.AvailabilityInput,
+           s.MembershipInput, s.ProgrammeMembershipInput, s.ProgrammeCalendarInput, s.MentorshipInput, s.RotationInput, s.EligibilityInput, s.GrantInput, s.AvailabilityInput, s.LeaveSimulationInput, s.LeaveSimulation,
            s.RotationBoard, s.ReferenceRotationFile, s.ReferenceRotationImport, s.ReferenceRotationConflict, s.ReferenceRotationReview,
            s.RotationBlock, s.RotationTemplateInput, s.RotationPlanInput, s.RotationCopyInput, s.RotationRemoveInput,
            s.RotationChangeInput, s.RotationSwapInput, s.TraineeNoteInput, s.TraineeNoteEdit,
@@ -40,6 +40,8 @@ CLASSES = [s.DisplaySettingsRestore, s.PersonPropertiesInput, s.ContactTypeInput
            s.MonitorEventList, s.MonitorEventReceipt, s.SystemStatusFiles, s.AuthLoginDayBucket, s.AuthLoginSummary, s.WorkerSlotUsage,
            s.EventTypeInput, s.EventInput, s.EventOccurrenceEdit, s.EventRSVP, s.EventOccurrenceRow, s.EventOccurrenceList, s.ScheduleEventRow,
            s.EventReceiptList, s.CalendarFeedChangeInput, s.CalendarFeedSettingsInput, s.EmailSettingsInput]
+CLASSES += [s.RequestFileReview, s.RequestFileSource]
+CLASSES += [s.ConsoleOverview]
 CLASSES += [s.AvailabilityUpdate, s.AvailabilityUndoUpdate, s.RelationshipUpdateDates, s.BulkSettings, s.BulkSettingsInput,
             s.BulkApply, s.BulkApplyResult, s.BulkItem, s.BulkChange, s.BulkSelection, s.BulkResolved, s.BulkCollections,
             s.BulkPreview, s.BulkRowsInput, s.BulkRows, s.BulkStageInput, s.BulkStagedRow, s.BulkStagedList]
@@ -98,7 +100,7 @@ CLASSES += [s.BillingPlanInput, s.BillingPlan, s.BillingPlanList, s.PlanChoiceIn
             s.BillingDetailsInput, s.InvoiceSettingsInput, s.InvoiceSettingsReply, s.PaymentInput, s.Invoice, s.BillingAccount,
             s.PaymentProviderInput, s.CheckoutReply, s.CheckoutRefresh]
 CLASSES += [s.PlatformOrganisationCreate, s.PlatformOrganisationList, s.PlatformOrganisationDetail,
-            s.PlatformOrganisationChanged]
+            s.PlatformOrganisationChanged, s.PlatformEntitlements]
 for collection in s.BULK_COLLECTIONS.values():
     cls = getattr(s, collection['schema']) if collection['schema'] else None
     if cls is not None and cls not in CLASSES:
@@ -229,6 +231,7 @@ def render():
     content += "export const RULES_NOT_KNOWN = " + json.dumps(s.RULES_NOT_KNOWN) + " as const;\n"
     content += "export const LIVE_RECHECK_BASIS = " + json.dumps(s.LIVE_RECHECK_BASIS) + " as const;\n"
     content += "export const DRAFT_CONFIG_DEFAULTS = " + json.dumps(s.DRAFT_CONFIG_DEFAULTS) + " as const;\n"
+    content += "export const CONSOLE_LIMITS = " + json.dumps(s.CONSOLE_LIMITS) + " as const;\n"
     content += "export const DRAFT_CONFIG_LIMITS = " + json.dumps(s.DRAFT_CONFIG_LIMITS) + " as const;\n"
     content += "export const ABSENCE_CATEGORIES = " + json.dumps(list(s.ABSENCE_CATEGORIES)) + " as const;\n"
     content += "export const ABSENCE_REPORT_LABEL = " + json.dumps(s.ABSENCE_REPORT_LABEL) + ";\n"
@@ -243,7 +246,8 @@ def render():
     content += "export const AUDIT_ACTION_CATALOGUE = " + json.dumps(s.AUDIT_ACTION_CATALOGUE) + " as const;\n"
     content += "export const AUDIT_GROUPS = " + json.dumps(s.AUDIT_GROUPS) + " as const;\n"
     content += "export const GENERATION_WEIGHT_PRESETS = " + json.dumps(s.GENERATION_WEIGHT_PRESETS) + " as const;\n"
-    for name in ('USUAL_ASSIGNEES_FIXED_DEFAULT', 'WEEKDAY_SHORT_LABELS', 'STRENGTH_LABELS', 'SESSION_STATE_LABELS', 'ABSENT_WORD',
+    for name in ('REQUEST_FILE_PATH', 'REQUEST_FILE_COLUMNS', 'REQUEST_FILE_KINDS', 'REQUEST_FILE_REASON_LIMITS',
+                 'USUAL_ASSIGNEES_FIXED_DEFAULT', 'WEEKDAY_SHORT_LABELS', 'STRENGTH_LABELS', 'SESSION_STATE_LABELS', 'ABSENT_WORD',
                  'SCORE_WEIGHT_LABELS', 'SCORE_WEIGHT_HELP', 'RULE_KINDS', 'RULE_HELP',
                  'RULE_NUMBER_FIELD', 'RULE_TOPICS', 'SUPPORT_HOURS', 'FINDING_MESSAGES', 'TEAM_PROBLEM_WORDS', 'ISSUE_LIST_LIMIT', 'GENERATION_SCOPE_CAPABILITY', 'CONTACT_KIND_ACTIONS', 'DEFAULT_CONTACT_TYPES',
                  'FIX_ACTION_LABELS', 'FIX_ACTION_GROUPS', 'FIX_GROUP_LABELS', 'DIAGNOSTICS_EXPORT_FORMATS', 'DUTY_RUN_MAX_DAYS', 'DUTY_RUN_MAX_REST_HOURS',
@@ -270,6 +274,10 @@ def render():
                 found[field_name] = [low, high]
         return found
 
+    content += "export const PARTICIPATION_KINDS = " + json.dumps(typing.get_args(s.ParticipationKind)) + " as const;\n"
+    rate = s.MandatoryCompensation.model_json_schema()['properties']['overtime_rate_bps']
+    content += "export const COMPENSATION_RATE_BPS_LIMITS = " + json.dumps({
+        'min': rate['exclusiveMinimum'] + 1, 'max': rate['maximum']}) + " as const;\n"
     content += "export const SPREAD_GAP_LIMITS = " + json.dumps({
         'bounds': bounds(s.SpreadEvenly)['maximum_gap'], 'levelled': s.LEVELLED_GAP}) + " as const;\n"
     animation = (s.AutoscheduleAnimationSettings, s.AutoscheduleBigMoveSettings)
@@ -361,7 +369,9 @@ def render():
     for name, field in times.items():
         field['unit'] = 'minutes' if name.endswith('_minutes') else 'seconds'
     content += "export const GENERATION_TIME_FIELDS = " + json.dumps(times) + " as const;\n"
-    for name in ('SEARCH_MODES', 'SEARCH_SCOPES', 'SEARCH_ENTITY_KINDS', 'PLANNER_LAYER_DEFAULTS', 'MEDIA_LIMITS', 'BRANDING_IMAGE_FORMATS', 'BRANDING_IMAGE_LIMITS', 'PLAN_LIMITS', 'PLAN_FIELD_LIMITS', 'INVOICE_LIMITS', 'PAYMENT_PROVIDERS'):
+    for name in ('SEARCH_MODES', 'SEARCH_SCOPES', 'SEARCH_ENTITY_KINDS', 'PLANNER_LAYER_DEFAULTS', 'MEDIA_LIMITS',
+                 'BRANDING_IMAGE_FORMATS', 'BRANDING_IMAGE_LIMITS', 'PLAN_LIMITS', 'PLAN_QUOTA_LIMITS',
+                 'PLAN_COUNT_LIMITS', 'PLAN_FIELD_LIMITS', 'INVOICE_LIMITS', 'PAYMENT_PROVIDERS'):
         content += f"export const {name} = " + json.dumps(getattr(s, name)) + " as const;\n"
     content += "export const SEARCH_DEFAULTS = " + json.dumps(s.SearchOptions().model_dump(mode='json')) + " as const;\n"
     content += "export type SearchEntityKind = typeof SEARCH_ENTITY_KINDS[number];\n"
@@ -406,6 +416,7 @@ def render():
     content += "export const COVER_ALERT_EVENT_ID = " + json.dumps(s.COVER_ALERT_EVENT_ID) + " as const;\n"
     content += "export const EVENT_OCCURRENCE_RANGE_MAX_DAYS = " + str(s.EVENT_OCCURRENCE_RANGE_MAX_DAYS) + " as const;\n"
     content += "export const SCHEDULE_SESSIONS_MAX_DAYS = " + str(s.SCHEDULE_SESSIONS_MAX_DAYS) + " as const;\n"
+    content += "export const MAX_DUTY_DURATION_MINUTES = " + str(s.MAX_DUTY_DURATION_MINUTES) + " as const;\n"
     content += "export const AVAILABILITY_RANGE_MAX_DAYS = " + str(s.AVAILABILITY_RANGE_MAX_DAYS) + " as const;\n"
     content += "export const SCHEDULE_EXPORT_PATH = " + json.dumps(s.SCHEDULE_EXPORT_PATH) + " as const;\n"
     content += "export const SCHEDULE_EXPORT_MAX_SHIFTS = " + str(s.SCHEDULE_EXPORT_MAX_SHIFTS) + " as const;\n"

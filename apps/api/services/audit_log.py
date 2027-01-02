@@ -2,6 +2,8 @@
 import base64
 import binascii
 from collections import Counter
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 import hmac
 import re
@@ -31,6 +33,7 @@ from packages.domain.time import aware
 AUDIT_CURSOR_OVERLAP_SECONDS = 60
 AUDIT_INPUT_CHANGES_PAGE_LIMIT = 100
 AUDIT_SIEM_LINE_MAX_BYTES = 64 * 1024
+_server_only_transport = ContextVar("server_only_audit_transport", default=False)
 _AUDIT_EXPORT_CURSOR_VERSION = "v1"
 _AUDIT_EXPORT_CURSOR_PURPOSE = b"audit-export-cursor:v1"
 FORMER_STAFF_MEMBER = "Former staff member"
@@ -1609,6 +1612,16 @@ def _redacted_change_summary(rows):
     return {"fields": [row["field"] for row in rows]} if rows else None
 
 
+@contextmanager
+def server_only_audit():
+    """Exclude client metadata from all events in a credential change, including nested revocations."""
+    token = _server_only_transport.set(True)
+    try:
+        yield
+    finally:
+        _server_only_transport.reset(token)
+
+
 def support_attribution(actor):
     """Authentication binds the support grant's requesting operator to the session identity."""
     grant = getattr(actor, "support_grant_id", None)
@@ -1628,9 +1641,14 @@ def _new_record_event(db, actor, action, *, reason, detail, target_id=None,
         raise ValueError("Audit outcome must be success, denied, or failure")
     context = get_request_context()
     request_id = (context.request_id if context else None) or db.info.get("request_id")
-    trace_id = (context.trace_id if context else None) or db.info.get("trace_id")
-    ip_address = context.ip_address if context else db.info.get("ip_address")
-    user_agent = context.user_agent if context else db.info.get("user_agent")
+    if _server_only_transport.get():
+        # A valid trace header can itself be a credential. Only the server assigns the request ID.
+        trace_id = request_id
+        ip_address = user_agent = None
+    else:
+        trace_id = (context.trace_id if context else None) or db.info.get("trace_id")
+        ip_address = context.ip_address if context else db.info.get("ip_address")
+        user_agent = context.user_agent if context else db.info.get("user_agent")
     legacy_correlation = correlation_id or db.info.get('correlation_id') or request_id or m.uid()
     department_id = getattr(actor, "department_id", None)
     organisation_id = getattr(actor, "organisation_id", None)

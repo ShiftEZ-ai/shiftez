@@ -28,17 +28,20 @@ export function switchSession(sessionId: string, orgId?: string) {
 function csrf() { return typeof document === 'undefined' ? '' : document.cookie.match(/(?:^|; )(?:__Host-rota_csrf|rota_csrf)=([^;]+)/)?.[1] ?? '' }
 function refusal(status: number, body: unknown): Refusal { const b = body && typeof body === 'object' ? body as Record<string, unknown> : {}; const nested = b.error && typeof b.error === 'object' ? b.error as Record<string, unknown> : b; return { code: typeof nested.code === 'string' ? nested.code : status === 409 ? 'STALE_REVISION' : 'HTTP_ERROR', message: typeof nested.message === 'string' ? nested.message : 'Request refused', fields: typeof nested.fields === 'object' && nested.fields ? nested.fields as Record<string, string> : undefined } }
 async function decode(response: Response) { const text = await response.text(); try { return text ? JSON.parse(text) : undefined } catch { return text } }
-export async function request<T>(path: string, init: RequestInit = {}) {
+export async function requestResponse(path: string, init: RequestInit = {}) {
   const headers = new Headers(init.headers)
-  headers.set('Accept', 'application/json'); headers.set('X-Rota-Client', 'web-v2'); headers.set('X-Rota-Notice-Kinds', 'duty_reminder')
+  if (!headers.has('Accept')) headers.set('Accept', 'application/json')
+  headers.set('X-Rota-Client', 'web-v2'); headers.set('X-Rota-Notice-Kinds', 'duty_reminder')
   if (options.sessionId) headers.set('X-Session-Id', options.sessionId)
   const token = csrf(); if (token) headers.set('X-CSRF-Token', token)
   const response = await fetch(`${options.baseUrl ?? ''}${path}`, { ...init, headers, signal: init.signal ?? activeController.signal, credentials: 'same-origin' })
   const responseSessionId = response.headers.get('X-Session-Id')
   if (responseSessionId) latestSessionId = responseSessionId
-  const body = await decode(response)
-  if (!response.ok) throw new ApiError(response.status, refusal(response.status, body), response)
-  return body as T
+  if (!response.ok) throw new ApiError(response.status, refusal(response.status, await decode(response)), response)
+  return response
+}
+export async function request<T>(path: string, init: RequestInit = {}) {
+  return await decode(await requestResponse(path, init)) as T
 }
 const uncertain = (error: unknown) => error instanceof TypeError || error instanceof DOMException && error.name === 'AbortError' || error instanceof ApiError && (error.status >= 500 || error.status === 0)
 const delays = [1000, 2000, 4000, 8000, 15000]

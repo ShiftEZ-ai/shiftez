@@ -79,6 +79,7 @@ QUERY = {
     ("/api/people/{person_id}/timeline", "workspace_id"): "other_workspace_id",
     ("/api/people/{person_id}/timeline", "filter"): ("category_id", filtered("category_ids")),
     ("/api/planning-groups", "group_id"): "group",
+    ("/api/policies", "policy_id"): "policy_id",
     ("/api/policies/applies", "person_id"): "person_id",
     ("/api/policies/applies", "workspace_id"): "workspace_id",
     ("/api/policies/applies", "service_id"): "service_id",
@@ -150,6 +151,7 @@ QUERY = {
         ("assignment_type_ids", "assignment_type_id"), ("service_ids", "service_id"), ("location_ids", "location_id"))},
 }
 UNPROBED = {
+    ("/api/console/overview", "after_id"): "Exclusive lower bound on the operator's organisation page; test_operator_console.py",
     ("/api/admin/branding/history", "before"): "A version of the installation's own branding, which no organisation owns",
     ("/api/agent-calls", "cursor"): "Signed position, not a record lookup. Cross-scope replay tested in "
                                      "test_audit_siem_dev_portal.py::test_agent_calls_scoping_filtering_pagination_and_rbac",

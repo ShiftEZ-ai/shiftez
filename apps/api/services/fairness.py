@@ -222,7 +222,7 @@ def _goals_scope(actor):
 
 def _goals_tag(actor, workspace_id, who, first, last, inputs):
     from .conditional_reads import revision_etag
-    return revision_etag("fairness-goals-v6", actor.department_id, *_goals_scope(actor),
+    return revision_etag("fairness-goals-v6", f.VERSION, actor.department_id, *_goals_scope(actor),
                          workspace_id, who, first, last, *inputs)
 
 
@@ -237,7 +237,7 @@ def distribution_etag(db, actor, metric='duties', who=None, type_ids=None, servi
                       starts_on=None, ends_on=None, group_by=None, location_ids=None, within=True,
                       workspace_id=None, goal_id=None):
     first, last = period(starts_on, ends_on)
-    return _dashboard_etag(db, actor, "fairness-distribution-v2", metric, who, type_ids, service_ids,
+    return _dashboard_etag(db, actor, "fairness-distribution-v2", f.VERSION, metric, who, type_ids, service_ids,
                            first, last, group_by, location_ids, within, workspace_id, goal_id,
                            workspace_id=workspace_id, with_offers=metric not in f.WISH_METRICS)
 
@@ -643,7 +643,7 @@ def history(db, data, policies, alternations=None):
 
     prepare_history_window(db, data)
     data = {**data, '_line_index_cache': {}, '_person_dates_cache': {}, '_person_rows': index_person_rows(data),
-            '_fair_share_eligibility': {}}
+            '_fair_share_eligibility': {}, '_eligibility_rule_cache': {}}
     department = data['workspace']['department_id']
     groups = f.goal_groups(data, policies, ranked=None)
     goals = {f.goal_identity(p): p for group in groups for p in group}
@@ -693,7 +693,7 @@ def history(db, data, policies, alternations=None):
             **published_places(data, issued_places(snapshot)),
             'organisation': {**data['organisation'], 'timezone': snapshot.get('timezone') or data['organisation']['timezone']},
             '_line_index_cache': {}, '_person_dates_cache': {}, '_policy_applies_cache': {},
-            '_scope_interval_cache': {}, '_bucket_keys_cache': {}, '_fair_share_eligibility': {},
+            '_scope_interval_cache': {}, '_bucket_keys_cache': {}, '_fair_share_eligibility': {}, '_eligibility_rule_cache': {},
             '_policy_applies_people': True}
         context['_person_rows'] = index_person_rows(context)
         context['_fair_share_history_shifts'] = snapshot['shifts']

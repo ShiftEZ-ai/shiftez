@@ -11,7 +11,7 @@ import json
 from .conditions import (COUNT_BUCKET, _bucket_descriptor, absolute_values, active_rules, multiple_versions,
                          obligation_slot, selector_dependencies, selector_scopes)
 from .serialization import json_default
-from .time import aware, local_midnight
+from .time import aware, for_the_whole_duty, local_midnight
 from packages.contracts.schemas import GENERATION_RUNTIME_OPTIONS, GenerationOptions, safety_rule
 
 FORMAT = 3
@@ -450,33 +450,78 @@ def skill_dependencies(inputs, granted):
     if not granted:
         return granted
     named = set()
+    seen = {}
 
-    def uses_any(node):
-        if isinstance(node, list):
-            return any(uses_any(item) for item in node)
-        if not isinstance(node, dict):
-            return False
-        if node.get('field') == 'capability_ids':
-            values = absolute_values(node)
-            if values is None or node.get('op') in {'empty', 'not_empty'}:
-                return True
-            named.update(values)
-        if node.get('field') == COUNT_BUCKET:
-            return any(uses_any(_bucket_descriptor(value)[0]) for value in absolute_values(node) or ())
-        named.update(node.get('capability_ids') or ())
-        if skill := node.get('capability_id'):
-            named.add(skill)
-        return any(uses_any(value) for value in node.values())
+    for root in inputs:
+        stack = [root]
+        while stack:
+            node = stack.pop()
+            if not isinstance(node, (dict, list)) or id(node) in seen:
+                continue
+            # Keep the object alive even when it came from a generator or an evicted bucket.
+            seen[id(node)] = node
+            if isinstance(node, list):
+                stack.extend(node)
+                continue
+            field = node.get('field')
+            if field == 'capability_ids':
+                values = absolute_values(node)
+                if values is None or node.get('op') in {'empty', 'not_empty'}:
+                    return granted
+                named.update(values)
+            elif field == COUNT_BUCKET:
+                stack.extend(_bucket_descriptor(value)[0] for value in absolute_values(node) or ())
+                continue
+            if ids := node.get('capability_ids'):
+                named.update(ids)
+            if skill := node.get('capability_id'):
+                named.add(skill)
+            stack.extend(node.values())
+    return named & granted
 
-    return granted if any(uses_any(value) for value in inputs) else named & granted
+
+def _effective_type_definitions(data, shifts):
+    """Resolve shared duty snapshots within one scan, keeping each shift's own programme selectors."""
+    from .validation import (_effective_type_definition_parts, _effective_type_definition_view,
+                             _stored_type_definition_view, on_its_date)
+
+    if data.get('_line_index_cache') is not None:
+        data = {**data, '_line_index_cache': None}
+    # Separately decoded records can all have their own snapshot. Avoid retaining a
+    # resolved definition per duty when there cannot be a hit.
+    if isinstance(shifts, (list, tuple)) and len({id(s.get('type_snapshot')) for s in shifts}) == len(shifts):
+        for shift in shifts:
+            yield shift, _effective_type_definition_view(data, shift)
+        return
+    cache = {}
+    for shift in shifts:
+        snapshot = shift['type_snapshot']
+        issued, current, operational, published, prepared = _effective_type_definition_parts(data, shift)
+        key = (shift['assignment_type_id'], shift.get('type_revision'), id(snapshot), id(issued), id(current),
+               operational, published, prepared)
+        entry = cache.get(key)
+        if entry is None:
+            stored = _stored_type_definition_view(data, shift)
+            # Inspect stored rows before a clock change can remove a partial row. Hold all
+            # identity keys alive so even a generator of temporary snapshots cannot alias them.
+            dated = None if for_the_whole_duty(stored.get('requirements') or ()) else {}
+            cache[key] = snapshot, issued, current, stored, dated
+        else:
+            _, _, _, stored, dated = entry
+        if dated is None:
+            yield shift, stored
+        else:
+            # The two folds of a repeated local hour compare equal until converted to UTC.
+            period = aware(shift['start']), aware(shift['end'])
+            if period not in dated:
+                dated[period] = on_its_date(data, shift, stored)
+            yield shift, dated[period]
 
 
 def duty_definitions(data, shifts):
     """The effective definitions of these duties, read-only, once per distinct definition of a duty type."""
-    from .validation import _effective_type_definition_view
     seen = {}
-    for shift in shifts:
-        definition = _effective_type_definition_view(data, shift)
+    for shift, definition in _effective_type_definitions(data, shifts):
         # A month repeats a few definitions over thousands of duties, each decoded from its own record.
         distinct = seen.setdefault(shift['assignment_type_id'], [])
         if definition not in distinct:
@@ -486,7 +531,6 @@ def duty_definitions(data, shifts):
 
 def required_programmes(data, shifts, people=None):
     """The programmes that decide who can work these duties: those their duty types ask for, of the people who hold them."""
-    from .validation import _effective_type_definition_view
     if not (held := {row['programme_id'] for row in data.get('programme_memberships', ()) if people is None or row['person_id'] in people}):
         return set()
     # A rotation can require a live programme even when the duty does not.
@@ -501,13 +545,16 @@ def required_programmes(data, shifts, people=None):
     wide = any((department.get(key) or {}).get('programme_required_category_ids') for key in ('generation_defaults', 'display_settings'))
     if wide or department.get('programme_required_category_ids'):
         return held
-    for shift in shifts:
-        definition = _effective_type_definition_view(data, shift)
-        ids = [*(definition.get('required_programme_ids') or ()), *(shift.get('required_programme_ids') or ())]
-        if not ids and (definition.get('programme_required') or shift.get('programme_required')
-                        or (definition.get('supervision') or {}).get('programme_required')):
+    for shift, definition in _effective_type_definitions(data, shifts):
+        ids = definition.get('required_programme_ids')
+        own = shift.get('required_programme_ids')
+        if not ids and not own and (definition.get('programme_required') or shift.get('programme_required')
+                                    or (definition.get('supervision') or {}).get('programme_required')):
             return held
-        named.update(ids)
+        if ids:
+            named.update(ids)
+        if own:
+            named.update(own)
     return held & named
 
 

@@ -261,3 +261,113 @@ def test_lifecycle_is_fail_closed_for_missing_tenant_and_private_or_other_worksp
     dept_findings = cross_policy_rule_findings([private, dept_candidate], candidate_id='dept-candidate',
                                                tenant_id='org', department_id='dept')
     assert dept_findings == []
+
+
+def test_candidate_comparisons_preserve_order_and_each_expanded_copy(monkeypatch):
+    from packages.domain import rule_lines
+
+    rows = [policy(ident, status='proposed') for ident in ('z', 'a', 'middle', 'b')]
+    for row in rows:
+        row['definition']['per_person'] = [
+            {'person_id': 'one', 'amount': 5, 'ends_on': '2026-05-01'},
+            {'person_id': 'one', 'amount': 6, 'starts_on': '2026-05-01'},
+            {'person_id': 'two', 'amount': 7},
+        ]
+    rows.extend([policy('private', workspace_id='hidden'), policy('foreign', organisation_id='other'),
+                 policy('elsewhere', department_id='different'), policy('rest', kind='min_rest', value=12)])
+    snapshot = deepcopy(rows)
+    options = dict(candidate_id='middle', tenant_id='org', department_id='dept', replaces_ids=('b',))
+    all_findings = cross_policy_rule_findings(rows, **options)
+    expected = [item for item in all_findings if 'middle' in (item['predecessor_id'], item['successor_id'])]
+    assert len(all_findings) > len(expected) > 0
+    assert {item['predecessor_id'] for item in expected} == {'a', 'b', 'z'}
+    assert any(item['explicit_replacement'] for item in expected)
+    assert sum(item['category'] == 'duplicate' for item in expected) == 6
+
+    parsed, compared = [], []
+    atoms, relation = rule_lines._lifecycle_scope_atoms, rule_lines._lifecycle_scope_relation
+
+    def parse(scope):
+        parsed.append(scope)
+        return atoms(scope)
+
+    def compare(left, right):
+        compared.append((left, right))
+        return relation(left, right)
+
+    monkeypatch.setattr(rule_lines, '_lifecycle_scope_atoms', parse)
+    monkeypatch.setattr(rule_lines, '_lifecycle_scope_relation', compare)
+    actual = cross_policy_rule_findings(rows, candidate_only=True, **options)
+    assert actual == expected
+    actual[0]['scope']['successor'][0].clear()
+    actual[0]['scope']['successor'][1].clear()
+    assert actual[1:] == expected[1:]
+    assert rows == snapshot
+    # Four copies per rule. The two half-open periods for person one never overlap.
+    assert len(parsed) == 4 * 4
+    assert len(compared) == 3 * (4 * 4 - 2)
+
+
+def test_candidate_pairs_keep_reverse_replacements_and_immutable_floors():
+    floor = policy('floor', kind='min_rest', value=12, org_floor=True, department_id=None)
+    candidate = policy('local', kind='min_rest', value=10, workspace_id='shared')
+    successor = policy('next', kind='min_rest', value=9, workspace_id='shared', replaces_id='local')
+    hidden = policy('private', kind='min_rest', value=14, workspace_id='private')
+    rows = [successor, candidate, hidden, floor]
+    options = dict(candidate_id='local', tenant_id='org', department_id='dept', replaces_ids=('floor',))
+    full = cross_policy_rule_findings(rows, **options)
+    actual = cross_policy_rule_findings(rows, candidate_only=True, **options)
+    assert actual == [row for row in full if 'local' in (row['predecessor_id'], row['successor_id'])]
+    assert [(row['predecessor_id'], row['successor_id'], row['category']) for row in actual] == [
+        ('local', 'next', 'overlap'), ('floor', 'local', 'weakens_mandatory_floor')]
+    assert actual[0]['explicit_replacement'] and actual[1]['predecessor_org_floor']
+
+
+def test_admission_compares_only_the_candidate_and_rereads_changed_floors(monkeypatch):
+    from types import SimpleNamespace
+
+    from apps.api import models as m
+    from apps.api.auth import Actor
+    from apps.api.services import policies
+    from packages.domain import rule_lines
+
+    actor = Actor('actor', 'dept', 'org', 'Synthetic', frozenset({'approver'}), None, 'session')
+    others = [policy(ident, kind='min_rest', value=10) for ident in ('a', 'b', 'z')]
+    records = {m.Workspace: [], m.Policy: others, m.OrganisationComplianceFloor: []}
+    db = SimpleNamespace(info={}, scalars=lambda query: records[query.column_descriptions[0]['entity']])
+    monkeypatch.setattr(policies, 'record', dict)
+    monkeypatch.setattr(policies, 'tag_data', lambda *_: {})
+    candidate = policy('middle', kind='min_rest', value=11, scope={'weekdays': [0]}, status='proposed')
+    definition = PolicyDefinition.model_validate(candidate['definition']).model_dump(mode='json')
+    candidate['definition'] = definition
+    compared = []
+    relation = rule_lines._lifecycle_scope_relation
+
+    def compare(left, right):
+        compared.append((left, right))
+        return relation(left, right)
+
+    for hours, compatible in [(10, True), (12, False)]:
+        others[0]['definition']['rule']['hours'] = hours
+        others[0]['revision'] += 1
+        full = cross_policy_rule_findings([*others, candidate], candidate_id='middle', tenant_id='org',
+                                          department_id='dept')
+        expected = [row for row in full if 'middle' in (row['predecessor_id'], row['successor_id'])]
+        assert len(expected) == 3 and len(full) == 6
+        with monkeypatch.context() as patch:
+            patch.setattr(rule_lines, '_lifecycle_scope_relation', compare)
+            actual = policies.check_policy(db, actor, definition, preview=False, lifecycle_candidate=candidate)
+        assert len(compared) == 3
+        compared.clear()
+        assert actual['lifecycle_findings'] == expected
+        assert actual['compatible'] is compatible
+        if compatible:
+            assert actual['issues'] == []
+        else:
+            failure, = [row for row in expected if row['category'] == 'weakens_mandatory_floor']
+            assert failure['predecessor_id'] == 'a' and failure['predecessor_revision'] == 3
+            assert actual['issues'] == [{
+                'code': 'RULE_LIFECYCLE_WEAKENS_MANDATORY_FLOOR',
+                'message': 'This rule conflicts with an effective predecessor or mandatory floor',
+                **failure,
+            }]

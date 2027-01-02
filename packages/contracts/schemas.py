@@ -2964,9 +2964,25 @@ class CalendarOverride(Schema):
         return opening_windows_are_disjoint(value)
 
 
+DateSetYear = Annotated[int, Field(ge=1, le=9999, strict=True)]
+
+
+class DateSetCancellation(Schema):
+    year: DateSetYear
+    cancelled: Literal[True]
+
+    @field_validator('cancelled', mode='before')
+    @classmethod
+    def explicit_cancellation(cls, value):
+        # Literal[True] alone also accepts the number 1.
+        if value is not True:
+            raise ValueError('Cancellation requires the boolean true')
+        return value
+
+
 class DateSetOverride(Schema):
     """The recurrence's native year: Hijri for a Hijri repeat, Gregorian otherwise."""
-    year: int = Field(ge=1, le=9999, strict=True)
+    year: DateSetYear
     first_day: date
     last_day: date
 
@@ -2975,6 +2991,9 @@ class DateSetOverride(Schema):
         if self.last_day < self.first_day:
             raise ValueError('The last day must be on or after the first day')
         return self
+
+
+DateSetYearOverride = DateSetOverride | DateSetCancellation
 
 
 class DateSetEntry(Schema):
@@ -2986,7 +3005,7 @@ class DateSetEntry(Schema):
     last_day_of_month: bool = False
     start_year: int | None = Field(default=None, ge=1, le=9999, strict=True)
     fixed_duration: bool = False
-    overrides: list[DateSetOverride] = Field(default_factory=list, max_length=500)
+    overrides: list[DateSetYearOverride] = Field(default_factory=list, max_length=500)
 
     @model_validator(mode='after')
     def valid_dates(self):
@@ -3027,8 +3046,8 @@ class DateSetEntryDeleteInput(DateSetDeleteInput):
 
 
 class DateSetAdjustmentInput(DateSetEntryDeleteInput):
-    year: int = Field(ge=1, le=9999, strict=True)
-    override: DateSetOverride | None
+    year: DateSetYear
+    override: DateSetYearOverride | None
 
     @model_validator(mode='after')
     def same_year(self):
@@ -3785,7 +3804,7 @@ QuotaWorkloadMode = Literal['exact']
 # Writer activation: admission, the catalogue's line settings and the editor offer opt-in exact workloads and
 # per-bound proration policies. Can still be toggled off in tests or rollback checks via QUOTA_PRORATION_WRITES.
 QUOTA_PRORATION_WRITES = True
-QUOTA_PRORATION_FIELDS = ('workload_mode', 'proration_bounds')
+QUOTA_PRORATION_FIELDS = ('workload_mode', 'proration_bounds', 'relief_date_set_id')
 QUOTA_PRORATION_READ_ONLY = ('Exact workloads and bound proration policies are read-only in this version; '
                              'keep the existing quota settings')
 
@@ -3842,6 +3861,22 @@ def _optional_setting(**bounds):
     return Field(default=None, exclude_if=lambda value: value is None, **bounds)
 
 
+def workload_relief_issue(rule, *, dated=False, replaced=False):
+    """One admission rule for direct, catalogue and already expanded quota settings."""
+    if rule.get('relief_date_set_id') is None:
+        return None
+    if rule.get('window_alignment') == 'date_set_occurrence' or rule.get('date_set_id') is not None:
+        return 'Use separate rules for workload relief and per-occurrence duties. Both can use the same date set'
+    if (rule.get('workload_mode') != 'exact' or rule.get('proration_bounds') != 'both'
+            or rule.get('overtime') != 'exclude' or rule.get('adjust_mode') or rule.get('amount') == 0):
+        return 'Workload relief needs a positive exact regular workload with both bounds adjusted'
+    if rule.get('proration_basis') == 'eligible_duty_days':
+        return 'Workload relief cannot use eligible duty days because qualification requires scheduled duties'
+    if dated or replaced:
+        return 'Workload relief cannot be combined with date filters or replacements'
+    return None
+
+
 class BlockQuota(Schema):
     """A department-owned block commitment or recurring calendar limit, never a payroll entitlement."""
     kind: Literal["block_quota"]
@@ -3862,7 +3897,9 @@ class BlockQuota(Schema):
     window_days: int | None = Field(default=None, ge=1, le=BLOCK_QUOTA_MAX_DAYS, strict=True)
     # rolling: every run of window_days in a row; fixed: back-to-back blocks of window_days from starts_on;
     # calendar_week / calendar_month: each week (from the department's first weekday) or month, cut at the rule's dates.
-    window_alignment: Literal["rolling", "fixed", "calendar_week", "calendar_month"] = "rolling"
+    window_alignment: Literal["rolling", "fixed", "calendar_week", "calendar_month", "date_set_occurrence"] = "rolling"
+    date_set_id: ID | None = _optional_setting()
+    independent_minimum: bool = Field(default=False, strict=True, exclude_if=lambda value: not value)
     window_anchor_on: date | None = None
     prorate_partial_windows: bool = False
     prorate_department_days: bool = False
@@ -3878,6 +3915,8 @@ class BlockQuota(Schema):
     # Opt-in per-bound proration: which bounds a partial period prorates, rounded by `rounding`, counting published
     # work in the planned part of the period once. Absent: the legacy reading.
     proration_bounds: QuotaProrationBounds | None = Field(default=None, exclude_if=lambda value: value is None)
+    relief_date_set_id: ID | None = _optional_setting(
+        json_schema_extra={'x-applies-to': {'workload_mode': ['exact'], 'proration_bounds': ['both']}})
     # Opt-in exclusion of fixed-schedule employees (`usual_assignees_fixed`) from generic quota enforcement
     # while keeping their own explicit workbook/fixed quotas audited.
     exclude_fixed_schedule: bool = Field(default=False, exclude_if=lambda value: not value)
@@ -3892,6 +3931,19 @@ class BlockQuota(Schema):
 
     @model_validator(mode="after")
     def bounded_meaning(self):
+        if self.relief_date_set_id is not None and (issue := workload_relief_issue(self.model_dump())):
+            raise quota_setting_error('relief_date_set_id', issue)
+        occurrence = self.window_alignment == 'date_set_occurrence'
+        if occurrence != (self.date_set_id is not None):
+            raise quota_setting_error('date_set_id', 'Choose a date set only when counting per date-set occurrence')
+        if self.independent_minimum and not occurrence:
+            raise quota_setting_error('independent_minimum', 'Only a date-set occurrence can require separate duties')
+        if occurrence:
+            if self.metric != 'duties' or self.comparison == 'target' or self.target_amount is not None:
+                raise ValueError('Count duties per occurrence with a minimum or maximum, without a separate target')
+            if (self.window_days or self.prorate_department_days or self.proration_bounds not in (None, 'none')
+                    or self.proration_basis != DEFAULT_QUOTA_PRORATION_BASIS or self.proration_weekdays or self.adjust_mode):
+                raise ValueError('Each occurrence has its own dates and fixed bounds. Clear day counts, proration and adjustments')
         self.explicit_proration_errors()
         self.adjustment_errors()
         length = (self.ends_on - self.starts_on).days if self.ends_on else None
@@ -4696,7 +4748,9 @@ if set(COMBINING_OPERATOR_BY_KIND) != set(get_args(PrimitiveKind)):
 
 
 class WorkloadPeriod(Schema):
-    kind: Literal['day', 'calendar_week', 'calendar_month', 'rolling', 'fixed', 'block']
+    kind: Literal['day', 'calendar_week', 'calendar_month', 'rolling', 'fixed', 'block', 'date_set_occurrence']
+    date_set_id: ID | None = _optional_setting()
+    independent_minimum: bool = Field(default=False, strict=True, exclude_if=lambda value: not value)
     days: int | None = Field(default=None, ge=1, le=BLOCK_QUOTA_MAX_DAYS, strict=True)
     starts_on: date | None = None
     ends_on: date | None = None
@@ -4706,6 +4760,10 @@ class WorkloadPeriod(Schema):
 
     @model_validator(mode='after')
     def configured(self):
+        if (self.kind == 'date_set_occurrence') != (self.date_set_id is not None):
+            raise ValueError('Choose a date set only when counting per date-set occurrence')
+        if self.independent_minimum and self.kind != 'date_set_occurrence':
+            raise ValueError('Only a date-set occurrence can require separate duties')
         if (self.kind in ('rolling', 'fixed')) != (self.days is not None):
             raise ValueError('Only rolling/fixed periods take a required number of days')
         if self.starts_on and self.ends_on and self.ends_on <= self.starts_on:
@@ -4973,11 +5031,13 @@ class CatalogueRule(Schema):
                 raise ValueError(f"Line {n}: {entry['name']} has no settings for {', '.join(sorted(set(line.settings) - kinds))}")
             if STAFFING_COMBINATION_KIND in line.settings and 'apply' not in line.numbers:
                 raise ValueError(f'Line {n}: turn on staffing combinations to set their groups and counts')
+            # Choosing a slot can depend on every other number on the line.
+            for key in line.numbers:
+                if key not in entry['numbers']:
+                    raise ValueError(f"Line {n}: {entry['name']} has no {key.replace('_', ' ')} number")
             measured_slots = []
             for key, number in line.numbers.items():
-                slots = entry['numbers'].get(key)
-                if slots is None:
-                    raise ValueError(f"Line {n}: {entry['name']} has no {key.replace('_', ' ')} number")
+                slots = entry['numbers'][key]
                 if key == 'apply' and number.value is not None:
                     raise ValueError(f'Line {n}: this rule has no number')
                 chosen = slot_for_number(entry, key, {'settings': self.settings},
@@ -5356,12 +5416,18 @@ class FeatureRolloutList(Schema):
     organisations_next_cursor: str | None = None
 
 
-# What a plan can limit, in words. A limit stops growth only: nothing already saved is hidden, changed or removed.
+# Growth limits never hide, change or remove anything already saved.
 PLAN_LIMITS = {'people': 'Active people', 'departments': 'Departments'}
+PLAN_QUOTA_LIMITS = {
+    'solver_jobs': 'Auto-schedule jobs per period',
+    'ai_jobs': 'AI jobs per period',
+    'api_jobs': 'API jobs per period',
+}
+PLAN_COUNT_LIMITS = {'min': 1, 'max': MAX_DB_INT}
 PLAN_FIELD_LIMITS = {'trial_days': 365, 'description': 300, 'price_minor': MAX_DB_INT}
 PlanInterval = Literal['month', 'year']
 SubscriptionStatus = Literal['none', 'trial', 'trial_ended', 'active', 'ended']
-PlanCount = Annotated[int, Field(strict=True, ge=1, le=MAX_DB_INT)]
+PlanCount = Annotated[int, Field(strict=True, ge=PLAN_COUNT_LIMITS['min'], le=PLAN_COUNT_LIMITS['max'])]
 PlanMoney = Annotated[int, Field(strict=True, ge=0, le=PLAN_FIELD_LIMITS['price_minor'])]
 
 
@@ -5419,6 +5485,73 @@ class PlanUsage(Schema):
 class PlanUsages(Schema):
     people: PlanUsage
     departments: PlanUsage
+
+
+# One page bounds the number of separately RLS-bound organisation transactions per request.
+CONSOLE_LIMITS = {"organisations": 20}
+
+
+class ConsoleBuild(Schema):
+    version: str
+    deployed_release_id: str
+    commit: str | None
+    image_digest: str | None
+
+
+class ConsoleWorkerState(Schema):
+    worker_liveness: WorkerLiveness
+    worker_health: Literal["healthy", "unknown"]
+    worker_health_reason: Literal["never_seen", "stale", "unreported_version"] | None
+    worker_last_seen_age_seconds: int | None
+    workers_running: int
+
+
+class ConsoleJobs(Schema):
+    queued: int
+    oldest_queued_job_age_seconds: int | None
+    running: int
+    expired_running_job_leases: int
+    running_jobs_without_lease_start: int
+    jobs_waiting_for_recovery: int
+    failed_jobs_24h: int
+
+
+class ConsoleDelivery(Schema):
+    due: int
+    lag_seconds: int | None
+    retrying: int
+    failed_enqueued_24h: int
+
+
+class ConsolePlan(Schema):
+    plan_id: ID | None
+    status: SubscriptionStatus
+    usage: PlanUsages
+
+
+class ConsoleOrganisation(Schema):
+    id: ID
+    paused: bool
+    jobs: ConsoleJobs
+    delivery: ConsoleDelivery
+    plan: ConsolePlan | None
+
+
+class ConsoleRateLimits(Schema):
+    active_counters: int
+    peak_hits: int
+
+
+class ConsoleOverview(Schema):
+    observed_at: AwareDatetime
+    build: ConsoleBuild
+    environment: Literal["development", "test", "production"]
+    database_backend: Literal["sqlite", "postgresql"]
+    operational_faults: dict[str, int]
+    worker_state: ConsoleWorkerState
+    rate_limits: ConsoleRateLimits
+    organisations: list[ConsoleOrganisation]
+    next_after_id: ID | None
 
 
 class Subscription(Schema):
@@ -5937,6 +6070,12 @@ class PolicyDefinition(Schema):
             if (isinstance(self.rule, BlockQuota) and self.rule.model_fields_set.intersection(QUOTA_PRORATION_FIELDS)
                     or isinstance(self.rule, CatalogueRule) and has_quota_policy(self.rule.model_dump())):
                 raise ValueError(QUOTA_PRORATION_READ_ONLY)
+        if isinstance(self.rule, BlockQuota) and self.rule.relief_date_set_id is not None:
+            if issue := workload_relief_issue(
+                    self.rule.model_dump(),
+                    dated=bool(self.scope.conditions and self.scope.conditions.fields() & {'date', 'date_set_ids'}),
+                    replaced=bool(self.overrides or self.per_person)):
+                raise ValueError(issue)
         if isinstance(self.rule, BlockQuota) and self.rule.workload_mode == 'exact':
             if self.severity != 'mandatory':
                 raise ValueError('An exact workload binds both bounds; make it mandatory, or use a minimum or '
@@ -6223,6 +6362,47 @@ class AvailabilityInput(InstantInterval):
     unresolved: bool = False
 
 
+class LeaveSimulationInput(InstantInterval):
+    person_ids: list[ID] = Field(min_length=1, max_length=500)
+    kind: Literal['recorded_leave', 'actual_absence']
+    leave_type_id: ID
+
+
+class LeaveImpactFinding(Schema):
+    area: Literal['cover', 'supervision', 'unavailable']
+    code: str
+    severity: Literal['error', 'warning']
+    start: datetime | None
+    end: datetime | None
+    required: int | None
+    available: int | None
+
+
+class LeaveQuotaValue(Schema):
+    actual: float
+    amount: float
+    status: str
+
+
+class LeaveQuotaChange(Schema):
+    person_id: ID
+    starts_on: date
+    ends_on: date
+    metric: QuotaMetric
+    comparison: Literal['minimum', 'maximum', 'target']
+    before: LeaveQuotaValue | None
+    after: LeaveQuotaValue | None
+
+
+class LeaveSimulation(Schema):
+    counts_as_unavailable: bool
+    rules_note: str | None = Field(default=None, max_length=200, exclude_if=lambda value: value is None)
+    before: list[LeaveImpactFinding]
+    after: list[LeaveImpactFinding]
+    quotas_complete: bool
+    quota_changes: list[LeaveQuotaChange]
+
+
 class LeaveImportLine(InstantInterval):
     person_id: ID
     leave_type_id: ID
@@ -6441,7 +6621,7 @@ FindingCauseCode = Literal['no_candidate_sessions', 'no_eligible_people', 'capac
 
 QuotaProrationStatus = Literal['full', 'prorated', 'zero', 'fixed']
 QuotaExcludedDateReason = Literal['outside_planned_period', 'not_a_member', 'out_of_scope', 'rotation_away', 'off_duty',
-                                  'leave', 'rotation_calendar_closed', 'calendar_closed']
+                                  'leave', 'rotation_calendar_closed', 'calendar_closed', 'workload_relief']
 
 
 class QuotaExcludedDate(Schema):
@@ -9433,6 +9613,16 @@ class SeriesTimeOverride(Schema):
 
 
 class DutySeriesDefinition(SeriesDefinition):
+    excluded_date_set_ids: list[ID] = Field(default_factory=list, max_length=100, exclude_if=lambda value: not value)
+    suspend_default_date_set_ids: list[ID] = Field(default_factory=list, max_length=100, exclude_if=lambda value: not value)
+
+    @field_validator('excluded_date_set_ids', 'suspend_default_date_set_ids')
+    @classmethod
+    def distinct_sets(cls, value):
+        if len(value) != len(set(value)):
+            raise ValueError('Choose each date set only once per effect')
+        return value
+
     time_overrides: dict[Annotated[str, StringConstraints(pattern=r'^[0-9]{4}-[0-9]{2}-[0-9]{2}$')],
                          SeriesTimeOverride] = Field(default_factory=dict, max_length=366, exclude_if=lambda value: not value)
 
@@ -9664,6 +9854,7 @@ class SeriesTimeIssue(Schema):
 
 class SeriesPreviewOccurrence(InstantInterval):
     occurrence_on: date
+    defaults_suspended: bool = Field(default=False, exclude_if=lambda value: not value)
 
 
 class SeriesOverlapPreview(Schema):
@@ -9779,6 +9970,57 @@ class ProgrammeEligibilityInput(Schema):
         if len(set(self.person_ids)) != len(self.person_ids) or len(set(self.service_ids)) != len(self.service_ids):
             raise ValueError("People and services must be unique")
         return self
+
+
+class OpeningReconcile(Schema):
+    """One shared calendar rule across the draft, in local occurrence dates [from_on, until_on)."""
+    workspace_id: ID
+    calendar_id: ID
+    date_set_id: ID
+    from_on: date
+    until_on: date
+    reason: Reason
+
+
+class OpeningParticipant(Schema):
+    person_id: ID
+    source: str | None
+    fixed: bool
+
+
+class OpeningImpact(Schema):
+    shift_id: ID | None
+    series_id: ID | None
+    occurrence_on: date | None
+    calendar_id: ID
+    date_set_id: ID
+    start: datetime
+    end: datetime
+    action: Literal['close', 'reopen', 'review', 'unchanged']
+    reasons: list[Literal['ASSIGNMENT_FIXED', 'ASSIGNMENT_LOCKED', 'SERIES_MODIFIED', 'SERIES_LINEAGE_UNKNOWN',
+                          'SERIES_CHANGED', 'OTHER_CLOSURE', 'APPROVAL', 'EXCEPTION', 'CLOSURE_DISALLOWED_BY_POLICY',
+                          'REOPEN_UNSAFE', 'CALENDAR_CLOSED']]
+    participants: list[OpeningParticipant]
+
+
+class OpeningCounts(Schema):
+    closed_count: int
+    reopened_count: int
+    review_count: int
+
+
+class OpeningPreview(Schema):
+    preview: Literal[True]
+    committed: Literal[False]
+    source_revision: int
+    source_fingerprint: str
+    opening_impact: list[OpeningImpact]
+    counts: OpeningCounts
+    validation: dict[str, Any]
+
+
+class OpeningResult(OpeningCounts):
+    opening_impact: list[OpeningImpact]
 
 
 class SeriesReconcile(Schema):
@@ -10096,16 +10338,32 @@ class PlatformFirstAdmin(Schema):
     email: Email
 
 
+OrganisationTimezone = Annotated[str, StringConstraints(min_length=1, max_length=80), AfterValidator(valid_timezone)]
+
+
+class NewOrganisationTimezone(Schema):
+    value: OrganisationTimezone
+    locked: bool
+
+
 class PlatformOrganisationCreate(Schema):
     """A new organisation with its first department and administrator. The caller chooses the id, so a repeated
     request finds the organisation it already made."""
     id: ID
     name: Annotated[Name, StringConstraints(strip_whitespace=True)]
-    timezone: Annotated[str, StringConstraints(min_length=1, max_length=80), AfterValidator(valid_timezone)]
+    timezone: OrganisationTimezone | None = Field(default_factory=lambda: None, exclude_if=lambda value: value is None)
     week_start: int = Field(ge=0, le=6, strict=True)
     department_name: Annotated[Name, StringConstraints(strip_whitespace=True)]
     first_admin: PlatformFirstAdmin
     reason: Reason
+
+    @field_validator("timezone", mode="before", json_schema_input_type=OrganisationTimezone)
+    @classmethod
+    def supplied_timezone(cls, value):
+        # Only an omitted field inherits. Legacy clients must still send an IANA name when supplying it.
+        if value is None:
+            raise ValueError("Omit the time zone to use the installation default")
+        return value
 
 
 class PlatformOrganisationAdmin(Schema):
@@ -10133,6 +10391,7 @@ class PlatformOrganisation(Schema):
 
 class PlatformOrganisationList(Schema):
     organisations: list[PlatformOrganisation]
+    creation_timezone: NewOrganisationTimezone
     total: int
     next_cursor: str | None = None
 
@@ -10162,6 +10421,45 @@ class PlatformOrganisationDetail(Schema):
     events: list[PlatformOrganisationEvent]
     # Who may be the first administrator of a department added here (department.create). None: none can be added here.
     department_admins: list[PlatformDepartmentAdmin] | None
+
+
+class PlatformSubscription(Schema):
+    """The saved agreement, independent of subsequent catalogue edits."""
+    id: ID
+    revision: int = Field(strict=True, ge=1)
+    plan_id: ID
+    interval: PlanInterval
+    started_on: date
+    trial_ends_on: date | None
+    activated_on: date | None
+    ends_on: date | None
+
+
+class PlatformQuota(Schema):
+    """Remaining quota excludes pause and other access restrictions. Null means unbounded."""
+    used: int = Field(strict=True, ge=0)
+    limit: PlanCount | None
+    remaining: int | None = Field(strict=True, ge=0)
+
+
+class PlatformQuotaUsage(Schema):
+    people: PlatformQuota
+    departments: PlatformQuota
+    solver_jobs: PlatformQuota
+    ai_jobs: PlatformQuota
+    api_jobs: PlatformQuota
+
+
+class PlatformEntitlements(Schema):
+    """People and departments count today. Job periods use local dates with an exclusive end."""
+    organisation_id: ID
+    paused: bool
+    today: date
+    status: SubscriptionStatus
+    subscription: PlatformSubscription | None
+    job_period_starts_on: date
+    job_period_ends_on: date
+    usage: PlatformQuotaUsage
 
 
 class PlatformOrganisationChanged(Schema):

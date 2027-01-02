@@ -2,7 +2,7 @@
 
 from copy import deepcopy
 
-from sqlalchemy import exists, select, update
+from sqlalchemy import select, update
 
 from apps.api import models as m
 from apps.api.db import transaction

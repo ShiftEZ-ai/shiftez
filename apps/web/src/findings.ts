@@ -150,7 +150,16 @@ function refusedWords(message:string,details:unknown):string{
 export type Leave={type:string;starts_on:string;ends_on:string;note?:string};
 export const LEAVE_DISPLAY_CHOICES=[{value:'none',label:'Hidden: only “on leave or away”'},{value:'type',label:'Type and dates'},{value:'details',label:'Type, dates and note'}];
 let leaveDisplay='type',leaveViewer='';
-export const setLeaveDisplay=(value:unknown,viewer?:string|null)=>{leaveDisplay=typeof value==='string'?value:'type';leaveViewer=viewer||'';};
+let leaveReads=new AbortController();
+/** A pending read cannot outlive a change of disclosure, even when the setting changes back. */
+export const leaveDisplaySignal=()=>leaveReads.signal;
+export const setLeaveDisplay=(value:unknown,viewer?:string|null)=>{
+  const display=typeof value==='string'?value:'type';
+  leaveViewer=viewer||'';
+  if(display===leaveDisplay)return;
+  const old=leaveReads;
+  leaveDisplay=display;leaveReads=new AbortController();old.abort();
+};
 /** The department's active leave types (GET /api/leave-types, every role), for the Type picker and colours. */
 let leaveTypeList:Row[]=[];
 let leaveTypesError:unknown=null;

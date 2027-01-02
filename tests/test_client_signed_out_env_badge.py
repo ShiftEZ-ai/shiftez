@@ -156,6 +156,7 @@ const root = document.createElement('div');
 document.body.append(root);
 
 let me = null;
+const signupPolicy = async () => null;
 let signinChoice = '';
 const takeSigninError = () => '', takePasswordSet = () => false;
 const SIGNED_OUT = {{ORGANISATION_PAUSED: 'paused'}};

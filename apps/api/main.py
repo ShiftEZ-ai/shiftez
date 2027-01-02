@@ -6917,7 +6917,7 @@ def create_app(settings: Settings | None = None, engine=None):
         else ""
     )
 
-    async def index(request: Request | None = None):
+    async def index(request: Request | None = None, *, verification: bool = False):
         selected_v2 = False
         dynamic_selection = False
         if (
@@ -6971,10 +6971,13 @@ def create_app(settings: Settings | None = None, engine=None):
                 request.state.session_authenticated = False
         require(await background_io((web / "index.html").is_file), "WEB_NOT_BUILT",
                 "Run the frontend build script before opening the application", 503)
-        if not legacy_prefix_meta:
+        if not legacy_prefix_meta and not verification:
             response = IndependentFileResponse(web / "index.html")
         else:
             page = await background_io((web / "index.html").read_text, "utf-8")
+            if verification:
+                # Even the HTML preload scanner must wait for startup.js to discard the fragment.
+                page = re.sub(r'<link\b[^>]*\bhref="/api/[^"]*"[^>]*>', "", page)
             response = Response(
                 page.replace("</head>", legacy_prefix_meta + "</head>", 1),
                 media_type="text/html",
@@ -6994,6 +6997,11 @@ def create_app(settings: Settings | None = None, engine=None):
             response.delete_cookie(oidc_logout_cookie, path="/", secure=secure, httponly=True, samesite="lax")
             return response
         return await index(request)
+
+    @app.get("/signup")
+    @app.get("/verify-email")
+    async def public_signup_page(request: Request):
+        return await index(verification=request.url.path == "/verify-email")
 
     @app.get("/n/{token}")
     @app.get("/invite/{token}")

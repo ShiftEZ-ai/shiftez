@@ -608,13 +608,27 @@ export function openPicker(anchor: HTMLElement, host: HTMLElement, cfg: PickerCo
   return () => close(false);
 }
 
+// Search-only terms stay off the DOM. A cloned list can borrow its form's index when opened.
+type OptionKeywords = (option: HTMLOptionElement) => string | undefined;
+const selectTerms = new WeakMap<HTMLSelectElement, OptionKeywords>();
+export function selectKeywords(select: HTMLSelectElement, keywords: OptionKeywords) {
+  selectTerms.set(select, keywords);
+}
+
 /** Options of a native <select> as choices (the select stays the one place the value lives). */
 function choicesOf(select: HTMLSelectElement): Choice[] {
   const out: Choice[] = [];
-  for (const node of select.children) {
+  const keywords = selectTerms.get(select);
+  const add = (o: HTMLOptionElement, group?: string, off = false) => {
+    if (o.hidden || o.dataset.searchOnly !== undefined) return;
     // A flat option carries its group and that group's place itself (dom.ts select: a person's rank).
-    const add = (o: HTMLOptionElement, group?: string, off = false) => { if (!o.hidden && o.dataset.searchOnly === undefined) out.push({value: o.value, label: o.textContent || o.value, group: group ?? o.dataset.group,
-      ...(o.dataset.groupOrder === undefined ? {} : {groupOrder: Number(o.dataset.groupOrder)}), hint: o.dataset.hint, divider: o.dataset.divider !== undefined, disabled: o.disabled || off}); };
+    out.push({
+      value: o.value, label: o.textContent || o.value, group: group ?? o.dataset.group,
+      groupOrder: o.dataset.groupOrder === undefined ? undefined : Number(o.dataset.groupOrder),
+      hint: o.dataset.hint, keywords: keywords?.(o), divider: o.dataset.divider !== undefined, disabled: o.disabled || off,
+    });
+  };
+  for (const node of select.children) {
     if (node instanceof HTMLOptionElement) add(node);
     else if (node instanceof HTMLOptGroupElement) for (const o of node.children) add(o as HTMLOptionElement, node.label, node.disabled);
   }

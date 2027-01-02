@@ -1841,6 +1841,35 @@ def test_new_request_disabled_send_explains_missing_kind(browser, live_server, h
         context.close()
 
 
+def test_new_request_kind_picker_has_one_reading_column_on_small_phones(
+    browser, live_server, h
+):
+    """The first decision stays scannable when a phone is narrower than the two-column
+    tablet layout."""
+    context, page = sign_in(browser, live_server, 'staff', PHONE, route='requests')
+    try:
+        page.locator('#main .empty-state').get_by_role(
+            'button', name='New request', exact=True
+        ).click()
+        picker = page.get_by_role('dialog', name='New request').locator(
+            '.request-kinds'
+        )
+        options = picker.locator('.request-kind')
+        expect(options.first).to_be_visible()
+        boxes = options.evaluate_all(
+            'options => options.map(option => option.getBoundingClientRect().toJSON())'
+        )
+        assert len(boxes) > 1
+        for box in boxes:
+            assert box['height'] >= 44
+            assert box['left'] == boxes[0]['left']
+            assert box['right'] == boxes[0]['right']
+        for above, below in zip(boxes, boxes[1:], strict=False):
+            assert above['bottom'] <= below['top']
+    finally:
+        context.close()
+
+
 def test_saving_new_request_updates_in_place_without_loading_wipe_or_triple_read(browser, live_server, h):
     """W-12: sending a request on desktop updates the Requests list in place without dropping back to
     'Loading Requests…' and performs at most one /api/requests/all refresh read after the save."""

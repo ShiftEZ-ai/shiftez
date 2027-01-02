@@ -1,7 +1,7 @@
 /** The same evidence and labels for the live comparison and the offline file. */
 import {brand} from './brand.js';
 import {el,formatDay,formatTime,departmentTimeZone,type Child} from './dom.js';
-import {wbIcon} from './wb_icons.js';
+import {wbIcon} from './icons.js';
 import {lastIncludedDate} from './date_picker.js';
 import type * as api from './scoreCheckApi.js';
 

@@ -150,6 +150,20 @@ def test_scope_metadata_contains_only_registered_reference_kinds_and_readable_te
     assert 'people' in search.registry()['programmes']['reference_kinds']
 
 
+def test_workspace_search_keeps_period_continuity_metadata_out_of_text_matches():
+    searchable = dict(name='October rota', status='draft', origin='planner', submitted_fingerprint='submitted-123',
+                      urgency='routine', urgency_reason='Cover needed', archive_reason='Replaced')
+    metadata = dict(lane='what_if', context_stale_reason='Changed baseline',
+                    baseline_fingerprint='baseline-456', solver_contract_version='solver-v2')
+    row = searchable | metadata
+    options = s.SearchOptions(scope='self', match='exact')
+    assert search.registry()['workspaces']['text_fields'] == list(searchable)
+    for term in searchable.values():
+        assert search.projected_matches(row, 'workspaces', term, options, {})
+    for term in metadata.values():
+        assert not search.projected_matches(row, 'workspaces', term, options, {})
+
+
 def test_shared_collection_pager_filters_before_total_and_page(db_actor):
     from apps.api.services.bulk_selection import rows
     db, actor = db_actor

@@ -178,7 +178,15 @@ def test_settings_that_look_alike_are_kept_apart(engine, one, other):
     assert used[0] is used[2] is not False and used[1] is not used[0]
 
 
-@pytest.mark.parametrize('value', [(1, [2]), ([],), [], {}, object(), lambda: 1, json.JSONEncoder().encode], ids=str)
+@pytest.mark.parametrize('value', [
+    pytest.param((1, [2]), id='tuple_with_list'),
+    pytest.param(([],), id='single_list_tuple'),
+    pytest.param([], id='list'),
+    pytest.param({}, id='dict'),
+    pytest.param(object(), id='object'),
+    pytest.param(lambda: 1, id='lambda'),
+    pytest.param(json.JSONEncoder().encode, id='bound_method'),
+])
 def test_a_setting_that_can_change_or_end_is_not_shared(engine, value):
     used, _ = engine()
     used.dialect.a_setting = value

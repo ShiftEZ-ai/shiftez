@@ -871,6 +871,12 @@ def _snapshot_update_targets(execution, query, mapper, parameter_rows):
     return [(by_key[key], params) for key, params in zip(keys, parameter_rows) if key in by_key]
 
 
+def ensure_savepoint_parent(connection):
+    """SQLite legacy mode can release a first SAVEPOINT as a commit after a read."""
+    if connection.dialect.name == 'sqlite' and not connection.connection.driver_connection.in_transaction:
+        connection.exec_driver_sql('BEGIN')
+
+
 @event.listens_for(Session, 'do_orm_execute', retval=True)
 def stamp_snapshot_input_statement(execution):
     """Session DML bypasses before_flush; direct Connection DML is guarded in CI.
@@ -927,8 +933,7 @@ def stamp_snapshot_input_statement(execution):
             # Session.begin_nested() flushes even under no_autoflush. Protect
             # only the SQL batch and apply its ORM effects once it succeeds.
             connection = session.connection()
-            if connection.dialect.name == 'sqlite' and not connection.connection.driver_connection.in_transaction:
-                session.execute(text('BEGIN'))
+            ensure_savepoint_parent(connection)
             with connection.begin_nested():
                 result = _snapshot_batch(execution, spec, ids, updated)
         else:
@@ -2136,15 +2141,20 @@ def _set_organisation(connection, organisation_id):
         raise OrganisationContextError("The connection already carries another organisation")
 
 
-def bind_organisation(db, organisation_id):
-    """Fix the session's organisation for row security. The current transaction and each one the session begins
-    after a commit or rollback set it locally, so a pooled connection never carries it into its next checkout."""
+def require_organisation_id(organisation_id):
+    """Only the canonical stored UUID can identify an organisation or its file prefix."""
     try:
         valid = isinstance(organisation_id, str) and str(uuid.UUID(organisation_id)) == organisation_id
     except ValueError:
         valid = False
     if not valid:
         raise OrganisationContextError("The organisation context must be one stored organisation id")
+
+
+def bind_organisation(db, organisation_id):
+    """Fix the session's organisation for row security. The current transaction and each one the session begins
+    after a commit or rollback set it locally, so a pooled connection never carries it into its next checkout."""
+    require_organisation_id(organisation_id)
     bound = db.info.get("rota_organisation_id")
     if bound not in (None, organisation_id):
         raise OrganisationContextError("This unit of work is already bound to another organisation")

@@ -164,7 +164,9 @@ export function peoplePickerScope(workspace?: string, localChoices?: (day?: stri
       if (load.signal.aborted) return;
       choices = loaded.sort(byLabel);
       choiceById = new Map(choices.map(choice => [choice.value, choice]));
-      buildTemplate();
+      // A new session may change dates without ever adding a participant.
+      if (fields.size) buildTemplate();
+      else optionsTemplate = null;
       retained = fresh;
       sharing = page.sharing;
       state = 'ready';
@@ -224,6 +226,7 @@ export function peoplePickerScope(workspace?: string, localChoices?: (day?: stri
         const before = field.input.value;
         const nameBefore = field.input.selectedOptions[0]?.label;
         const selected = current;
+        if (!optionsTemplate) buildTemplate();
         if (optionsTemplate) {
           const frag = optionsTemplate.cloneNode(true) as DocumentFragment;
           const hasBlank = choiceById.has('');

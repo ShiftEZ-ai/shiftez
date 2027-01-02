@@ -17,8 +17,9 @@ from .test_organisation_isolation import OTHER, create_sibling_department, tenan
 from .test_postgres_roles import runtime  # noqa: F401 (the production-shaped role harness)
 
 REASON = "Synthetic billing change"
-PLAN = {"name": "Synthetic plan", "currency": "SAR", "interval": "month", "price_minor": 50000,
-        "person_price_minor": 1500, "trial_days": 14, "limits": {"people": 50, "departments": 5}, "available": True}
+PLAN_WITHOUT_LIMITS = {"name": "Synthetic plan", "currency": "SAR", "interval": "month", "price_minor": 50000,
+                       "person_price_minor": 1500, "trial_days": 14, "available": True}
+PLAN = {**PLAN_WITHOUT_LIMITS, "limits": {"people": 50, "departments": 5}}
 
 
 def save_plan(h, target=None, revision=None, status=200, **changes):
@@ -234,6 +235,38 @@ def test_a_plan_smaller_than_the_organisation_is_refused(h):
     refused = choose(h, small, status=409)
     assert refused["code"] == "PLAN_TOO_SMALL" and f"has {people(h)}" in refused["message"]
     assert h.get("billing", "/api/billing")["status"] == "none"
+
+
+@pytest.mark.parametrize("change, expected", [
+    ({}, {"people": None, "departments": None, "solver_jobs": 12, "ai_jobs": 8, "api_jobs": 30}),
+    ({"limits": {"people": 60}}, {"people": 60, "departments": None, "solver_jobs": 12, "ai_jobs": 8, "api_jobs": 30}),
+    ({"limits": {"ai_jobs": None, "api_jobs": 40}},
+     {"people": None, "departments": None, "solver_jobs": 12, "ai_jobs": None, "api_jobs": 40}),
+])
+def test_plan_edits_keep_omitted_job_quotas_for_future_agreements(h, change, expected):
+    limits = {**PLAN["limits"], "solver_jobs": 12, "ai_jobs": 8, "api_jobs": 30}
+    plan = save_plan(h, limits=limits)
+    agreed = choose(h, plan, trial=True)["subscription"]
+    payload = {**PLAN_WITHOUT_LIMITS, **change, "description": "Revised", "reason": REASON}
+    reply = h.command("operator", "billing.plan.save", payload, plan["id"], plan["revision"])
+    edited = reply["record"]
+    assert reply["previous"] == plan
+    assert edited == {**plan, "revision": plan["revision"] + 1, "description": "Revised", "limits": expected}
+    assert save_plan(h, plan["id"], plan["revision"], status=409)["code"] == "STALE_REVISION"
+    seen = h.get("billing", "/api/billing")
+    assert seen["plans"] == [edited] and seen["subscription"] == agreed
+    renewed = choose(h, edited, trial=True)["subscription"]
+    assert renewed["terms"]["limits"] == expected
+    undo = {key: value for key, value in reply["previous"].items() if key not in ("id", "revision")}
+    restored = save_plan(h, edited["id"], edited["revision"], **undo)
+    assert restored == {**plan, "revision": edited["revision"] + 1}
+    assert h.get("billing", "/api/billing")["subscription"] == renewed
+
+
+def test_new_plans_without_limits_default_to_unlimited(h):
+    reply = h.command("operator", "billing.plan.save", {**PLAN_WITHOUT_LIMITS, "reason": REASON})
+    assert reply["previous"] is None
+    assert reply["record"]["limits"] == dict.fromkeys(s.PlanLimitValues.model_fields)
 
 
 def test_nobody_agrees_to_a_price_they_did_not_see(h):

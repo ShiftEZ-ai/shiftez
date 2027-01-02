@@ -7,7 +7,7 @@ import pytest
 
 from apps.api import models as m
 from apps.api.db import transaction
-from .test_browser import browser, live_server, sign_in, navigate  # noqa: F401
+from .test_browser import browser, live_server, sign_in, navigate, pause_clock  # noqa: F401
 from .test_mailboxes import CLIENT, TENANT, mailbox, tokens  # noqa: F401
 
 pytestmark = pytest.mark.browser
@@ -28,10 +28,19 @@ def test_admin_sets_up_the_department_address_and_undoes_it(browser, live_server
     try:
         navigate(page, 'configuration/email')
         page.get_by_label('Send from the department address', exact=True).check()
+        # Correct the first problem and move on before Save's deferred validation focus runs.
+        pause_clock(page)
         page.get_by_role('button', name='Save settings').click()
         expect(page.get_by_role('dialog')).to_have_count(0)  # the address is missing: said on its field, nothing sent
-        page.get_by_label('Sender address', exact=True).fill('rota@example.test')
-        page.get_by_label('Mail server username', exact=True).fill('synthetic-user')
+        address = page.get_by_label('Sender address', exact=True)
+        expect(address).to_have_attribute('aria-invalid', 'true')
+        address.fill('rota@example.test')
+        username = page.get_by_label('Mail server username', exact=True)
+        username.focus()
+        page.clock.run_for(1)
+        page.clock.resume()
+        page.keyboard.insert_text('synthetic-user')
+        assert (address.input_value(), username.input_value()) == ('rota@example.test', 'synthetic-user')
         expect(page.get_by_text('password is not set on this server')).to_be_visible()
         assert page.locator('.config-pane input[type=password]').count() == 0, 'a deployment secret has no field'
         page.get_by_role('button', name='Save settings').click()

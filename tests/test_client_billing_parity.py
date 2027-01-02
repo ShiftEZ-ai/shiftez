@@ -2,6 +2,8 @@
 import json
 import subprocess
 
+import pytest
+
 from tests.test_client_agent_access import AGENT_DOM
 
 
@@ -9,6 +11,50 @@ def _run_node(script: str) -> dict:
     done = subprocess.run(['node', '--input-type=module', '-e', script], capture_output=True, text=True, timeout=30)
     assert done.returncode == 0, f'stdout:\n{done.stdout}\nstderr:\n{done.stderr}'
     return json.loads(done.stdout.strip().splitlines()[-1])
+
+
+@pytest.mark.parametrize('limits,edit_growth', [
+    ({'people': 12, 'departments': 3, 'solver_jobs': 7, 'ai_jobs': 11, 'api_jobs': 101}, False),
+    ({'people': None, 'solver_jobs': None, 'ai_jobs': None, 'api_jobs': None}, False),
+    ({'departments': 4, 'api_jobs': 19, 'future_limit': 27}, False),
+    ({'people': 12, 'departments': 3}, False),
+    ({'people': 12, 'departments': 3, 'solver_jobs': 7, 'ai_jobs': None, 'api_jobs': 101}, True),
+])
+def test_plan_save_changes_only_edited_limits(client_modules, limits, edit_growth):
+    plan = {'name': 'Synthetic', 'description': 'Original', 'currency': 'KWD', 'interval': 'year',
+            'price_minor': 12345, 'person_price_minor': 123, 'trial_days': 7, 'available': True, 'limits': limits}
+    script = AGENT_DOM + f"""
+const {{plansPage}} = await import({json.dumps((client_modules / 'billing.js').as_uri())});
+const plan = {{...{json.dumps(plan)}, id:'synthetic', revision:4}};
+const editGrowth = {json.dumps(edit_growth)};
+""" + r"""
+const sent = Promise.withResolvers();
+globalThis.fetch = async (url, init) => {
+  if (url.endsWith('/api/commands')) {
+    sent.resolve(JSON.parse(init.body));
+    return json({previous:plan, record:{...plan, revision:5}});
+  }
+  return json(url.endsWith('/api/billing/plans') ? {plans:[plan]} : {settings:null});
+};
+await plansPage(document.body, () => true);
+document.querySelectorAll('button').find(b => b.getAttribute('aria-label') === 'Edit Synthetic').click();
+const form = document.querySelector('dialog').querySelector('form');
+const input = name => form.querySelectorAll('input').find(i => i.getAttribute('name') === name);
+input('Description').value = 'Revised';
+if (editGrowth) {
+  input('Most active people').value = '65';
+  input('Most departments').value = '';
+}
+form.querySelector('textarea').value = '  Updated description  ';
+form.dispatchEvent(new Event('submit', {cancelable:true}));
+console.log(JSON.stringify(await sent.promise));
+process.exit(0);
+"""
+    expected = {**limits, 'people': 65, 'departments': None} if edit_growth else limits
+    assert _run_node(script) == {
+        'kind': 'billing.plan.save', 'target_id': 'synthetic', 'expected_revision': 4,
+        'payload': {**plan, 'description': 'Revised', 'limits': expected, 'reason': 'Updated description'},
+    }
 
 
 def test_billing_proration_and_lifecycle_recovery_controls(client_modules):

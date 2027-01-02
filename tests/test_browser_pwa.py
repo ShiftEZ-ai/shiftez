@@ -22,7 +22,8 @@ from apps.api.db import transaction
 from packages.contracts import schemas as s
 from .test_browser import reads_settled, browser, live_server, sign_in, navigate, open_config, expect_loaded, route_fetch, holding  # noqa: F401
 
-pytestmark = pytest.mark.browser
+# The shell reports alerts as denied, and the settings then show other controls.
+pytestmark = [pytest.mark.browser, pytest.mark.full_browser]
 PHONE = {'width': 390, 'height': 844}
 IPHONE_SAFARI = ('Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) '
                  'Version/18.0 Mobile/15E148 Safari/604.1')

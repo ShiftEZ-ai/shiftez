@@ -15,7 +15,7 @@ from apps.api.errors import require
 from apps.api.serialization import record, records_many
 from packages.contracts import schemas as s
 from .audit_log import erased_people
-from .common import expected, history, scoped, bump_inputs
+from .common import EMAIL_ADAPTER, expected, history, scoped, bump_inputs
 
 LEGACY_FIELDS = frozenset(row['legacy_field'] for row in s.DEFAULT_CONTACT_TYPES)
 
@@ -109,7 +109,7 @@ def dial_target(typ, value):
         return None
     if action == 'email':
         try:
-            TypeAdapter(s.Email).validate_python(value)
+            EMAIL_ADAPTER.validate_python(value)
         except ValidationError:
             return None
         return 'mailto:' + quote(value, safe='@.+-_')

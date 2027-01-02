@@ -72,6 +72,22 @@ def queued_file(h, *, file_name='private-staff.csv', content=None):
         return configured, batch.id, source.id, job['id']
 
 
+def assert_terminal(db, h, job_id, action, outcome, reason, detail=None):
+    job = db.get(m.ScoreCheckExtractionJob, job_id)
+    event, = db.scalars(select(m.AuditEvent).where(m.AuditEvent.target_id == job_id))
+    assert event.department_id == job.department_id == h.seed['department_id']
+    assert event.organisation_id == h.seed['organisation_id']
+    assert event.actor_id == job.requested_by
+    assert event.target_type == 'score_check_job'
+    assert event.correlation_id == event.request_id == event.trace_id == job_id
+    assert event.schema_version == 1 and event.created_at is not None
+    assert event.before_summary is event.after_summary is None
+    assert event.ip_address is event.user_agent is None
+    assert (event.action, event.outcome, event.reason) == (action, outcome, reason)
+    assert event.detail == (detail or {})
+    return event
+
+
 def test_provider_defaults_permissions_encryption_and_safe_projections(h):
     saved = profile(h)
     assert saved['enabled'] is False and saved['is_default'] is False and saved['key_set'] is True
@@ -276,6 +292,7 @@ def test_global_ai_switch_defaults_off_and_preserves_profile_configuration(h, mo
     with transaction(h.app.state.engine) as db:
         stored = db.get(m.ScoreCheckExtractionJob, job['id'])
         assert stored.state == 'failed' and stored.error_code == 'SCORE_AI_DISABLED'
+        assert_terminal(db, h, stored.id, 'provider_test.denied', 'denied', 'AI reading disabled')
         assert stored.result['ok'] is False and 'message' in stored.result
         assert db.get(m.AiProviderProfile, saved['id']).enabled is True
         assert db.scalar(select(m.AiCall.id)) is None
@@ -334,6 +351,7 @@ def test_connection_test_is_queued_and_every_attempt_is_committed_before_remote_
     with transaction(h.app.state.engine) as db:
         stored = db.get(m.ScoreCheckExtractionJob, job['id'])
         assert stored.state == 'completed' and stored.result == {'ok': True, 'message': 'Connection successful.'}
+        assert_terminal(db, h, stored.id, 'provider_test.completed', 'success', 'Connection test completed')
         call = db.scalar(select(m.AiCall))
         assert call.result == 'valid' and call.input_tokens == 2 and call.completed_at is not None
         assert SECRET not in json.dumps(ai.recent_calls(db, actor(h, db)))
@@ -363,8 +381,14 @@ def test_extraction_keeps_content_private_and_validates_before_persisting(h, mon
         source, job = db.get(m.ImportSource, source_id), db.get(m.ScoreCheckExtractionJob, job_id)
         assert source.extraction['assignments'][0]['person'] == 'Fictional Private Staff'
         assert job.state == 'completed' and job.result == {'assignments': 1, 'unparsed': 0}
+        assert_terminal(db, h, job.id, 'score_extraction.completed', 'success', 'File reading completed',
+                        {'assignments': 1, 'unparsed': 0})
         public = json.dumps({'job': ai.job_record(job), 'calls': ai.recent_calls(db, actor(h, db))})
         assert 'Fictional Private Staff' not in public and file_name not in public and SECRET not in public
+    shown, = [item for item in h.get('auditor', '/api/audit?group=rotas')['events'] if item['target_id'] == job_id]
+    assert shown['detail'] == {'assignments': 1, 'unparsed': 0}
+    for marker in ('Fictional Private Staff', file_name, SECRET, 'Synthetic group', 'synthetic-model', source_id):
+        assert marker not in json.dumps(shown)
 
 
 @pytest.mark.parametrize('revoke', ['access', 'profile', 'revision', 'consent'])
@@ -386,6 +410,9 @@ def test_current_access_profile_and_consent_are_rechecked_before_remote_call(h, 
     with transaction(h.app.state.engine) as db:
         assert db.get(m.ScoreCheckExtractionJob, job_id).state == 'failed'
         assert db.get(m.ImportSource, source_id).status == 'failed'
+        reasons = {'access': 'Access revoked', 'profile': 'Provider disabled',
+                   'revision': 'Provider settings changed', 'consent': 'Consent missing'}
+        assert_terminal(db, h, job_id, 'score_extraction.denied', 'denied', reasons[revoke])
         assert db.scalar(select(m.AiCall.id)) is None
 
 
@@ -497,6 +524,7 @@ def test_discard_during_reading_does_not_reopen_import_or_persist_reply(h, monke
     with transaction(h.app.state.engine) as db:
         assert db.get(m.ScoreCheckExtractionJob, job_id).error_code == 'SCORE_SOURCE_CHANGED'
         assert db.get(m.ScoreCheckImportBatch, batch_id).status == 'discarded'
+        assert_terminal(db, h, job_id, 'score_extraction.denied', 'denied', 'Source changed')
         assert db.get(m.ImportSource, source_id).extraction is None
 
 
@@ -517,6 +545,7 @@ def test_expired_lease_after_reserved_call_never_repeats_paid_request(h, monkeyp
     with transaction(h.app.state.engine) as db:
         job = db.get(m.ScoreCheckExtractionJob, job_id)
         assert job.state == 'failed' and job.error_code == 'SCORE_PROVIDER_INTERRUPTED'
+        assert_terminal(db, h, job_id, 'score_extraction.failed', 'failure', 'Provider attempt interrupted')
         assert db.get(m.ImportSource, source_id).status == 'failed'
         calls = list(db.scalars(select(m.AiCall)))
         assert len(calls) == 1 and calls[0].result == 'error'
@@ -559,6 +588,7 @@ def test_failed_provider_messages_never_enter_job_or_audit(h, monkeypatch, caplo
     with transaction(h.app.state.engine) as db:
         job = db.get(m.ScoreCheckExtractionJob, job_id)
         assert job.error_code == 'SCORE_EXTRACTION_FAILED' and job.result == {}
+        assert_terminal(db, h, job.id, 'score_extraction.failed', 'failure', 'File reading failed')
     assert SECRET not in caplog.text and 'Fictional Private Staff' not in caplog.text
 
 
@@ -707,9 +737,96 @@ def test_ai_quota_rechecked_before_worker_claim_and_next_connection_test(h):
         claim = worker.claim_job(db, h.seed['organisation_id'])
         assert claim['failure_log'] == {'job_id': second['id'], 'error_code': 'ENTITLEMENT_QUOTA_EXCEEDED'}
         assert db.get(m.ScoreCheckExtractionJob, second['id']).state == 'failed'
+        assert_terminal(db, h, second['id'], 'provider_test.denied', 'denied', 'Job quota exceeded',
+                        {'error_code': 'ENTITLEMENT_QUOTA_EXCEEDED'})
         assert db.scalar(select(m.AiCall.id)) is None
     with pytest.raises(Problem) as denied:
         queue()
     assert (denied.value.status, denied.value.code) == (429, 'ENTITLEMENT_QUOTA_EXCEEDED')
     assert denied.value.details['used'] == 1
     assert h.get('billing', '/api/billing/usage')['by_kind_status'] == {'score_check': {'completed': 1}}
+
+
+def test_provider_failure_keeps_arbitrary_codes_and_attempt_data_out_of_readers(h, monkeypatch):
+    saved = profile(h, enabled=True)
+    enable(h)
+    job_id = command(h, 'ai_provider.test', {'reason': 'Private note'}, saved['id'], saved['revision'])['job']['id']
+    private_code = 'ENTITLEMENT_PRIVATE_PROVIDER_CODE'
+
+    def remote(profile, *, settings, audit):
+        for attempt in (1, 2):
+            audit({'attempt': attempt, 'kind': profile.kind, 'model': profile.model, 'result': 'started'})
+            audit({'attempt': attempt, 'result': 'invalid', 'error_code': 'PRIVATE_ATTEMPT_CODE'})
+        raise Problem(409, private_code, SECRET)
+
+    monkeypatch.setattr(provider, 'test_connection', remote)
+    assert worker.process_one(h.app.state.engine, h.settings)
+    assert not worker.process_one(h.app.state.engine, h.settings)
+    with transaction(h.app.state.engine) as db:
+        assert db.get(m.ScoreCheckExtractionJob, job_id).error_code == private_code
+        assert sorted(db.scalars(select(m.AiCall.attempt).where(m.AiCall.job_id == job_id))) == [1, 2]
+        event = assert_terminal(db, h, job_id, 'provider_test.failed', 'failure', 'Connection test failed')
+    page = h.get('auditor', '/api/audit?group=config')['events']
+    shown, = [item for item in page if item['id'] == event.id]
+    assert shown['detail'] == {} and shown['outcome'] == 'failure'
+    client = h.client('auditor')
+    lines = client.get('/api/audit.jsonl?group=config').text.splitlines()
+    exported, = [line for line in lines if json.loads(line)['id'] == event.id]
+    csv = client.get('/api/audit.csv?group=config').text
+    for view in (json.dumps(shown), exported, csv):
+        assert 'Connection test failed' in view
+        for marker in (SECRET, 'Private note', private_code, 'PRIVATE_ATTEMPT_CODE',
+                       'synthetic-model', 'Synthetic provider', 'https://example.com', saved['id']):
+            assert marker not in view
+
+
+def test_expired_unattempted_reading_is_reclaimed_without_a_terminal_event(h):
+    _profile, _batch, _source, job_id = queued_file(h)
+    with transaction(h.app.state.engine, write=True) as db:
+        job = db.get(m.ScoreCheckExtractionJob, job_id)
+        job.state, job.claim_token = 'running', m.uid()
+        old_token = job.claim_token
+        job.lease_expires_at = m.now() - timedelta(seconds=1)
+    with transaction(h.app.state.engine, write=True) as db:
+        claim = worker.claim_job(db, h.seed['organisation_id'])
+        assert claim['id'] == job_id and claim['token'] != old_token
+        assert db.get(m.ScoreCheckExtractionJob, job_id).state == 'running'
+        assert db.scalar(select(m.AuditEvent.id).where(m.AuditEvent.target_id == job_id)) is None
+        assert db.scalar(select(m.AiCall.id)) is None
+
+
+def test_finish_retry_rolls_back_the_event_and_job_without_replaying_a_paid_attempt(h, monkeypatch):
+    from sqlalchemy import event
+    from sqlalchemy.exc import OperationalError
+    from sqlalchemy.orm import Session
+
+    saved = profile(h, enabled=True)
+    enable(h)
+    job_id = command(h, 'ai_provider.test', {'reason': 'Test'}, saved['id'], saved['revision'])['job']['id']
+    attempts, flushed = [], []
+
+    def remote(profile, *, settings, audit):
+        attempts.append(profile.id)
+        audit({'attempt': 1, 'kind': profile.kind, 'model': profile.model, 'result': 'started'})
+        audit({'attempt': 1, 'result': 'valid'})
+
+    def conflict_once(db, _context):
+        for row in db.new:
+            if isinstance(row, m.AuditEvent) and row.target_id == job_id:
+                flushed.append(row.id)
+                if len(flushed) == 1:
+                    raise OperationalError('INSERT', {}, Exception('database is locked'))
+
+    monkeypatch.setattr(provider, 'test_connection', remote)
+    event.listen(Session, 'after_flush', conflict_once)
+    try:
+        assert worker.process_one(h.app.state.engine, h.settings)
+    finally:
+        event.remove(Session, 'after_flush', conflict_once)
+    assert not worker.process_one(h.app.state.engine, h.settings)
+    assert attempts == [saved['id']] and len(flushed) == 2
+    with transaction(h.app.state.engine) as db:
+        assert db.get(m.ScoreCheckExtractionJob, job_id).state == 'completed'
+        assert list(db.scalars(select(m.AiCall.result).where(m.AiCall.job_id == job_id))) == ['valid']
+        saved_event = assert_terminal(db, h, job_id, 'provider_test.completed', 'success', 'Connection test completed')
+        assert saved_event.id == flushed[-1]

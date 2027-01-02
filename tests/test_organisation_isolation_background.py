@@ -468,6 +468,13 @@ def test_an_ai_reading_uses_only_its_own_departments_key_and_file(tenants, monke
         assert [(db.get(m.ScoreCheckExtractionJob, ident).state, db.get(m.ScoreCheckExtractionJob, ident).error_code) for ident in ids] == [
             ("failed", "SCORE_PROVIDER_DISABLED"), ("failed", "SCORE_SOURCE_CHANGED")]
         assert db.scalar(select(m.AiCall.id)) is None
+        events = list(db.scalars(select(m.AuditEvent).where(m.AuditEvent.target_id.in_(ids))))
+        assert len(events) == 2 and {e.target_id for e in events} == set(ids)
+        assert {(e.organisation_id, e.department_id, e.actor_id, e.outcome) for e in events} == {
+            (other["organisation_id"], there, me, "denied")}
+    for role, expected in (("auditor", set()), (OTHER + "auditor", set(ids))):
+        visible = h.get(role, "/api/audit")["events"]
+        assert {e["target_id"] for e in visible} & set(ids) == expected
 
 
 @pytest.mark.parametrize("fault,served", [(RuntimeError("synthetic fault"), [{"second"}, {"second"}, {"first", "second"}]),

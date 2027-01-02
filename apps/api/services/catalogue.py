@@ -591,7 +591,7 @@ def write_catalogue(db, actor, command, update=False, *, preview_only=False, res
             previous['definition'] = with_type_defaults(previous['definition'], TYPE_DEFAULTS, False)
         if kind == 'date_sets':
             # Undo must distinguish clearing metadata from an older client omitting it.
-            previous['entries'] = [{'start_year': None, 'fixed_duration': False, **entry}
+            previous['entries'] = [{'start_year': None, 'fixed_duration': False, 'overrides': [], **entry}
                                    for entry in previous['entries']]
     if kind == 'assignment_types':
         old = row.definition.get('lead') if row else None

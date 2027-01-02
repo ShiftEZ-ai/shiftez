@@ -818,17 +818,28 @@ def assignment_reply_available(db, command, *, workspace=None, row=None, service
     if command.kind != 'shift.update':
         return False
     value = s.ShiftEdit.model_validate(command.payload)
+    # Only admission lacks a workspace. Its heartbeat is cached for this transaction, never for the writer.
+    if workspace is None and not background_checks_available(db):
+        return False
     if row is None:
         row = db.execute(select(
             m.Shift.workspace_id, m.Shift.type_revision, m.Shift.assignment_type_id,
             m.Shift.location_id, m.Shift.start, m.Shift.end, m.Shift.attributes,
         ).where(m.Shift.id == value.shift_id)).first()
+    revision = (select(m.AssignmentType.revision).where(m.AssignmentType.id == value.assignment_type_id)
+                if assignment_type is None else None)
     if workspace is None:
-        workspace = db.execute(select(m.Workspace.id, m.Workspace.base_publication_id)
-                               .where(m.Workspace.id == value.workspace_id)).first()
-    typ_revision = (assignment_type.revision if assignment_type is not None
-                    else db.scalar(select(m.AssignmentType.revision).where(m.AssignmentType.id == value.assignment_type_id)))
-    if not (row and workspace and typ_revision is not None and row.workspace_id == workspace.id
+        # Read the workspace and type together so structural edits cost no extra round trip.
+        query = select(m.Workspace.id, m.Workspace.base_publication_id).where(m.Workspace.id == value.workspace_id)
+        if revision is not None:
+            query = query.add_columns(revision.scalar_subquery().label('type_revision'))
+        workspace = db.execute(query).first()
+        if workspace is None:
+            return False
+        typ_revision = workspace.type_revision if revision is not None else assignment_type.revision
+    else:
+        typ_revision = db.scalar(revision) if revision is not None else assignment_type.revision
+    if not (row and typ_revision is not None and row.workspace_id == workspace.id
             and not workspace.base_publication_id and typ_revision == row.type_revision
             and value.assignment_type_id == row.assignment_type_id
             and row.location_id == value.location_id and aware(row.start) == value.start and aware(row.end) == value.end
@@ -3843,9 +3854,15 @@ def save_shift(db, actor, command, update=False):
         prepared.snapshot.unmoved = snapshots.currency_match(snapshots.preparation_stamp(db, workspace), prepared.stamp)
         if prepared.snapshot.unmoved:
             db.info['_prepared_overtime_offers'] = (workspace.department_id, prepared.has_overtime_offers)
+    preparation = db.info.get('_planning_preparation') or {}
     if batch is None and (before is None or before['workspace']['revision'] != workspace.revision):
-        before = (snapshots.workspace_content(db, workspace, shifts=prepared.shifts) if prepared
-                  else workspace_content(db, workspace))
+        if prepared:
+            before = snapshots.workspace_content(db, workspace, shifts=prepared.shifts)
+        elif update and not assignment_reply and preparation.get('kind') == 'shift.update':
+            from .planning_preparation import shift_update_content
+            before = shift_update_content(db, actor, workspace, existing)
+        else:
+            before = workspace_content(db, workspace)
     if update:
         require(existing is not None and existing.workspace_id == workspace.id, "NOT_FOUND", "Session not found", 404)
     prior = (prepared_prior if prepared_prior is not None and prepared is not None
@@ -3920,7 +3937,6 @@ def save_shift(db, actor, command, update=False):
         require_pairing_authority(db, actor, workspace, [final_shift], lambda _: prior or None,
                                   {row.id: named or ()})
         edited_shift = final_shift
-    preparation = db.info.get('_planning_preparation') or {}
     preparing_update = update and preparation.get('kind') == 'shift.update' and not preparation['replay']
     if (assignment_reply and named) or preparing_update:
         _retain_edited_shift(db, workspace, before, row)

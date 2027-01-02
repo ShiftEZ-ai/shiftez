@@ -144,7 +144,7 @@ import {startWorker,updateWorker,installWay,install,tabAlertsOn,signedOut,reconc
 import {setBadge} from './badge.js';
 import type {NotificationPolicyInput} from './generated.js';
 import {clearOfflineDuties,isOfflineReachFailure,offlineDutiesScreen,readOfflineDuties,reconcileOfflineDuties} from './offline_duties.js';
-import {PRINT_PAGE_PARTS,CSV_IMPORT_LIMITS,SHIFT_COPY_LIMIT,SELF_APPROVED_RECENT_DAYS,COVER_ALERT_EVENT_ID,DUTY_REMINDER_EVENT_ID,NOTICE_KINDS_HEADER,PWA_NOTIFICATION_EVENTS,LINE_KINDS} from './generated.js';
+import {RUM_LIMITS,PRINT_PAGE_PARTS,CSV_IMPORT_LIMITS,SHIFT_COPY_LIMIT,SELF_APPROVED_RECENT_DAYS,COVER_ALERT_EVENT_ID,DUTY_REMINDER_EVENT_ID,NOTICE_KINDS_HEADER,PWA_NOTIFICATION_EVENTS,LINE_KINDS} from './generated.js';
 import {unreadCount,DETAILS,freshInboxAlerts,setInboxBaseline,beginInboxRise,takeInboxArrivals,failInboxRise,freshReceiptSends,sendReceipts} from './inbox_alerts.js';
 import type {AuthConfig,DraftEditDelta,RuleGroupProblem,UndoEdit} from './generated.js';
 import {segmented} from './dom.js';  // the one segmented choice (UX › controls S6)
@@ -2782,6 +2782,8 @@ const showLogin=(reason='',resume='',again=false)=>{setTableAccount();return sho
 let earlierPage:HTMLElement[]=[];
 function letEarlierGo(){for(const n of earlierPage)n.inert=false;earlierPage=[];}
 function setEarlier(nodes:HTMLElement[]){letEarlierGo();earlierPage=nodes;for(const n of nodes){n.inert=true;n.dataset.earlier='';}}
+const rum=lazy(()=>import('./rum.js'));
+let samplingDecided=false;
 /** Starts the app for the account signed in. `shown`: the page's own `main` when they may still read it (a role changed): it
  *  stays on screen until the page drawn for the new roles is ready. */
 async function boot(card?:HTMLElement|null,shown?:HTMLElement|null){
@@ -2808,6 +2810,13 @@ async function boot(card?:HTMLElement|null,shown?:HTMLElement|null){
     const leave=leaveTypesRead(account);rememberAccount(me.identity_id,me.display_name,me.account?.username);applyDisplay();
     if(billingAccount(account)&&location.hash==='#home')writeAddress('/#'+homeTarget());  // where a sign-in elsewhere returns to
     readRoute(homeTarget());catalogues={people:[]};
+    if(!samplingDecided&&!account.support&&!billingAccount(account)){
+      samplingDecided=true;
+      const generation=sessionKey(),landing=view;
+      // Synthetic browser traffic would skew both the timings and the failure rates.
+      if(!navigator.webdriver&&Math.random()*100<RUM_LIMITS.sample_rate)
+        void rum.ahead().then(m=>{if(sessionKey()===generation)m.start(landing,()=>view);}).catch(()=>{/* optional measurement */});
+    }
     if(stepOf()===null)writeAddress(undefined,{state:{step:0}});else if(scheduleLinked)scheduleLinked='kept';shownStep=stepOf()!;
     shell();framed=true;const main=document.querySelector('#main')!;if(card)fadeOut(card);
     letEarlierGo();
@@ -15708,7 +15717,7 @@ function listen(){
     if(opening&&ids&&[...streamJobs].some(id=>!ids.includes(id)))window.dispatchEvent(new CustomEvent('jobs-changed',{detail:null}));
     opening=false;
     streamResumed=false;
-    if(resumed)streamBack=true;
+    if(resumed){streamBack=true;rum.now()?.reconnected();}
     // The rule catalogue changed (its projection may be ready): a read waiting on it (api.ts projectionReady) reads again.
     if(pulse.changes===null||(pulse.changes as LiveChange[]).some(c=>c.scope==='catalogue'))window.dispatchEvent(new Event('catalogue-changed'));
     if(again)return;

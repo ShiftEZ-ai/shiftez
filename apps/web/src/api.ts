@@ -254,6 +254,18 @@ export const clientHeaders=(init?:HeadersInit)=>{const headers=new Headers(init)
   headers.set(NOTICE_KINDS_HEADER,DUTY_REMINDER_EVENT_ID);return headers;};
 type SessionBinding={id:string;csrf:string};
 let sessionBinding:SessionBinding|null=null;
+/** Keep background samples bound to the original tab's verified session, even across cookie changes. */
+export function sampleHeaders(){
+  if(!sessionBinding||signingOut||sessionBinding.csrf!==csrf())return null;
+  return clientHeaders({'Content-Type':'application/json',[SESSION_HEADER]:sessionBinding.id,'X-CSRF-Token':sessionBinding.csrf});
+}
+let apiOutcome:((failed:boolean)=>void)|undefined;
+export function observeApi(outcome?:typeof apiOutcome){apiOutcome=outcome;}
+/** Nothing is counted for a session whose reads were dropped (dropReads): its answers are for nobody. */
+function measured(path:string,response?:Response){
+  if(apiOutcome&&dropped!==sessionGeneration&&path.startsWith('/api/')&&path!=='/api/telemetry/rum')
+    apiOutcome(!response||!response.ok&&response.status!==304);
+}
 /** Whose session it is, told apart as the sign-in over a kept page does; '' while nobody is known to be signed in. */
 let signedInAs='';
 const accountOf=(me:Me|null)=>me?.identity_id&&me.department?.id?recoveryAccountKey(me):'';
@@ -318,12 +330,14 @@ function endsWith(own:AbortSignal|null|undefined,stop:AbortController):()=>void{
   const end=()=>stop.abort();own.addEventListener('abort',end,{once:true});
   return ()=>own.removeEventListener('abort',end);
 }
+/** Why a read past its limit was aborted: a failure to count, unlike a page that was left. */
+const TIMED_OUT=new DOMException('The read took too long.','TimeoutError');
 function sendRequest<T>(path:string, options:RequestOptions = {}, onSession?:SessionProbe):Promise<T> {
   // DL-045: every read ends. One with no answer by READ_TIMEOUT is aborted (the server stops sending) and rejects
   // READ_TIMEOUT, which readFailed shows as "Didn’t load in 1:00." with Retry. Slow is not down: no health change.
   // A 202 "updating" is an answer: maintenance's own wait (projectionReady) pauses the clock; each re-read gets a full limit.
   const stop=new AbortController(),own=options.signal,limit=readTimeout(path);let late=false,timer:ReturnType<typeof setTimeout>|undefined;
-  const arm=(on:boolean)=>{clearTimeout(timer);timer=on?setTimeout(()=>{late=true;stop.abort();},limit):undefined;};
+  const arm=(on:boolean)=>{clearTimeout(timer);timer=on?setTimeout(()=>{late=true;stop.abort(TIMED_OUT);},limit):undefined;};
   const health=(down:boolean|null,waiting?:boolean)=>{
     if(down)failureEpoch++;
     if(down!==null){serverDown=down;sayHealth();}
@@ -488,7 +502,10 @@ async function sent<T>(path:string, options:RequestOptions, answered:(down:boole
   try {response=await (early?.reply??fetch(path,{...http,headers,credentials:'same-origin',cache:'no-store'}));}
   catch {
     if(!options.signal?.aborted)answered(true);
-    requireSession(generation);left();
+    requireSession(generation);
+    // Counted here, where no reply came: a read that ends while its reply is still arriving was counted with its status.
+    if(options.signal?.reason===TIMED_OUT)measured(path);
+    left();measured(path);
     const endpoint=path.split('?')[0];
     // Failed requests go into a diagnostic report's recent errors (method, path and outcome; never the query or body).
     recordError(`${options.method||'GET'} ${endpoint} · no response`,'network');
@@ -515,6 +532,7 @@ async function sent<T>(path:string, options:RequestOptions, answered:(down:boole
   const discarded=reading?undefined:response.status>=400&&response.status<500?SAVE_OUTCOME.refused:SAVE_OUTCOME.unknown;
   try{requireSession(generation,!reading&&response.ok&&!needsValidation?SAVE_OUTCOME.saved:discarded);left();}
   catch(e){unread(response);throw e;}
+  measured(path,response);
   if(checkEarly&&earlyAt!==earlyVersion){
     unread(response);
     return sent<T>(path,options,answered,catalogueAttempt,replayed,onSession);
@@ -2478,11 +2496,12 @@ export async function downloadBlob(path:string,options:BinaryDownloadOptions={},
   let response:Response;
   try{response=await track(fetch(path,{method,body,headers,credentials:'same-origin',cache:'no-store',signal:options.signal}));}
   catch{
-    requireSession(generation);left();
+    requireSession(generation);left();measured(path);
     recordError(`${method} ${path.split('?')[0]} · no response`,'network');
     throw new ApiError('READ_UNAVAILABLE','Connection lost. The server could not be reached.',0);
   }
   try{requireSession(generation);left();}catch(e){unread(response);throw e;}
+  measured(path,response);
   recordRequest(response.headers.get('X-Correlation-ID'));noteServerTime(response.headers.get('X-Server-Time'));
   if(!response.ok){
     const text=await response.text().catch(()=>'');

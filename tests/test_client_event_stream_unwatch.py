@@ -122,6 +122,8 @@ class MockEventSource {{
 globalThis.EventSource = MockEventSource;
 
 const api = await import({api_uri});
+let reconnects = 0;
+const rum = {{ now: () => ({{ reconnected: () => reconnects++ }}) }};
 const {{ watchJob, watchedJobs }} = api;
 const NOTICE_KINDS_HEADER = 'X-Rota-Notice-Kinds';
 const DUTY_REMINDER_EVENT_ID = 'duty_reminder';
@@ -334,7 +336,7 @@ console.log(JSON.stringify({
   lostEventDispatches, lostEventPulses,
   closedAfterError, recoveredJobs, resumedBack, resumedDispatches,
   openedBeforeTick, replayedActivity: replayedEntry?.pulse?.activity ?? null,
-  afterExpiredOpened, afterExpiredJobs, maxActive, endedWhenUnknown: ended.length,
+  afterExpiredOpened, afterExpiredJobs, maxActive, endedWhenUnknown: ended.length, reconnects,
 }));
 """)
     assert got['lostEventDispatches'] == [['jobs-changed', None], ['catalogue-changed', None]]
@@ -342,6 +344,7 @@ console.log(JSON.stringify({
     assert got['closedAfterError'] is True
     assert got['recoveredJobs'] == []
     assert got['resumedBack'] is True  # onPulse then says whether a redraw is owed (test_client_app_fragments.py)
+    assert got['reconnects'] == 1
     assert got['resumedDispatches'] == [['jobs-changed', None], ['catalogue-changed', None]]
     assert got['replayedActivity'] == 14
     assert got['afterExpiredOpened'] == got['openedBeforeTick'] + 1

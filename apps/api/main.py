@@ -156,6 +156,8 @@ class BodyLimitMiddleware:
                 maximum = s.SCORE_CHECK_LIMITS["file_bytes"] + 64 * 1024
             elif path == "/api/system/monitor-events":
                 maximum = s.MONITOR_LIMITS["body_bytes"]
+            elif path == "/api/telemetry/rum":
+                maximum = s.RUM_LIMITS["body_bytes"]
         try:
             declared = int(headers.get(b"content-length", b"0"))
         except ValueError:
@@ -388,7 +390,7 @@ def create_app(settings: Settings | None = None, engine=None):
         request.state.correlation_id = correlation
         request_context_token = set_request_context(request_context_from_request(request, correlation))
         refresh_correlation = request.headers.get("x-refresh-correlation-id", "")[:128]
-        if refresh_correlation and not re.fullmatch(r"[A-Za-z0-9._:-]+", refresh_correlation):
+        if request.url.path.rstrip("/") == "/api/telemetry/rum" or not re.fullmatch(r"[A-Za-z0-9._:-]+", refresh_correlation):
             refresh_correlation = ""
         request.state.refresh_correlation_id = refresh_correlation or None
         bearer_endpoint = request.url.path in {agent_oauth.AGENT_PATH, agent_oauth.TOKEN}
@@ -410,7 +412,7 @@ def create_app(settings: Settings | None = None, engine=None):
                  **({"refresh_correlation_id": refresh_correlation} if refresh_correlation else {}),
                  "threadpool_borrowed": limiter.borrowed_tokens, "threadpool_total": limiter.total_tokens})
         client_aborted = False
-        foreground = path.startswith("/api/") and path not in {"/api/events", "/api/pulse"}
+        foreground = path.startswith("/api/") and path not in {"/api/events", "/api/pulse", "/api/telemetry/rum"}
         # Read-only previews must not write session activity or renew cookies.
         foreground = foreground and path not in {
             '/api/series/preview', '/api/series/{series_id}/preview', '/api/planner/continuation-preview'}
@@ -6173,6 +6175,17 @@ def create_app(settings: Settings | None = None, engine=None):
             actor = actor_for(request, db)
             return service_operations.observe(db, actor, engine.dialect.name, settings.environment, offset, state, kind, q,
                                               collection_filter=collection_filter)
+
+    @app.post("/api/telemetry/rum", response_model=s.RumReceipt)
+    def receive_rum(sample: s.RumSample, request: Request):
+        from .services import rum
+
+        with transaction(engine) as db:
+            actor = actor_for(request, db, write=True)
+        # A shared address (e.g. a hospital network) must not exhaust another user's allowance.
+        enforce(engine, "rum", [actor.identity_id], s.RUM_LIMITS["per_minute"], 60,
+                "Too many telemetry samples; wait a minute and try again")
+        return rum.record(actor, sample, request.state.correlation_id, available_bundle_version(WEB))
 
     @app.get("/api/system/monitor-integration", response_model=s.MonitorIntegrationStatus)
     def monitor_integration(request: Request):

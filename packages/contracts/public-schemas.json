@@ -56465,6 +56465,130 @@
     "title": "GithubTest",
     "type": "object"
   },
+  "RumMetric": {
+    "additionalProperties": false,
+    "properties": {
+      "name": {
+        "enum": [
+          "lcp",
+          "inp",
+          "cls",
+          "route_render",
+          "api_error_rate",
+          "sse_reconnects",
+          "stale_bundle"
+        ],
+        "title": "Name",
+        "type": "string"
+      },
+      "value": {
+        "maximum": 600000,
+        "minimum": 0,
+        "title": "Value",
+        "type": "number"
+      },
+      "route": {
+        "enum": [
+          "home",
+          "schedule",
+          "people",
+          "rules",
+          "requests",
+          "settings",
+          "billing",
+          "other"
+        ],
+        "title": "Route",
+        "type": "string"
+      }
+    },
+    "required": [
+      "name",
+      "value",
+      "route"
+    ],
+    "title": "RumMetric",
+    "type": "object"
+  },
+  "RumSample": {
+    "$defs": {
+      "RumMetric": {
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "enum": [
+              "lcp",
+              "inp",
+              "cls",
+              "route_render",
+              "api_error_rate",
+              "sse_reconnects",
+              "stale_bundle"
+            ],
+            "title": "Name",
+            "type": "string"
+          },
+          "value": {
+            "maximum": 600000,
+            "minimum": 0,
+            "title": "Value",
+            "type": "number"
+          },
+          "route": {
+            "enum": [
+              "home",
+              "schedule",
+              "people",
+              "rules",
+              "requests",
+              "settings",
+              "billing",
+              "other"
+            ],
+            "title": "Route",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "value",
+          "route"
+        ],
+        "title": "RumMetric",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "metrics": {
+        "items": {
+          "$ref": "#/$defs/RumMetric"
+        },
+        "maxItems": 20,
+        "minItems": 1,
+        "title": "Metrics",
+        "type": "array"
+      }
+    },
+    "required": [
+      "metrics"
+    ],
+    "title": "RumSample",
+    "type": "object"
+  },
+  "RumReceipt": {
+    "additionalProperties": false,
+    "properties": {
+      "accepted": {
+        "const": true,
+        "default": true,
+        "title": "Accepted",
+        "type": "boolean"
+      }
+    },
+    "title": "RumReceipt",
+    "type": "object"
+  },
   "MonitorTokenInput": {
     "additionalProperties": false,
     "properties": {

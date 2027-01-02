@@ -1,0 +1,50 @@
+version: 1
+service: web-rum
+source: { logger: rota.api.rum, message: rum_sample, observations: metrics, time: ts }
+group_by: [organisation_id, build]
+privacy: "Aggregates must retain metric names, bounded route buckets, build, and organisation scope only. Never alert on or retain request content or person identifiers."
+runbooks:
+  rum: "infra/service/rum-runbook.md"
+alerts:
+  - name: web_lcp_p75_high
+    metric: lcp
+    window: 15m
+    threshold: { percentile: 75, above_ms: 2500, minimum_samples: 20 }
+    severity: page
+    runbook: rum
+  - name: web_inp_p75_high
+    metric: inp
+    window: 15m
+    threshold: { percentile: 75, above_ms: 200, minimum_samples: 20 }
+    severity: ticket
+    runbook: rum
+  - name: web_cls_p75_high
+    metric: cls
+    window: 15m
+    threshold: { percentile: 75, above: 0.1, minimum_samples: 20 }
+    severity: ticket
+    runbook: rum
+  - name: web_route_render_p75_high
+    metric: route_render
+    window: 15m
+    threshold: { percentile: 75, above_ms: 1000, minimum_samples: 20 }
+    severity: ticket
+    runbook: rum
+  - name: web_api_error_rate_high
+    metric: api_error_rate
+    window: 10m
+    threshold: { aggregation: mean, above: 0.05, minimum_samples: 20 }
+    severity: page
+    runbook: rum
+  - name: web_sse_reconnects_high
+    metric: sse_reconnects
+    window: 10m
+    threshold: { aggregation: mean, above: 3, minimum_samples: 20 }
+    severity: ticket
+    runbook: rum
+  - name: web_stale_bundle_rate_high
+    metric: stale_bundle
+    window: 15m
+    threshold: { aggregation: mean, above: 0.02, minimum_samples: 20 }
+    severity: ticket
+    runbook: rum

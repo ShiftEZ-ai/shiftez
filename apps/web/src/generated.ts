@@ -7688,6 +7688,20 @@ export type RulesViewSettings = {
   "open"?: Array<string>;
 };
 
+export type RumMetric = {
+  "name": "lcp" | "inp" | "cls" | "route_render" | "api_error_rate" | "sse_reconnects" | "stale_bundle";
+  "value": number;
+  "route": "home" | "schedule" | "people" | "rules" | "requests" | "settings" | "billing" | "other";
+};
+
+export type RumReceipt = {
+  "accepted"?: true;
+};
+
+export type RumSample = {
+  "metrics": Array<RumMetric>;
+};
+
 export type RunLength = {
   "kind": "run_length";
   "minimum"?: number | null;
@@ -10257,6 +10271,8 @@ export const RELEASE_VERSION_PATTERN = "^(?:(0|[1-9][0-9]{0,5})\\.(0|[1-9][0-9]{
 export const RELEASE_ITEM_KINDS = ["new", "improved", "fixed", "security"] as const;
 export const ROLLOUT_STAGES = ["off", "gradual", "everyone"] as const;
 export const FEATURE_FLAG_LIMITS = {"key": 64, "note": 200} as const;
+export const RUM_LIMITS = {"body_bytes": 16384, "metrics": 20, "sample_rate": 10, "per_minute": 30, "duration_ms": 600000, "cls": 100, "reconnects": 600} as const;
+export const RUM_ROUTES = ["home", "schedule", "people", "rules", "requests", "settings", "billing", "other"] as const;
 export const MONITOR_LIMITS = {"body_bytes": 65536, "page_size": 50, "status_bytes": 1048576, "alert_lines": 200} as const;
 export const MAX_COUNT_BUCKETS = 500;
 export const CONTENT_PAGE_SIZE = 200;

@@ -63,6 +63,7 @@ let reloadWaits=false;
  *  'none' also when the reload could not be guarded (no storage). */
 export function updateAfter(failed:boolean):'reload'|'ask'|'none'{
   const c=staleChoice({own:OWN_BUILD,seen:serverBuild,failed,dirty:saveFailed()||hooks.unsaved(),reloadedFor:reloadedFor()});
+  if(c!=='none'&&typeof window!=='undefined')window.dispatchEvent(new Event('rum-stale-bundle'));
   if(c==='reload'&&(reloadWaits||openSaveNow())){hooks.ask();
     if(!reloadWaits){reloadWaits=true;void afterSaves().then(()=>{reloadWaits=false;updateAfter(true);});}
     return 'ask';}

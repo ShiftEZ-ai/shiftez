@@ -841,6 +841,9 @@ export type RulesSideList = { "count": boolean; "icon": boolean; "warn": boolean
 export type RulesSidePanel = { "on": boolean; "width": number; };
 export type RulesSize = { "density": "compact" | "cosy" | "roomy"; "text"?: number | null; };
 export type RulesViewSettings = { "mode"?: "rules" | "attention" | "acknowledged"; "open"?: Array<string>; };
+export type RumMetric = { "name": "lcp" | "inp" | "cls" | "route_render" | "api_error_rate" | "sse_reconnects" | "stale_bundle"; "route": "home" | "schedule" | "people" | "rules" | "requests" | "settings" | "billing" | "other"; "value": number; };
+export type RumReceipt = { "accepted"?: true; };
+export type RumSample = { "metrics": Array<RumMetric>; };
 export type RunLength = { "kind": "run_length"; "maximum"?: number | null; "minimum"?: number | null; };
 export type ScheduleContactLabel = { "display_name": string; "id": string; "pager"?: string | null; "short_code": string; };
 export type ScheduleEventRow = { "attendance": "optional" | "expected" | "must_acknowledge"; "cancelled": boolean; "description": string; "end": string; "event_id": string; "event_type_id": string; "format": "in_person" | "online" | "hybrid"; "heading": string; "id": string; "in_audience": boolean; "location_id": string | null; "place": string; "revision": number; "start": string; "url": string; };
@@ -1132,6 +1135,7 @@ export const LIMITS = {
   "PRINT_MIN_SCALE_LIMITS": {"maximum":1.0,"minimum":0.6},
   "RELEASE_LIMITS": {"feature_description":300,"feature_name":80,"item":500,"items":50,"organisations":1000,"summary":1000,"title":120},
   "REQUEST_FILE_REASON_LIMITS": {"max":1000,"min":3},
+  "RUM_LIMITS": {"body_bytes":16384,"cls":100,"duration_ms":600000,"metrics":20,"per_minute":30,"reconnects":600,"sample_rate":10},
   "SCORE_CHECK_LIMITS": {"assignments":50000,"cells":250000,"file_bytes":10485760,"files":20,"total_file_bytes":20971520,"upload_body_bytes":29360128},
   "SESSION_LIMITS": {"idle_minutes":{"max":2147483640,"min":5},"max_hours":{"max":35791394,"min":1}},
   "STAFFING_COMBINATION_LIMITS": {"alternatives":10,"count_max":20,"count_min":0,"groups":4},

@@ -6,7 +6,7 @@ from pathlib import Path
 
 from scripts.check_web_import_cycles import graph
 
-from .test_client_app_fragments import node
+from .test_client_app_fragments import cut, node
 
 SRC = Path(__file__).resolve().parents[1] / 'apps/web/src'
 
@@ -25,6 +25,7 @@ def test_the_sign_in_form_and_the_first_page_load_no_code_of_other_pages(client_
     edges = graph(client_modules)
     signed_out, app = reached(edges, 'start'), reached(edges, 'app')
     assert 'sign_in' in signed_out
+    assert 'rum' not in signed_out | app
     assert 'score_check_report' not in reached(edges, 'score_check')
     assert signed_out.isdisjoint({'app', 'home', 'table_view', 'conditions', 'generated_tables'})
     assert len(signed_out) <= 40, sorted(signed_out)
@@ -39,6 +40,28 @@ def test_the_sign_in_form_and_the_first_page_load_no_code_of_other_pages(client_
         'wb_schedule', 'wb_page', 'wb_rules', 'wb_dims', 'schedule_two', 'schedule_layouts', 'schedule_year',
         'details_records', 'details_rules', 'platform_organisations',
         'events', 'receipts', 'email', 'email_settings', 'closures', 'monitor_connection', 'org_blueprints', 'org_governance'})
+
+
+def test_only_sampled_real_pages_load_rum_and_a_late_import_cannot_cross_sessions(client_modules):
+    source = (client_modules / 'app.js').read_text(encoding='utf-8')
+    sample = cut(source, r'\n( +if \(!samplingDecided .*?\n +\})\n')
+    result = node(f"const {{RUM_LIMITS}}=await import({json.dumps((client_modules/'generated.js').as_uri())});" + """
+async function visit(webdriver, draw, change=false) {
+  let samplingDecided=false, loads=0, starts=0, session=1;
+  const account={}, billingAccount=()=>false, sessionKey=()=>session, view='home';
+  const navigator={webdriver}, Math={random:()=>draw};
+  const rum={ahead:async()=>{loads++;return {start:()=>starts++}}};
+  function boot(){
+""" + sample + """
+  }
+  boot(); boot();
+  if(change)session++;
+  await Promise.resolve();
+  return [loads,starts];
+}
+console.log(JSON.stringify(await Promise.all([visit(true,0),visit(false,1),visit(false,0),visit(false,0,true)])));
+""")
+    assert result == [[0, 0], [0, 0], [1, 1], [1, 0]]
 
 
 def test_all_code_that_comes_later_comes_through_lazy():

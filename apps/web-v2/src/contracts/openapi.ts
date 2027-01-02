@@ -423,6 +423,9 @@ export type RuleRelation = { "both_apply"?: boolean | null; "default_settings"?:
 export type RuleRelaxInput = { "binding_line_id": string; "ends_on": string; "number"?: "min" | "max" | "target" | "priority" | "session_priority" | "lead_priority" | "apply" | null; "person_id": string; "starts_on": string; "workspace_id": string; };
 export type RuleSourceBinding = { "catalogue_id"?: string | null; "catalogue_version"?: 1 | 2; "exception_allowed"?: boolean; "line_id"?: string | null; "line_index"?: number | null; "number_key": "min" | "max" | "target" | "priority" | "session_priority" | "lead_priority" | "apply"; "policy_id": string; "precedence_partition": string; "primitive_kind": "restriction" | "max_hours" | "max_duties" | "min_rest" | "handover_overlap" | "forbidden_transition" | "max_consecutive_days" | "max_consecutive_duty_days" | "rest_after_duty_run" | "max_consecutive_weekends" | "travel_buffer" | "block_quota" | "minimum_cover" | "maximum_participants" | "supervision_limit" | "spread_evenly" | "supervision_continuity" | "team_lead_requirement" | "absence_closure" | "allocation_preference" | "allocation_overtime" | "run_length" | "days_off_run" | "weekend_shape" | "shift_succession" | "together_apart" | "duty_alternation" | "weekday_rotation" | "slot_fairness" | "day_pairing_limit" | "balance_goal" | "staffing_combinations"; "revision": number; "slot"?: string | null; "source_order"?: number; };
 export type RulesExplainedResponse = { "conflicts"?: Array<ExplainedConflict>; "rules"?: Array<ExplainedRule>; "rules_note"?: string | null; "who"?: string | null; "workspace_id": string; };
+export type RumMetric = { "name": "lcp" | "inp" | "cls" | "route_render" | "api_error_rate" | "sse_reconnects" | "stale_bundle"; "route": "home" | "schedule" | "people" | "rules" | "requests" | "settings" | "billing" | "other"; "value": number; };
+export type RumReceipt = { "accepted"?: true; };
+export type RumSample = { "metrics": Array<RumMetric>; };
 export type ScheduleContactLabel = { "display_name": string; "id": string; "pager"?: string | null; "short_code": string; };
 export type ScheduleEventRow = { "attendance": "optional" | "expected" | "must_acknowledge"; "cancelled": boolean; "description": string; "end": string; "event_id": string; "event_type_id": string; "format": "in_person" | "online" | "hybrid"; "heading": string; "id": string; "in_audience": boolean; "location_id": string | null; "place": string; "revision": number; "start": string; "url": string; };
 export type ScheduleExportDraft = { "id": string; "kind": "draft"; "revision": number; };
@@ -1354,6 +1357,9 @@ export interface ApiPaths {
   };
   "/api/tags/{tag_id}/preview": {
     POST: { parameters: Array<{ [key: string]: unknown; }>; request: TagMemberPreviewInput; response: HTTPValidationError; };
+  };
+  "/api/telemetry/rum": {
+    POST: { parameters: Array<{ [key: string]: unknown; }>; request: RumSample; response: RumReceipt | HTTPValidationError; };
   };
   "/api/time/resolve": {
     GET: { parameters: Array<{ [key: string]: unknown; }>; request: undefined; response: TimeResolveResult | HTTPValidationError; };

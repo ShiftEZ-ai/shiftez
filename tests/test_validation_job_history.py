@@ -4,6 +4,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from sqlalchemy import create_engine, event, insert, select
 from sqlalchemy.orm import Session
+from sqlalchemy.schema import CreateTable
 
 from apps.api import models as m
 from apps.api.db import bind_organisation, transaction
@@ -26,7 +27,11 @@ def test_validation_history_work(monkeypatch, skewed):
                             created_at=now - timedelta(seconds=max(0, i - 384)))
                        for d in range(8) for i in range(512))
     with engine.begin() as conn:
-        m.Job.__table__.create(conn)
+        # The planner chooses between equal indexes by their order, and Table.create() has none: it reads them from a set.
+        # By name they give the plan of a migrated database.
+        conn.execute(CreateTable(m.Job.__table__))
+        for index in sorted(m.Job.__table__.indexes, key=lambda index: index.name):
+            index.create(conn)
         m.RecordInsertion.__table__.create(conn)
         conn.execute(insert(m.Job), history)
         conn.execute(insert(m.RecordInsertion), [dict(table_name='jobs', record_id=row['id']) for row in history])

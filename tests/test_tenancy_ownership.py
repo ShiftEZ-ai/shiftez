@@ -17,6 +17,22 @@ def test_repository_ownership():
     assert tenancy.CACHES["session:_staffing_stamp_meta"] == tenancy.scoped("workspaces")
 
 
+def test_parallel_tenancy_batches_match_serial_and_surface_violations(monkeypatch, tmp_path):
+    paths = [tmp_path / f"mod_{i}.py" for i in range(6)]
+    for i, path in enumerate(paths):
+        path.write_text(f"VALUE_{i} = {i}\n" * (i + 1), encoding="utf-8")
+    buckets = check._lpt_buckets(paths, 2)
+    assert len(buckets) == 2
+    assert {p for bucket in buckets for p in bucket} == set(paths)
+    # Injecting an undeclared store into one file in a batch must still fail loudly.
+    bad = tmp_path / "apps/api/leak.py"
+    bad.parent.mkdir(parents=True)
+    bad.write_text("LEAK_CACHE = {}\n", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    with pytest.raises(ValueError, match="undeclared api/leak:LEAK_CACHE in tenancy.py"):
+        check._check_python_batch([Path("apps/api/leak.py")])
+
+
 def test_undeclared_model():
     metadata = MetaData()
     Table("new_records", metadata)

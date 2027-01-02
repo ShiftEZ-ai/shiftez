@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """Generate public TypeScript contracts from the server's Pydantic JSON schemas."""
 from collections import Counter
-from pathlib import Path
+from contextlib import redirect_stdout
+import io
 import json
-import subprocess
+from pathlib import Path
+import runpy
 import sys
 import typing
 from pydantic import TypeAdapter
@@ -190,10 +192,17 @@ def render():
                  "DraftConfigApproval", "DraftConfigSource", "DraftDefaultChange", "DraftConfigReason",
                  "DraftSettingsStatus"):
         definitions[name] = TypeAdapter(getattr(s, name)).json_schema()
+    public_schemas = {}
     schemas = {}
     for cls in CLASSES:
-        schema = cls.model_json_schema()
-        definitions.update(schema.pop("$defs", {}))
+        raw = cls.model_json_schema()
+        public_schemas[cls.__name__] = raw
+        defs = raw.get("$defs")
+        if defs:
+            definitions.update(defs)
+            schema = {k: v for k, v in raw.items() if k != "$defs"}
+        else:
+            schema = raw
         if schema.get("$ref") == "#/$defs/" + cls.__name__:
             schema = definitions[cls.__name__]
         schemas[cls.__name__] = schema
@@ -426,7 +435,7 @@ def render():
     # What a saved Schedule view can draw on a card and in a person's label, in their default order.
     content += "export const VIEW_PROPERTIES = " + json.dumps(list(s.VIEW_PROPERTIES)) + " as const;\n"
     content += "export const VIEW_PROPERTIES_HIDDEN_BY_DEFAULT = " + json.dumps(list(s.VIEW_PROPERTIES_HIDDEN_BY_DEFAULT)) + " as const;\n"
-    email = s.EmailSettings.model_json_schema()['properties']
+    email = schemas['EmailSettings']['properties']
     content += "export const EMAIL_SETTINGS_DEFAULTS = " + json.dumps(s.EmailSettings().model_dump(mode='json')) + " as const;\n"
     content += "export const EMAIL_SETTINGS_LIMITS = " + json.dumps({key: {
         **({'min': field['minimum']} if 'minimum' in field else {}), **({'max': field['maximum']} if 'maximum' in field else {})}
@@ -477,7 +486,20 @@ def render():
                 "  question_group_aliases?: Record<string, string>; question_group_by_scope?: Record<string, string>; question_group_by_slot?: Record<string, string>; question_group_by_slot_level?: Record<string, Record<string, string>>;\n"
                 "  measures?: string[]; periods?: string[]; modes?: string[]; setting_labels?: Record<string, string>; setting_help?: Record<string, string>;\n"
                 "  setting_option_labels?: Record<string, Record<string, string>>};\n")
-    return content, {cls.__name__: cls.model_json_schema() for cls in CLASSES}
+    return content, public_schemas
+
+
+def render_agent_tools():
+    """Read agent tool declarations from the registered read routes without booting a second interpreter."""
+    from apps.api.agent_tools import tool_routes
+    existing = sys.modules.get("apps.api.main")
+    if existing is not None:
+        contract_app = existing.create_app(existing.Settings(environment="test", database_url="sqlite:///:memory:"))
+        return [tool.declaration() for tool in tool_routes(contract_app.routes).values()]
+    output = io.StringIO()
+    with redirect_stdout(output):
+        runpy.run_module("apps.api.main", run_name="__main__")
+    return json.loads(output.getvalue())
 
 
 def render_tables():
@@ -499,7 +521,7 @@ def main():
     table_file = ROOT / "apps/web/src/generated_tables.ts"
     contract_file = ROOT / "packages/contracts/public-schemas.json"
     tool_file = ROOT / "packages/contracts/agent-tools.json"
-    tools = json.loads(subprocess.check_output([sys.executable, "-B", "-m", "apps.api.main"], cwd=ROOT))
+    tools = render_agent_tools()
     outputs = {
         target: content,
         table_file: tables,

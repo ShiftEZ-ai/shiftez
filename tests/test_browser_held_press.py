@@ -1135,6 +1135,8 @@ def test_an_answer_that_waits_for_a_held_button_never_comes_back_over_a_refusal(
             reply = route_fetch(route)
             route.fulfill(response=reply, json={**reply.json(), 'review_refresh_in_ms': 1000})
         page.route(HOME, home)
+        # Only advance the delegation clock after the press starts. The interval includes transit and page setup.
+        page.clock.set_fixed_time(page.evaluate('new Date().toISOString()'))
         page.reload()
         home_drawn(page, second)
         expect(needs).to_contain_text('A required notice')

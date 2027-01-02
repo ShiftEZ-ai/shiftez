@@ -3,7 +3,7 @@ import {eventsCode} from './page_code.js';
 import {brand} from './brand.js';
 import {skeleton,swapWhen,sizeMounted,observeSize,SLOW_AFTER} from './loading.js';
 import {needRow,factLine,nameWords,bidi,el,grants,button,iconButton,badge,popover,menuItem,area,formDialog,notify,icon,statusBadge,empty,emptyLine,unlinkedEmpty,note,sectionHead,footerStatus,legend,dateFormatter,formatDate,toLocal,formatTime,formatDay,formatDutySpan,plural,moreWords,withIcon,colourOf,type Child,type BadgeTone,type Tone,needText,needCount,CAPABILITY,PUBLICATION_READERS,showDialog,departmentToday,phoneQuery} from './dom.js';
-import {refused,ROLE_REFUSED,alive,readFailed,failedNote,errorWords} from './dom.js';  // a refused read is the role's (maintenance)
+import {refused,ROLE_REFUSED,alive,whenPageMounts,untilLeft,readFailed,failedNote,errorWords} from './dom.js';  // a refused read is the role's (maintenance)
 import {couldntLoad,keepFocus,closeOrphanPopover} from './dom.js';  // couldntLoad: a failed read's words (DL-045)
 import {rotaOutdated,statusLabel} from './dom.js';  // one rota verdict
 import {openAsOf,openFiltered} from './table_view.js';
@@ -12,7 +12,7 @@ import {askWorked} from './page_code.js';
 import {type Context} from './forms.js';
 import {upcoming,upcomingPaths,type DutyCalendar} from './agenda.js';
 import {restNode,weekOf,weeksModel,weeksView,READ_DAYS} from './home_weeks.js';
-import {onSessionReset,get,command,download,sessionChanged,ApiError,pageReadSignal} from './api.js';
+import {onSessionReset,get,command,download,sessionChanged,ApiError,pageReadSignal,reviewDeadline} from './api.js';
 import {summaryCheckWords} from './rule_check_api.js';
 import {publishedAbsenceLabel,leaveDates,leaveShown,leaveTypes} from './findings.js';
 import {fixSummaryOf,checkedAgo,couldWords} from './fix_facts.js';
@@ -75,7 +75,7 @@ interface Item {key:string;count:number;classification?:string;rota_id?:string;r
   amendment?:{changes:number;reasons:string[]}}
 type ReviewRota=Omit<HomeRotaRow,'health'|'proposal'>;
 export interface HomeData {attention:Item[];rotas:number|null;review_rotas?:ReviewRota[];my_requests:Row[];recent_changes:Row[];review_refresh_in_ms?:number}
-export const reviewAttention=(data:HomeData)=>data.attention.find(i=>i.key==='reviews');
+export const reviewAttention=(data:HomeData)=>(reviewDeadline(data)??Infinity)<=Date.now()?undefined:data.attention.find(i=>i.key==='reviews');
 /** One row of Needs you: a count pill (tone and number), a title, one muted line of context and one action. */
 type Need={tone:BadgeTone;count:number;title:string;context:string;renderContext?:()=>Child[];action:string;go:()=>void;to?:string;/** Shown on a phone too (a person's own published duty, a draft's blocking tasks and open places). */phone?:boolean;/** The server's key (a test and agent hook: data-need) */key?:string;
   /** G-02: several duties under one title, each line with its own action (then the row has none of its own). */items?:NeedItem[]};
@@ -143,6 +143,8 @@ function keepWaiting(shown:HTMLElement,fresh:HTMLElement){
   for(const n of fresh.querySelectorAll<HTMLElement>('[data-waiting]')){
     if(n.dataset.part){const old=shown.querySelector(`.${n.dataset.part}`);if(old)n.after(old);continue;}
     const old=shown.querySelector<HTMLElement>(`.${partOf(n)}`);if(!old)continue;
+    // These two cards share the old Needs you timer. Moving their contents alone would lose its expiry.
+    if(n.matches('.home-needs,.home-rota')&&[shown,fresh].some(page=>page.querySelector('.home-needs[data-review-timed]')))continue;
     n.hidden=old.hidden;
     if(n.matches('.home-hero')){n.replaceChildren(...old.childNodes);if('none' in old.dataset)n.dataset.none='';continue;}
     for(const at of ['.home-body','.home-aside']){const to=n.querySelector(at),from=old.querySelector(at);
@@ -234,8 +236,8 @@ export async function homePage(ctx:Context,target:HTMLElement,hooks:HomeHooks){
   // Whoever watches the service keeps its health one click away, healthy or not.
   const needs=needsCard(ctx,hooks,phone,reading,!phone&&grants(me.roles,'system.operations')?link('Service health',()=>ctx.navigate('system/operations')):null,
     text=>{if(!said)status.replaceChildren(el('span',{class:'truncate'},text));},data=>{
-      const review=reviewAttention(data);
-      hooks.reviewCount(review?.count??0);rota?.showReviews(review?.rota_ids??[],data.review_rotas??[]);});
+      const review=data&&reviewAttention(data);
+      hooks.reviewCount(review?.count??0);rota?.showReviews(review?.rota_ids??[],data?.review_rotas??[]);});
   (weeks?side:main).append(needs.node);  // beside the next duty when the weeks run under both
   // A staff sign-in without a staff profile: say why no duties or requests show, and who links it (SCA-02); after Needs
   // you, never the page's first element (maintenance).
@@ -543,11 +545,12 @@ export const onPhone=(n:Need)=>n.to==='requests'||!!n.phone;
  *  "All clear" while one waits. Its Retry reads /api/home again, nothing else (H-13). No count in the head or the footer: the
  *  rows are there (D-021). */
 function needsCard(ctx:Context,hooks:HomeHooks,phone:boolean,reading:Promise<HomeData|Error>,extra:HTMLElement|null,status:(text:string)=>void,
-  showReviews:(data:HomeData)=>void){
+  showReviews:(data?:HomeData)=>void){
   const heading=el('h2',{id:'home-needs-title',tabindex:-1},'Needs you'),body=el('div',{class:'home-body'});
   const node=el('section',{class:'panel home-card home-needs','aria-labelledby':'home-needs-title'},el('div',{class:'home-head'},heading,el('span',{class:'home-aside home-links'},extra||'')),body);
   // away: items a phone leaves to a desktop; they still count, so a phone never says All clear while one waits.
-  let rows:Need[]|null=null,acks:Need[]=[],away:Need[]=[];
+  let rows:Need[]|null=null,acks:Need[]=[],away:Need[]=[],checking=false;
+  const loading=()=>skeleton('lines','Loading what needs you…');
   const draw=()=>{const newest=turn(body);whenFree(()=>{if(newest())paint();});},paint=()=>{if(!rows)return;const all=[...acks,...rows];
     // D-021 (ruling 10 Nov, reverses H-05): the rows and "N items need a desktop" are on the card; the footer never
     // repeats their count, nor All clear (ME-17).
@@ -561,31 +564,67 @@ function needsCard(ctx:Context,hooks:HomeHooks,phone:boolean,reading:Promise<Hom
         n.items?el('ul',{class:'home-need-items'},...n.items.map((x,j)=>el('li',{},el('small',{class:'truncate',id:`${id}-${j}`,title:x.context},...(x.renderContext?x.renderContext():[x.context])),
           x.action?button(x.action,x.go,'secondary small',{'aria-describedby':`${id} ${id}-${j}`}):''))):!n.action?'':button(n.action,n.go,'secondary small',n.action==='Review'
           ? {'aria-label':[n.action,n.title,n.context].filter(Boolean).join(', ')} : {'aria-describedby':id}),
-        {tag:'li',cls:'',attrs:{'data-need':n.key||''}});})):elsewhere?document.createTextNode(''):el('p',{class:'home-clear'},'All clear ',el('span',{'aria-hidden':'true'},'✓')),...(elsewhere?[elsewhere]:[])]);};
-  // A delegation boundary can change Needs you without a write or a live notification.
+        {tag:'li',cls:'',attrs:{'data-need':n.key||''}});})):elsewhere?document.createTextNode(''):checking?loading():el('p',{class:'home-clear'},'All clear ',el('span',{'aria-hidden':'true'},'✓')),...(elsewhere?[elsewhere]:[])]);};
+  // Delegation changes need no write or live notification. Only a mounted card owns the badge and the
+  // next read. A background draw may spend its entire interval off screen, or be abandoned altogether.
   const lifetime=pageReadSignal();
-  let reviewTimer:number|undefined;
-  lifetime.addEventListener('abort',()=>clearTimeout(reviewTimer),{once:true});
-  const take=(data:HomeData|Error,retried=false)=>{
-    clearTimeout(reviewTimer);
+  whenPageMounts(node,()=>{
+    if(!lifetime.aborted&&'waiting' in node.dataset&&!node.querySelector('[data-need="reviews"]'))hooks.reviewCount(0);
+  });
+  const watch=(deadline:number)=>{
+    const clock=new AbortController(),{signal}=clock;
+    let timer:number|undefined;
+    const stopClock=()=>{clearTimeout(timer);clock.abort();};
+    untilLeft(node,stopClock);
+    const check=()=>{
+      clearTimeout(timer);
+      if(lifetime.aborted||!node.isConnected){stopClock();return;}
+      const left=deadline-Date.now();
+      if(left>0){timer=window.setTimeout(check,Math.min(left,2**31-1));return;}
+      if(!checking){
+        checking=true;
+        // A held button or a later notice must never bring the expired decision (or All clear) back.
+        rows=(rows||[]).filter(n=>n.key!=='reviews');away=away.filter(n=>n.key!=='reviews');
+        if(body.querySelector('[data-need="reviews"],.home-clear,.home-elsewhere,.loading')){turn(body);paint();}
+        showReviews();
+      }
+      if(!document.hidden){stopClock();read(false);}
+    };
+    lifetime.addEventListener('abort',stopClock,{once:true,signal});
+    document.addEventListener('visibilitychange',check,{signal});
+    for(const event of ['focus','pageshow'])window.addEventListener(event,check,{signal});
+    check();
+  };
+  const take=(data:HomeData|Error,source:'opening'|'deadline'|'retry')=>{
+    const retried=source==='retry';
     if(lifetime.aborted||!alive(node))return;
-    if(data instanceof Error){if(sessionChanged(data))return;if(refused(data))rows=null;status('What needs you is unavailable');
-      const again=()=>read(true);
-      const failed=loadFailed('what needs you',data,again,'needs');
+    if(data instanceof Error){if(sessionChanged(data))return;rows=null;status('What needs you is unavailable');
+      const failed=loadFailed('what needs you',data,()=>read(true),'needs');
+      whenPageMounts(node,()=>{if(!lifetime.aborted)showReviews();});
       void put(body,[failed],refused(data));if(retried)failed.querySelector('button')?.focus();return;}
-    recovered('needs');const every=needsOf(ctx,hooks,data);rows=every.filter(n=>!phone||onPhone(n));away=every.filter(n=>phone&&!onPhone(n));draw();
-    showReviews(data);if(retried)heading.focus();
-    if(typeof data.review_refresh_in_ms==='number'){
-      const delay=Math.min(Math.max(1,data.review_refresh_in_ms),2**31-1);
-      reviewTimer=window.setTimeout(()=>{if(node.isConnected&&!lifetime.aborted)read(false,true);},delay);
-    }};
-  // A failure's Retry (and a timeout's: api.ts READ_TIMEOUT) reads /api/home again.
-  const read=(retried:boolean,quiet=false)=>{
-    if(!quiet)void put(body,[skeleton('lines','Loading what needs you…')]);
-    void get<HomeData>('/api/home',{fresh:true,quiet}).then(d=>d,(e:Error)=>e).then(d=>take(d,retried));};
-  body.append(skeleton('lines','Loading what needs you…'));waiting(node,reading.then(d=>take(d)));
+    const deadline=reviewDeadline(data);
+    if(deadline!==undefined)node.dataset.reviewTimed='';else delete node.dataset.reviewTimed;
+    whenPageMounts(node,()=>{
+      if(lifetime.aborted)return;
+      checking=false;
+      if(deadline!==undefined&&deadline<=Date.now()){
+        // One replacement for an expired opening answer. If even that arrives too late, let the reader retry.
+        if(source==='opening'){watch(deadline);return;}
+        rows=null;showReviews();turn(body);
+        redraw(body,[readFailed('what needs you',new Error('The review check expired.'),()=>read(true))]);return;
+      }
+      recovered('needs');const every=needsOf(ctx,hooks,data);rows=every.filter(n=>!phone||onPhone(n));away=every.filter(n=>phone&&!onPhone(n));draw();
+      showReviews(data);if(retried){status('');heading.focus();}
+      if(deadline!==undefined)watch(deadline);
+    });
+  };
+  const read=(retried:boolean)=>{
+    if(lifetime.aborted||!node.isConnected)return;
+    if(retried)void put(body,[loading()]);
+    void get<HomeData>('/api/home',{fresh:true,quiet:!retried}).then(d=>d,(e:Error)=>e).then(d=>take(d,retried?'retry':'deadline'));};
+  body.append(loading());waiting(node,reading.then(d=>take(d,'opening')));
   return {node,notices:(pending:Row[])=>{acks=pending.map(n=>({key:'acknowledge',tone:'warn',count:1,title:'Notice to acknowledge',context:String(n.name||''),action:'Read',
-    go:()=>{const at=document.querySelector<HTMLElement>(`#main [data-notice-id="${CSS.escape(String(n.id))}"]`);at?.querySelector<HTMLElement>('.home-notice-more:not([hidden])[aria-expanded=false]')?.click();at?.scrollIntoView({block:'center'});at?.querySelector<HTMLElement>('.home-notice-ack')?.focus();}}));draw();}};
+    go:()=>{const at=document.querySelector<HTMLElement>(`#main [data-notice-id="${CSS.escape(String(n.id))}"]`);at?.querySelector<HTMLElement>('.home-notice-more:not([hidden])[aria-expanded=false]')?.click();at?.scrollIntoView({block:'center'});at?.querySelector<HTMLElement>('.home-notice-ack')?.focus();}}));if(rows)draw();}};
 }
 
 // ---- Rota: the months around today ----

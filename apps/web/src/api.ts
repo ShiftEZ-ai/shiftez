@@ -528,7 +528,7 @@ async function sent<T>(path:string, options:RequestOptions, answered:(down:boole
       answered(false);
       if(!quiet)clearApiStatus();
     }
-    cached.at=asked;cached.epoch=epoch;return cached.payload as T;
+    cached.at=asked;cached.epoch=epoch;return timedHomeReply(path,cached.payload,asked) as T;
   }
   const text=await response.text().catch(()=>'');let payload:any,parsed=true;
   requireSession(generation,discarded);left();
@@ -609,12 +609,23 @@ async function sent<T>(path:string, options:RequestOptions, answered:(down:boole
   // A reply without an ETag that reads the same as the one kept is the kept one (as a 304 is): a page shown from it
   // needs no redraw (keptReads).
   const digest=tag?undefined:textDigest(text);
-  if(!options.method&&cached&&!tag&&cached.digest===digest){cached.at=asked;cached.epoch=epoch;return cached.payload as T;}
-  const result=plainFindings(payload);
+  if(!options.method&&cached&&!tag&&cached.digest===digest){cached.at=asked;cached.epoch=epoch;return timedHomeReply(path,cached.payload,asked) as T;}
+  const result=timedHomeReply(path,plainFindings(payload),asked);
   if(response.ok)clearApiStatus();
   if(!options.method&&!onSession&&parsed&&path!=='/api/pulse')keep(path,{tag,digest,payload:result,size:text.length,at:asked,epoch});
   noteRevision(result);noteAnswer(path,options.body,result);
   return result as T;
+}
+// Measure Home's review interval from dispatch so transit and startup cannot extend it.
+// Identical bodies can answer different requests. Keep the older reader's deadline intact.
+const reviewDeadlines=new WeakMap<object,number>();
+export const reviewDeadline=(reply:object)=>reviewDeadlines.get(reply);
+function timedHomeReply<T>(path:string,value:T,asked:number):T{
+  if(path!=='/api/home'||!value||typeof value!=='object'||!('review_refresh_in_ms' in value))return value;
+  const reply=reviewDeadlines.has(value)?{...value}:value;
+  const ms=value.review_refresh_in_ms;
+  reviewDeadlines.set(reply,asked+(typeof ms==='number'&&Number.isFinite(ms)?ms:0));
+  return reply;
 }
 /* Replies kept for this tab (FE-PERF). Every read's last reply, in memory only (never the disk cache), cleared on
  * sign-out: a big one revalidates with its ETag, and a page opened again shows its kept replies at once (keptReads). */

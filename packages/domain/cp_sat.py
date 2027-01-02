@@ -1369,7 +1369,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
         from .validation import record_completeness_issues
         completeness = record_completeness_issues(  # its facts are fixed: identify them once, not once per person and duty
             EvaluationSnapshot(data), [s for s in shifts if s['id'] in selected],
-            population_filter=allowed_population)
+            population_filter=allowed_population if has_population_filter else None)
         if completeness:
             result['record_completeness_issues'] = completeness
             publish_issues([

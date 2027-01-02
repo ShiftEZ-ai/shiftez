@@ -1571,7 +1571,7 @@ def _qualification_key(data, person_id, shift, definition, a, b):
 
 
 def _completeness_peers(data, shifts):
-    """Group duties whose qualification answer is the same for every person: (first duty, definition, a, b, duties).
+    """Group duties by type and qualification inputs, preserving rota order within each group.
 
     Qualification compares a duty's times only with whole-day record dates, so two duties lying between the same
     dates get the same answer for the same duty type, clinics and required records.
@@ -1600,8 +1600,11 @@ def _completeness_peers(data, shifts):
         key = (shift['assignment_type_id'], shift.get('location_id'), tuple(shift['service_ids']),
                tuple(definition.get('allowed_category_ids') or ()), *_programme_key(definition, shift),
                bisect_right(points, a), bisect_left(points, b))
-        peers.setdefault(key, (shift, definition, a, b, []))[-1].append(shift)
-    return list(peers.values())
+        peers.setdefault(key, []).append(shift)
+    # Within this set of date boundaries, identify peers that differ only by type.
+    # Each type still supplies its own representative and warning identity.
+    setups = {}
+    return [(setups.setdefault(key[1:], object()), same) for key, same in peers.items()]
 
 
 def record_completeness_issues(data, shifts, *, population_filter=None):
@@ -1635,6 +1638,8 @@ def record_completeness_issues(data, shifts, *, population_filter=None):
     shift_order = {id(row): index for index, row in enumerate(active_shifts)}
     shift_meta = {}
     fixed_window = ws_start is not None and ws_end is not None
+    # Rotation grants can name duty types. A population filter can change the representative per person.
+    share = fixed_window and population_filter is None and not data.get('rotation_type_service_grants')
 
     def add_effective_state(key, person_id, failure, *, duty, order):
         # For a fixed planning window, the same records give the same evidence across duties.
@@ -1691,7 +1696,8 @@ def record_completeness_issues(data, shifts, *, population_filter=None):
         eligibilities_by_service = None
         all_eligs = ()
         assigned = pid in assigned_people
-        for _, _, _, _, same in peers:
+        answers = {}
+        for peer_setup, same in peers:
             # Peers are appended in rota order. Only the last eligible duty supplies the state.
             if assigned or population_filter is None:
                 shift = same[-1]
@@ -1701,9 +1707,19 @@ def record_completeness_issues(data, shifts, *, population_filter=None):
                     continue
             order = shift_order[id(shift)]
             if order not in shift_meta:
-                shift_meta[order] = (_effective_type_definition_view(data, shift), aware(shift['start']), aware(shift['end']))
-            definition, a, b = shift_meta[order]
-            failures = qualification_failures(data, pid, shift, definition, a, b)
+                definition = _effective_type_definition_view(data, shift)
+                a, b = aware(shift['start']), aware(shift['end'])
+                setup = None
+                if share and a < b and (department := type_department(data, shift)) is not None:
+                    # Resolve the department and booking mode of the actual representative.
+                    setup = (peer_setup, department, eligibility_mode(shift, definition))
+                shift_meta[order] = definition, a, b, setup
+            definition, a, b, setup = shift_meta[order]
+            failures = answers.get(setup) if setup is not None else None
+            if failures is None:
+                failures = qualification_failures(data, pid, shift, definition, a, b)
+                if setup is not None:
+                    answers[setup] = failures
             if not failures:
                 continue
             codes = {f['code'] for f in failures}

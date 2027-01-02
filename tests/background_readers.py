@@ -33,6 +33,7 @@ READERS = {
     'main.check_admitted': 'main loop',
     'main.claim_pending': 'main loop',
     'main.heartbeat': 'main loop',
+    'metrics_server.refresh_worker_gauges': 'metrics scrape',
     'main.database_answers': 'email recovery',
     'main.departments_with_email': 'email recovery',
     'main.issue_invoices': 'main loop',

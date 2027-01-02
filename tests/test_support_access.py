@@ -126,6 +126,7 @@ def test_an_approval_opens_one_department_to_read_and_nothing_to_change(inside):
     assert error.value.code == "SUPPORT_READ_ONLY"
     # The console, the approval itself and every kind of change are closed to it.
     assert code(client.get(PATH), 403) == "FORBIDDEN" and code(client.get(OURS), 403) == "FORBIDDEN"
+    assert code(client.get(f"{PATH}/{organisation}/entitlements"), 403) == "FORBIDDEN"
     refused = [client.post(f"{OURS}/{grant['id']}/approve", json={"reason": REASON}),
                client.post(f"{PATH}/{organisation}/pause", json={"reason": REASON}),
                client.post("/api/commands", json={"kind": "catalogue.create", "payload": {"catalogue": "people", "value": {"display_name": "Synthetic"}, "reason": REASON}}, headers={"idempotency-key": "x" * 20}),

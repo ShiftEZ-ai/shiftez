@@ -10,7 +10,9 @@ from apps.api import models as m
 from apps.api.auth import session_actor
 from apps.api.db import bind_organisation, transaction
 from apps.api.errors import Problem
-from apps.api.services.hierarchical_settings import Scope, platform_upsert, resolve, upsert
+from apps.api.services.hierarchical_settings import (
+    Scope, _creation_timezone, new_organisation_timezone, platform_upsert, resolve, upsert,
+)
 from apps.api.settings import new_department_timezone
 from packages.contracts import schemas as s
 from . import test_postgres_roles as pg_roles
@@ -21,6 +23,13 @@ runtime = pg_roles.runtime
 def _login(h, role="operator"):
     client = h.client(role)
     return partial(session_actor, token=client.cookies["rota_session"], csrf=client.cookies["rota_csrf"], settings=h.settings)
+
+
+def set_installation_timezone(h, value, state="override"):
+    authorise = _login(h)
+    with transaction(h.app.state.engine, write=True) as db:
+        platform_upsert(db, organisation_id=None, scope_type="system", scope_id=None,
+                        setting_key="default_timezone", value=value, state=state, updated_by=authorise(db).identity_id)
 
 
 def _active_floor(db, org, actor):
@@ -178,6 +187,24 @@ def test_installation_timezone_is_validated_and_defaults_to_utc(monkeypatch):
         new_department_timezone()
 
 
+def test_timezone_precedence_and_reset_for_new_organisations(monkeypatch):
+    monkeypatch.delenv("ROTA_DEFAULT_TIMEZONE", raising=False)
+    assert _creation_timezone(None, None).model_dump() == {"value": "UTC", "locked": False}
+    monkeypatch.setenv("ROTA_DEFAULT_TIMEZONE", "Etc/GMT+11")
+    row = m.InstallationSetting(setting_key="default_timezone", state="override", value="Pacific/Kiritimati")
+    assert _creation_timezone(row, None).value == "Pacific/Kiritimati"
+    assert _creation_timezone(row, "Europe/Dublin").value == "Europe/Dublin"
+    row.state = "locked"
+    assert _creation_timezone(row, row.value).model_dump() == {"value": row.value, "locked": True}
+    with pytest.raises(Problem, match="locked"):
+        _creation_timezone(row, "Europe/Dublin")
+    row.state, row.value = "inherit", None
+    assert _creation_timezone(row, None).model_dump() == {"value": "Etc/GMT+11", "locked": False}
+    row.state, row.value = "override", "Not/AZone"
+    with pytest.raises(Problem, match="IANA"):
+        _creation_timezone(row, "UTC")
+
+
 def test_system_writes_and_aliases_are_fail_closed(h):
     seed = h.seed
     with transaction(h.app.state.engine, write=True) as db:
@@ -210,6 +237,8 @@ def test_tenant_context_is_required_for_hierarchy_reads_and_writes(h):
             upsert(db, organisation_id=org, scope_type="organisation", scope_id=org,
                    setting_key="default_timezone", value="UTC", state="override")
         bind_organisation(db, org)
+        with pytest.raises(Problem, match="tenant-bound"):
+            new_organisation_timezone(db)
         upsert(db, organisation_id=org, scope_type="organisation", scope_id=org,
                setting_key="default_timezone", value="UTC", state="override")
     with transaction(h.app.state.engine, write=True) as db:
@@ -265,6 +294,10 @@ def test_postgres_system_policy_tenant_isolation_and_locked_scopes(runtime, pg):
     engine = runtime.app.state.engine
     org = pg.seed["organisation_id"]
     actor, authorise = pg.seed["identities"]["operator"], _login(runtime)
+    with transaction(engine) as db:
+        db.execute(text("SELECT set_config('rota.organisation_id', :org, true)"), {"org": org})
+        with pytest.raises(Problem, match="tenant-bound"):
+            new_organisation_timezone(db)
     with transaction(pg.app.state.engine, write=True) as owner:
         other = second_organisation(owner, "synthetic-password-hash")
         owner.execute(text("""INSERT INTO installation_settings

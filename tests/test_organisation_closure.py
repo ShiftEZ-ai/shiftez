@@ -17,6 +17,7 @@ from apps.api.services.organisation_closure import PurgeIncomplete, purge_one
 
 from .clock_support import freeze_clock
 from .conftest import grant_branding_editor
+from .test_snapshot_input_stamp import other_organisation_and_department
 
 
 def test_closed_admin_neither_pauses_sign_in_nor_allows_recovery(monkeypatch):
@@ -109,8 +110,7 @@ def test_disabled_writers_do_not_access_storage(monkeypatch):
 
 
 @pytest.mark.parametrize('mixed_schema', [False, True])
-def test_disabled_posts_preserve_export_and_allow_authorised_cancellation(h, monkeypatch, mixed_schema):
-    grant_branding_editor(h)
+def test_disabled_posts_preserve_export_and_allow_authorised_cancellation(h, branding_editor, monkeypatch, mixed_schema):
     admin, staff = h.client('admin'), h.client('staff')
     org = h.seed['organisation_id']
     bound = organisation_engine(h.app.state.engine, org)
@@ -175,8 +175,7 @@ def test_closure_requires_export_can_be_cancelled_and_purges_only_one_tenant(h, 
 
 @pytest.mark.parametrize('failure', [PurgeIncomplete('synthetic identity'), IntegrityError(
     'synthetic query', {'identity': 'private'}, ValueError('synthetic driver details'))])
-def test_closure_rolls_back_and_blocks_when_deletion_fails(h, monkeypatch, cleared, failure):
-    grant_branding_editor(h)
+def test_closure_rolls_back_and_blocks_when_deletion_fails(h, branding_editor, monkeypatch, cleared, failure):
     delete_rows = Mock(side_effect=failure)
     monkeypatch.setattr(organisation_closure, '_delete_owned_rows', delete_rows)
     detail = _assert_blocked_purge(h, h.client('admin'), {'confirmation': True, 'reason': 'Synthetic failure test'})
@@ -203,72 +202,63 @@ def _assert_blocked_purge(h, client, request):
 
 def _composite_scope_rows(db, h):
     """Create one row for each composite closure key with its real tenant parents."""
-    identity_id = h.seed['identities']['admin']
-    workspace = m.Workspace(department_id=h.seed['department_id'], name='Synthetic closure workspace',
-                            starts_on=date(2026, 10, 4), ends_on=date(2026, 10, 5), created_by=identity_id,
-                            last_edited_by=identity_id)
-    db.add(workspace)
+    department, identity_id = h.seed['department_id'], h.seed['identities']['admin']
+    workspace = m.Workspace(department_id=department, name='Synthetic closure workspace', created_by=identity_id,
+                            last_edited_by=identity_id, starts_on=date(2026, 10, 4), ends_on=date(2026, 10, 5))
+    contact_type = m.ContactType(department_id=department, name='Synthetic phone', kind='phone',
+                                 starts_on=date(2026, 1, 1), visibility={})
+    db.add_all([workspace, contact_type])
     db.flush()
-    job = m.Job(department_id=h.seed['department_id'], workspace_id=workspace.id, requested_by=identity_id,
+    job = m.Job(department_id=department, workspace_id=workspace.id, requested_by=identity_id,
                 kind='validation', input_fingerprint='synthetic-closure', input_snapshot={})
     start = datetime(2026, 10, 4, 8, tzinfo=UTC)
     shift = m.Shift(workspace_id=workspace.id, assignment_type_id=h.seed['type'], type_revision=1,
                     type_snapshot={}, location_id=h.seed['locations'][0], start=start,
                     end=start + timedelta(hours=1), attributes={})
+    person_contact = m.PersonContact(department_id=department, person_id=h.seed['people'][0],
+                                     contact_type_id=contact_type.id, value='synthetic-contact')
     db.add_all([job, shift])
     db.flush()
     db.add_all([
+        person_contact,
         m.JobCandidateEvidence(job_id=job.id, ordinal=1, shift_id=shift.id, payload={'synthetic': 'candidate'}),
         m.JobFeasibilityResult(job_id=job.id, attempt=1, payload={'synthetic': 'feasible'}),
         m.ShiftService(shift_id=shift.id, service_id=h.seed['services'][0]),
         m.WorkspaceReadProjection(workspace_id=workspace.id, audience='closure-test', kind='snapshot',
                                   stamp='synthetic', value={'synthetic': True}),
-        m.IntegrationCredential(department_id=h.seed['department_id'], kind='github_issues', repo='synthetic/repo',
-                               token_ciphertext=b'synthetic-secret-ciphertext', token_hint='test',
-                               connected_by=identity_id),
+        m.IntegrationCredential(department_id=department, kind='github_issues', connected_by=identity_id,
+                                repo='synthetic/repo', token_ciphertext=b'synthetic-secret-ciphertext', token_hint='test'),
     ])
-    contact_type = m.ContactType(department_id=h.seed['department_id'], name='Synthetic phone', kind='phone',
-                                starts_on=date(2026, 1, 1), visibility={})
-    db.add(contact_type)
     db.flush()
-    person_contact = m.PersonContact(department_id=h.seed['department_id'], person_id=h.seed['people'][0],
-                                     contact_type_id=contact_type.id, value='synthetic-contact')
-    db.add(person_contact)
-    db.flush()
-    return contact_type, person_contact
+    return workspace, job, shift, contact_type, person_contact
 
 
 def test_closure_exports_deletes_and_detects_composite_key_rows(h, monkeypatch, cleared):
     """Composite-key children follow their tenant parent through all three closure phases."""
-    organisation_id = h.seed['organisation_id']
-    identity_id = h.seed['identities']['admin']
+    organisation_id, identity_id = h.seed['organisation_id'], h.seed['identities']['admin']
     with transaction(h.app.state.engine, write=True) as db:
-        contact_type, person_contact = _composite_scope_rows(db, h)
+        _, _, _, contact_type, person_contact = _composite_scope_rows(db, h)
         db.add(m.OrganisationClosure(organisation_id=organisation_id, requested_by=identity_id,
                                      reason='Synthetic composite closure test', state='pending',
                                      purge_at=m.now(), retention_until=m.now() + timedelta(days=30)))
         db.flush()
         actor = SimpleNamespace(identity_id=identity_id, organisation_id=organisation_id)
-        scoped_names = ('workspaces', 'jobs', 'shifts', 'job_candidate_evidence',
-                        'job_feasibility_results', 'shift_services', 'workspace_read_projections',
-                        'integration_credentials', 'contact_types', 'person_contacts')
-        tenant_tables = organisation_closure._tenant_tables
-        monkeypatch.setattr(organisation_closure, '_tenant_tables',
-                            lambda db: [t for t in tenant_tables(db) if t.name in scoped_names])
+        singletons = {'job_candidate_evidence', 'job_feasibility_results', 'shift_services',
+                      'workspace_read_projections', 'person_contacts'}
+        scoped_names = singletons | {'workspaces', 'jobs', 'shifts', 'integration_credentials', 'contact_types'}
+        tables = [t for t in organisation_closure._tenant_tables(db) if t.name in scoped_names]
+        monkeypatch.setattr(organisation_closure, '_tenant_tables', lambda db: tables)
         monkeypatch.setattr(organisation_closure, 'require_editor', lambda *_args: None)
 
         payload, _ = organisation_closure.export(db, actor)
-        assert {'job_candidate_evidence', 'job_feasibility_results', 'shift_services',
-                'workspace_read_projections', 'contact_types', 'person_contacts'} <= payload['tables'].keys()
+        assert singletons | {'contact_types'} <= payload['tables'].keys()
         assert not {'token_ciphertext', 'token_hint'}.intersection(payload['tables']['integration_credentials'][0])
 
         owned = organisation_closure._scope(db, organisation_id)
         assert (h.seed['department_id'], contact_type.id) in owned['contact_types']
         assert (person_contact.id,) in owned['person_contacts']
         assert organisation_closure._scope(db, organisation_id) == owned
-        assert all(len(owned[name]) == 1 for name in (
-            'job_candidate_evidence', 'job_feasibility_results', 'shift_services', 'workspace_read_projections',
-            'person_contacts'))
+        assert all(len(owned[name]) == 1 for name in singletons)
 
         organisation_closure._delete_owned_rows(db, organisation_id, owned)
         assert not organisation_closure._scope(db, organisation_id)
@@ -276,32 +266,24 @@ def test_closure_exports_deletes_and_detects_composite_key_rows(h, monkeypatch, 
 
 def test_closure_preserves_platform_rows_for_shared_identity(h, monkeypatch, cleared):
     """Tenant identity rows are removed while platform classifications and leases survive."""
-    organisation_id = h.seed['organisation_id']
-    identity_id = h.seed['identities']['admin']
+    organisation_id, identity_id = h.seed['organisation_id'], h.seed['identities']['admin']
+    _, other_department = other_organisation_and_department(h)
     with transaction(h.app.state.engine, write=True) as db:
-        other = m.Organisation(name='Synthetic second organisation')
-        db.add(other)
-        db.flush()
-        other_department = m.Department(organisation_id=other.id, name='Synthetic second department')
-        db.add(other_department)
-        db.flush()
-        db.add(m.RoleBinding(identity_id=identity_id, department_id=other_department.id, role='staff',
+        db.add(m.RoleBinding(identity_id=identity_id, department_id=other_department, role='staff',
                              starts_on=date(2020, 1, 1)))
         lease = m.EventStreamLease(id='synthetic-shared-lease', identity_id=identity_id,
                                    expires_at=m.now() + timedelta(hours=1))
         db.add(lease)
         db.flush()
-        classification_id = db.scalar(select(m.TestClassification.id).where(
-            m.TestClassification.identity_id == identity_id))
+        classification_id = db.scalar(select(m.TestClassification.id).filter_by(identity_id=identity_id))
         owned = organisation_closure._scope(db, organisation_id)
         assert 'identities' not in owned
-        other_binding = db.scalar(select(m.RoleBinding.id).where(m.RoleBinding.department_id == other_department.id))
+        other_binding = db.scalar(select(m.RoleBinding.id).where(m.RoleBinding.department_id == other_department))
         assert other_binding and (other_binding,) not in owned['role_bindings']
 
         scoped_names = ('role_bindings', 'event_stream_leases', 'test_classifications')
-        tenant_tables = organisation_closure._tenant_tables
-        monkeypatch.setattr(organisation_closure, '_tenant_tables',
-                            lambda db: [t for t in tenant_tables(db) if t.name in scoped_names])
+        tables = [t for t in organisation_closure._tenant_tables(db) if t.name in scoped_names]
+        monkeypatch.setattr(organisation_closure, '_tenant_tables', lambda db: tables)
         organisation_closure._delete_owned_rows(db, organisation_id, owned)
 
         assert db.get(m.RoleBinding, next(iter(owned['role_bindings']))) is None

@@ -434,6 +434,9 @@ class Settings:
     # Optional runtime release identity (CalVer/SemVer id and 40-hex commit SHA).
     release_id: str = ""
     release_commit: str = ""
+    # Internal scrape token. An unset token keeps the endpoint disabled rather than exposing process telemetry.
+    metrics_token: str = field(default="", repr=False)
+    worker_metrics_port: int = 0
     # The storage prefix of the previous web bundle while a deployment's tabs move off it (issue 1269); empty after.
     legacy_client_prefix: str = ""
 
@@ -479,6 +482,8 @@ class Settings:
             status_directory=env_alias("STATUS_DIRECTORY", "/data/status"),
             release_id=os.getenv("SHIFTEZ_RELEASE_ID", "").strip(),
             release_commit=os.getenv("SHIFTEZ_RELEASE_COMMIT", "").strip(),
+            metrics_token=secret_from_env("METRICS_TOKEN", optional=True),
+            worker_metrics_port=int_env_alias("WORKER_METRICS_PORT", 0),
             legacy_client_prefix=os.getenv("ROTA_LEGACY_CLIENT_PREFIX", "").strip(),
             **{name: int(os.getenv("ROTA_" + name.upper(), getattr(cls, name)))
                for name in ("session_idle_minutes", "session_hours", "rate_commands_per_minute", "rate_exports_per_minute",
@@ -669,6 +674,10 @@ class Settings:
             raise RuntimeError("ROTA_GENERATION_ENGINE must be legacy or cp_sat")
         if self.environment not in {"development", "test", "production"}:
             raise RuntimeError("ROTA_ENV must be development, test or production")
+        if not 0 <= self.worker_metrics_port <= 65535 or (self.worker_metrics_port and not self.metrics_token):
+            raise RuntimeError("ROTA_WORKER_METRICS_PORT must be 0 (off) or 1..65535 with METRICS_TOKEN")
+        if self.metrics_token and len(self.metrics_token) < 32:
+            raise RuntimeError("METRICS_TOKEN must be at least 32 characters when configured")
         if self.deployment == "production" and self.publish_test_people_only:
             raise RuntimeError("FMUC_PUBLISH_TEST_PEOPLE_ONLY must be absent in production")
         refuse_test_flags(self.environment)

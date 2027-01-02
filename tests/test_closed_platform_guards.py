@@ -29,7 +29,8 @@ def test_state_change_checks_fresh_locked_organisation_before_department_or_bill
     assert (refused.value.status, refused.value.code) == (409, 'ORGANISATION_CLOSED')
     db.scalar.assert_called_once()
     locked = db.scalar.call_args.args[0]
-    assert 'FOR UPDATE' in str(locked.compile(dialect=postgresql.dialect()))
+    sql = str(locked.compile(dialect=postgresql.dialect()))
+    assert 'FOR UPDATE' in sql and 'paused_reason' not in sql
     assert locked.get_execution_options()['populate_existing'] is True
     resume.assert_not_called()
     db.add.assert_not_called()
@@ -45,9 +46,10 @@ def test_platform_status_requires_explicit_closure_even_on_a_change_receipt(clos
     db = MagicMock(info={})
     result = platform._changed(db, SimpleNamespace(organisation_id=row.id), row)['organisation'].model_dump()
     assert result['closed'] is closed
+    assert result['paused_reason'] is None
     assert 'closed_at' not in result and 'closed_reason' not in result
     if closed:
-        assert result['paused_reason'] is None and result['first_admin'] is None
+        assert result['first_admin'] is None
     del result['closed']
     with pytest.raises(ValidationError) as missing:
         s.PlatformOrganisation.model_validate(result)

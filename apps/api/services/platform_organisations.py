@@ -9,6 +9,7 @@ from dataclasses import replace
 from types import SimpleNamespace
 
 from sqlalchemy import func, or_, select
+from sqlalchemy.orm import defer
 
 from apps.api import live
 from apps.api import models as m
@@ -30,6 +31,7 @@ PERMISSION = 'platform.organisations'
 CREATED, PAUSED, REACTIVATED = 'organisation.create', 'organisation.pause', 'organisation.reactivate'
 PAYMENT = 'organisation.payment.record'
 EVENTS = (CREATED, PAUSED, REACTIVATED, 'account.resend')
+WITHOUT_PAUSE_REASON = defer(m.Organisation.paused_reason, raiseload=True)
 
 
 def _first_admin_ids(db, organisation_ids):
@@ -69,7 +71,8 @@ def _rows(db, actor, organisations):
     return [s.PlatformOrganisation.model_validate(json_value({
         **{key: getattr(row, key) for key in ('id', 'name', 'timezone', 'week_start')},
         'closed': row.closed_at is not None,
-        'paused_reason': None if row.closed_at is not None else row.paused_reason,
+        # A pause receipt can still have the raw reason in memory. Only the organisation's audit shows it.
+        'paused_reason': None,
         **{key: aware(value) if (value := getattr(row, key)) else None for key in ('created_at', 'paused_at')},
         'departments': departments.get(row.id, 0),
         'sign_ins': sign_ins[row.id].people if row.id in sign_ins else 0,
@@ -88,7 +91,7 @@ def listing(db, actor, settings=None, *, search=None, cursor=None, limit=None):
     limit = limit or s.PLATFORM_ORGANISATION_LIMITS['page']
     require(1 <= limit <= s.PLATFORM_ORGANISATION_LIMITS['page'], 'INVALID_LIMIT', 'Page size is out of range', 422)
     page, next_cursor = name_page(db, m.Organisation, kind='organisations', search=search, cursor=cursor,
-                                  limit=limit, settings=settings, full_rows=True)
+                                  limit=limit, settings=settings, row_loader=WITHOUT_PAUSE_REASON)
     count_query = select(func.count()).select_from(m.Organisation)
     if search:
         count_query = count_query.where(name_matches(m.Organisation.name, search))
@@ -96,7 +99,7 @@ def listing(db, actor, settings=None, *, search=None, cursor=None, limit=None):
 
 
 def _found(db, organisation_id, *, lock=False):
-    query = select(m.Organisation).where(m.Organisation.id == organisation_id)
+    query = select(m.Organisation).options(WITHOUT_PAUSE_REASON).where(m.Organisation.id == organisation_id)
     if lock:
         # A row lock alone can still return the pre-lock instance from the identity map.
         query = query.with_for_update().execution_options(populate_existing=True)
@@ -117,7 +120,7 @@ def detail(db, actor, organisation_id, settings):
     organisation = _found(db, organisation_id)
     E = m.AuditEvent
     first = _first_admin_ids(db, [organisation.id]).get(organisation.id)
-    events = db.execute(select(E.id, E.action, E.reason, E.created_at)
+    events = db.execute(select(E.id, E.action, E.created_at)
         .join(m.Department, m.Department.id == E.department_id)
         # Only what happened here: an administrator's own resend to a colleague is not the platform's to read.
         .where(m.Department.organisation_id == organisation.id, E.action.in_(EVENTS),
@@ -155,7 +158,8 @@ def _write(engine, authorise, organisation_id, operation, correlation_id):
         require_current_schema(db)
         actor = authorise(db)
         require_permission(actor, PERMISSION)
-        bind_organisation(db, organisation_id)
+        if organisation_id is not None:
+            bind_organisation(db, organisation_id)
         return operation(db, actor)
     return retry_write(engine, run, context={'correlation_id': correlation_id})
 
@@ -169,9 +173,10 @@ def create(engine, authorise, value, settings, correlation_id):
     def operation(db, actor):
         from .accounts import invite
         db.info.pop('one_time_link', None)  # a retried attempt starts without the last one's link
-        made = db.get(m.Organisation, value.id)
+        made = db.get(m.Organisation, value.id, options=[WITHOUT_PAUSE_REASON])
         if made is not None:
             # The same request again: say what it made, and change nothing.
+            bind_organisation(db, made.id)
             maker = db.scalar(select(m.AuditEvent.actor_id).join(
                 m.Department, m.Department.id == m.AuditEvent.department_id).where(
                 m.Department.organisation_id == made.id, m.AuditEvent.action == CREATED))
@@ -193,7 +198,8 @@ def create(engine, authorise, value, settings, correlation_id):
         _audit(db, actor.identity_id, department, CREATED, value.reason, correlation_id, target_label=organisation.name,
                first_admin_identity_id=result['record']['id'])
         return _changed(db, actor, organisation)
-    return _write(engine, authorise, value.id, operation, correlation_id)
+    # Provisioning resolves installation defaults before binding. Replays bind only to the prior result.
+    return _write(engine, authorise, None, operation, correlation_id)
 
 
 def change_state(db, actor_id, organisation_id, paused, reason, correlation_id, *, billed=None, **detail):
@@ -230,6 +236,19 @@ def set_paused(engine, authorise, organisation_id, paused, reason, settings, cor
                     'Give an administrator of another organisation a password account first, then pause it', 409)
         return _changed(db, actor, organisation)
     return _write(engine, authorise, organisation_id, operation, correlation_id)
+
+
+def entitlements(engine, authorise, organisation_id):
+    """Authenticate in the operator's own organisation before opening the target's read snapshot."""
+    from .organisation_usage import entitlement_snapshot
+    with transaction(engine) as db:
+        actor = authorise(db)
+        require_permission(actor, PERMISSION)
+        require(actor.support_grant_id is None and actor.agent_grant_id is None,
+                'FORBIDDEN', 'An operator session is required', 403)
+        _found(db, organisation_id)
+    with transaction(organisation_engine(engine, organisation_id), snapshot=True) as db:
+        return entitlement_snapshot(db, _found(db, organisation_id))
 
 
 def billing_account(engine, authorise, organisation_id):

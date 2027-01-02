@@ -12,7 +12,7 @@ from threading import BoundedSemaphore
 from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 from argon2.exceptions import VerificationError, InvalidHashError
-from sqlalchemy import and_, delete, func, inspect, null, or_, select, text, update
+from sqlalchemy import and_, delete, func, inspect, null, or_, select, text, type_coerce, update
 from sqlalchemy.orm import Session as DatabaseSession, aliased
 from .models import (Account, AuditEvent, AuthLoginEvent, DefinitionHistory, Department, Identity, Membership,
                      Organisation, Person, RateLimit, RoleBinding, Session, now)
@@ -1273,13 +1273,17 @@ def rotate_session(db, actor, settings, *, presented_token):
 def department_person(organisation_id, department_id, *, person=Person):
     """A person's department links also preserve access to retired records."""
     identities = select(Identity.id).where(Identity.person_id == person.id).correlate(person)
+    # Check each identity's departments so even a single-person lookup avoids
+    # reading the department's entire role history.
+    department = type_coerce(department_id, RoleBinding.department_id.type)
+    role_departments = select(RoleBinding.department_id).where(
+        RoleBinding.identity_id == Identity.id).correlate(Identity)
     return and_(person.organisation_id == organisation_id, or_(
         select(DefinitionHistory.id).where(DefinitionHistory.department_id == department_id,
             DefinitionHistory.kind == "people", DefinitionHistory.object_id == person.id).correlate(person, Department).exists(),
         select(Membership.id).where(Membership.department_id == department_id,
             Membership.person_id == person.id).correlate(person, Department).exists(),
-        select(RoleBinding.id).where(RoleBinding.department_id == department_id,
-            RoleBinding.identity_id.in_(identities)).correlate(person, Department).exists(),
+        identities.where(department.in_(role_departments)).correlate(person, Department).exists(),
         select(Session.id).where(Session.department_id == department_id,
             Session.identity_id.in_(identities)).correlate(person, Department).exists()))
 

@@ -9,13 +9,18 @@ from sqlalchemy import select
 
 from apps.api import models as m
 from apps.api.db import transaction
+from packages.contracts.rule_catalogue import V2_CATALOGUE_BY_ID
 
+from .browser_seed import seeded
 from .conftest import TEST_NOW
-from .test_browser import browser, live_server, navigate, sign_in  # noqa: F401
+from .governance_support import add_department_people
+from .test_browser import browser, live_server, navigate, reads_settled, sign_in  # noqa: F401
 from .test_browser_rule_catalogue import catalogue_rule, flag
 from .test_browser_rule_catalogue_v2 import line, v2_rule
 from .test_rule_catalogue_api import approve, person, propose
 from .test_rule_catalogue_conflicts import tag_people
+from .test_rule_damage import alone
+from .test_rule_map import U, rule as policy_row
 
 pytestmark = pytest.mark.browser
 WEEK = {'measure': 'duties', 'period': {'kind': 'calendar_week'}}
@@ -1121,3 +1126,246 @@ def test_an_open_popover_is_asked_about_before_a_step_on_the_page(browser, live_
         assert errors == []
     finally:
         context.close()
+
+
+def test_typing_in_rules_search_patches_nav_in_place_without_toolbar_reflow_or_lost_focus(browser, live_server, h):
+    """#5293: Typing in Rules search preserves search parity (catalogue rules, multi-line person hits, older-form
+    rules, empty state, and clearing), keeps focus and keyboard navigation intact, and avoids toolbar fit()
+    getBoundingClientRect reads and full .wr-nav teardown/rebuild."""
+    flag(h, legacy=False)
+    workload(h)
+    v2_rule(h, 'team_leads', [line({'min': {'value': 1, 'level': 'mandatory'}})])
+    context, page, errors = opened(browser, live_server, 'coordinator', 'rules/workload_limit')
+    try:
+        nav = page.locator('.wr-nav')
+        search = page.get_by_role('searchbox', name='Search rules, people, clinics and tags', exact=True)
+        expect(nav.locator('.wr-item[data-rule="workload_limit"]')).to_be_visible()
+        initial_count = nav.locator('.wr-item').count()
+        assert initial_count >= 3, initial_count
+        page.evaluate("""() => {
+            const nav = document.querySelector('.wr-nav');
+            const tabs = document.querySelector('.wb-tabs');
+            const wl = nav.querySelector('.wr-item[data-rule="workload_limit"]');
+            wl.dataset.kept = 'yes';
+            window.__perf = { navReplaces: 0, tabRects: 0, navAdded: 0, navRemoved: 0 };
+            const origReplace = nav.replaceChildren.bind(nav);
+            nav.replaceChildren = (...a) => { window.__perf.navReplaces++; return origReplace(...a); };
+            const origRect = Element.prototype.getBoundingClientRect;
+            Element.prototype.getBoundingClientRect = function() {
+                if (tabs && (this === tabs || tabs.contains(this))) window.__perf.tabRects++;
+                return origRect.call(this);
+            };
+            window.__perfObs = new MutationObserver(records => {
+                for (const r of records) {
+                    window.__perf.navAdded += r.addedNodes.length;
+                    window.__perf.navRemoved += r.removedNodes.length;
+                }
+            });
+            window.__perfObs.observe(nav, { childList: true, subtree: true });
+        }""")
+
+        search.click()
+        page.keyboard.type('workload limit')
+        expect(search).to_be_focused()
+        expect(nav.locator('.wr-item-name')).to_have_text(['Workload limit'])
+        expect(nav.locator('.wr-item[data-rule="workload_limit"]')).to_have_attribute('aria-current', 'true')
+        # Strict CSP: no inline style attributes added on search, and zero extra attributes on #schedule-view.
+        stats = page.evaluate("""() => {
+            const wl = document.querySelector('.wr-nav .wr-item[data-rule="workload_limit"]');
+            const sv = document.querySelector('#schedule-view');
+            return {
+                ...window.__perf,
+                wlKept: !!wl && wl.dataset.kept === 'yes',
+                scheduleViewAttrs: sv ? sv.getAttributeNames().length : 0,
+            };
+        }""")
+        assert stats['navReplaces'] == 0, stats
+        assert stats['tabRects'] == 0, stats
+        assert stats['wlKept'] is True, stats
+        assert stats['scheduleViewAttrs'] == 0, stats
+        # Only non-matching items/sections (and the group's tri-state checkbox when its rule set shrinks) mutated.
+        assert stats['navAdded'] <= 2 and stats['navRemoved'] <= initial_count * 2, stats
+
+        # Multi-line person match, empty state, and clearing search.
+        person_name = next(p['display_name'] for p in h.get('coordinator', '/api/directory')['people']
+                           if p['id'] == h.seed['people'][0])
+        search.fill(person_name)
+        expect(page.locator('.wr-lines-in')).to_contain_text('1 line of 5 match')
+        expect(nav.locator('.wr-item-name')).to_have_text(['Workload limit'])
+        expect(search).to_be_focused()
+        search.fill('no-such-rule-xyz')
+        expect(nav.locator('.wr-item')).to_have_count(0)
+        expect(nav).to_contain_text('No rule matches')
+        page.get_by_role('button', name='Show all', exact=True).click()
+        expect(nav.locator('.wr-item')).to_have_count(initial_count)
+        assert page.evaluate("() => document.querySelector('.wr-nav .wr-item[data-rule=\"workload_limit\"]')?.dataset.kept === 'yes'")
+
+        # Keyboard navigation in .wr-nav stays intact after search & clear.
+        nav.evaluate("node => node.dir = 'rtl'")
+        first_btn = nav.locator('button').first
+        first_btn.focus()
+        page.keyboard.press('ArrowDown')
+        expect(nav.locator('button').nth(1)).to_be_focused()
+        expect(nav.locator('button[tabindex="0"]')).to_have_count(1)
+        page.keyboard.press('Home')
+        expect(first_btn).to_be_focused()
+
+        # Older-form non-catalogue rule search parity on #rules?look=new.
+        older = h.policy({'kind': 'min_rest', 'hours': 11})
+        with transaction(h.app.state.engine, write=True) as db:
+            db.get(m.Policy, older['id']).name = 'Legacy ward limit'
+            org = db.get(m.Organisation, h.seed['organisation_id'])
+            if org is not None:
+                org.input_revision += 1
+        page.reload()
+        navigate(page, 'rules?look=new')
+        expect(page.locator('#main .wr')).to_be_visible()
+        search = page.get_by_role('searchbox', name='Search rules, people, clinics and tags', exact=True)
+        expect(page.locator('.wr-nav .wr-item-name', has_text='Legacy ward limit')).to_be_visible()
+        search.fill('Legacy ward')
+        expect(page.locator('.wr-nav .wr-item-name')).to_have_text(['Legacy ward limit'])
+        assert errors == []
+    finally:
+        context.close()
+
+
+def _typing_policies(seed, people, second_type):
+    """Keep the 24 catalogue kinds from #5293, with 12 lines each and 17 extra on the linked rule."""
+    first = seed['type']
+    needs = {'type_order': [first, second_type], 'from_type_ids': [first], 'assignment_type_ids': [first],
+             'run_days': 2, 'from_location_id': seed['locations'][0], 'to_location_id': seed['locations'][1],
+             'mode': 'together', 'person_ids': people[:2], 'service_id': seed['services'][0],
+             'from_type_id': first, 'to_type_id': second_type, 'from_start': '08:00', 'to_start': '11:00'}
+    policies = []
+    for key in ('team_leads', 'handover_overlap', 'people_per_session', 'supervision', 'spread_evenly',
+                'supervision_continuity', 'absence_closure', 'workload_limit', 'days_in_a_row', 'days_off_together',
+                'weekends_in_a_row', 'weekend_shape', 'shift_order', 'duty_spacing', 'consecutive_duty_days',
+                'rest_after_duty_run', 'rest_after_series', 'travel_between_places', 'together_apart',
+                'duty_alternation', 'companion_cover', 'allocation_order', 'preferences', 'fair_share'):
+        entry = V2_CATALOGUE_BY_ID[key]
+        settings = {**entry['default_settings'],
+                    **{kind: {field: needs[field] for field in fields} for kind, fields in entry['needs'].items()}}
+        if key == 'companion_cover':
+            settings['minimum_cover'] = {'when_person_ids': seed['people'][:1]}
+        numbers = {name: {**slot, 'value': 2 if name != 'apply' and slot['value'] is None else slot['value']}
+                   for name, slot in entry['default_line']['numbers'].items()}
+        linked = key == 'workload_limit'
+        lines = [{**entry['default_line'], 'numbers': numbers, 'id': U(f'{key} {i}'),
+                  'who': person(people[i if linked else i + 1]),
+                  'note': 'Bay' if key == 'days_in_a_row' and i == 0 else 'Bar' if i == 1 else ''}
+                 for i in range(29 if linked else 12)]
+        catalogue = {'kind': 'catalogue', 'catalogue_version': 2, 'id': key, 'settings': settings, 'lines': lines}
+        policies.append(policy_row({'workspace': seed}, entry['name'], catalogue))
+    return policies
+
+
+@seeded
+def _typing_department(h, older):
+    from .test_backend_reads_scale import insert_read_policies
+
+    flag(h, legacy=False)
+    alone(h)  # retire the demo Fair share rule in both departments
+    seed = h.seed
+    # Each two-letter prefix has more matches, so a final assertion cannot pass on a pending debounce.
+    names = ['Ash', 'Asa', 'Eli'] + [f'Synthetic clinician {i}' for i in range(150 - len(seed['people']) - 3)]
+    extra = [m.Person(organisation_id=seed['organisation_id'], display_name=name) for name in names]
+    with transaction(h.app.state.engine, write=True) as db:
+        add_department_people(h, db, extra)
+        people = [p.id for p in extra]
+        db.add_all(m.Membership(department_id=seed['department_id'], person_id=p, category_id=seed['category'],
+                                starts_on=dt.date(2020, 1, 1)) for p in people)
+    if older:
+        names = ['Ash', 'Asa', 'Eli', 'Bay', 'Bar'] + [f'Ward {i}' for i in range(95)]
+        policies = [policy_row({'workspace': seed}, name, {'kind': 'max_hours', 'hours': 40 + i % 10},
+                               {'person_ids': [people[i]]}) for i, name in enumerate(names)]
+    else:
+        second = h.configure('assignment_types', {'name': 'Second duty', 'starts_on': '2020-01-01',
+                                                 'definition': {'maximum_duration_minutes': 960}})['record']
+        policies = _typing_policies(seed, people, second['id'])
+    insert_read_policies(h, policies)
+    assert len(h.get('coordinator', '/api/directory')['people']) == 150
+    if not older:
+        entries = h.get('coordinator', '/api/rules/catalogue?version=2')['entries']
+        rules = [e['rule']['definition']['rule'] for e in entries if e['rule']]
+        assert (len(rules), sum(len(r['lines']) for r in rules)) == (24, 305)
+
+
+def _type_word(page, search, names, word, expected, interval):
+    # Native marks share the observer's timeline even under the test clock. Include the debounced
+    # result and its paint, then drain undelivered entries before disconnecting.
+    search.evaluate("""input => {
+        const tasks = [], keys = [];
+        if (!PerformanceObserver.supportedEntryTypes.includes('longtask')) throw Error('Long Tasks unavailable');
+        const observer = new PerformanceObserver(list => tasks.push(...list.getEntries()));
+        const key = () => keys.push([input.value, new PerformanceMark('input').startTime]);
+        input.addEventListener('input', key);
+        observer.observe({type: 'longtask'});
+        window.finishTyping = () => {
+            input.removeEventListener('input', key);
+            tasks.push(...observer.takeRecords());
+            observer.disconnect();
+            const worst = tasks.sort((a,b) => b.duration - a.duration)[0];
+            const before = worst && keys.findLast(([,time]) => time <= worst.startTime);
+            return {focused: document.activeElement === input,
+                    longest_ms: worst?.duration ?? null, tasks: tasks.length, after: before?.[0],
+                    ms_since_input: before && Math.round(worst.startTime - before[1]),
+                    inputs: keys.map(([value]) => value)};
+        };
+    }""")
+    page.keyboard.type(word[:-1], delay=interval)
+    page.keyboard.press(word[-1])
+    matches = [expected] if expected else []
+    expect(names).to_have_text(matches)
+    reads_settled(page)
+    result = page.evaluate('window.finishTyping()')
+    assert result['inputs'] == [word[:i + 1] for i in range(len(word))]
+    expect(search).to_have_value(word)
+    assert result['focused'], result
+    result['matches'] = [text.strip() for text in names.all_text_contents()]
+    assert result['matches'] == matches
+    return result
+
+
+@pytest.mark.wall_benchmark
+@pytest.mark.parametrize('older', [False, True], ids=['catalogue', 'older'])
+@pytest.mark.parametrize('reverse', [False, True], ids=['forward', 'reverse'])
+@pytest.mark.parametrize('interval', [130, 265, 300, 600])
+def test_rules_typing_longest_block(browser, live_server, h, record_property, older, reverse, interval):
+    """#5293: report every pass against 100 ms. A median could hide the one block that delayed a letter."""
+    _typing_department(h, older)
+    routes = [('today', 'rules?look=today'), ('new', 'rules?look=new')]
+    if not older:
+        routes.append(('linked', 'rules/workload_limit?look=new'))
+    if reverse:
+        routes.reverse()
+    record_property('order', [name for name, _ in routes])
+    for name, route in routes:
+        context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900}, route=route)
+        try:
+            today = name == 'today'
+            label = 'Search rules' if today else 'Search rules, people, clinics and tags'
+            search = page.get_by_role('searchbox', name=label, exact=True)
+            names = page.locator('#main .rt-item .rt-rule-link' if today else '.wr-nav .wr-item-name')
+            if older:
+                kept = page.locator('.rt-item[data-kept-rule]' if today else '.wr-nav [data-key^="older:"]')
+                expect(kept).to_have_count(100)
+            else:
+                expect(names).to_have_count(24)
+            if name == 'linked':
+                expect(page.locator('.wr-head h2')).to_have_text('Workload limit')
+            search.click()
+            reads_settled(page)
+            initial = names.count()
+            samples = {}
+            for word, match in [('Ash', 'Workload limit'), ('Bay', 'Days in a row'), ('Elm', None)]:
+                expected = word if older and match else match
+                samples[word] = _type_word(page, search, names, word, expected, interval)
+                search.fill('')
+                expect(names).to_have_count(initial)
+                reads_settled(page)
+            # No entry means below Chromium's 50 ms reporting floor, not a measured zero.
+            longest = max((r['longest_ms'] for r in samples.values() if r['tasks']), default=None)
+            record_property(f'{name}_longest_task_ms', longest if longest is not None else '<50')
+            record_property(f'{name}_samples', samples)
+        finally:
+            context.close()

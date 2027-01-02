@@ -240,11 +240,26 @@ def turn_levels(totals):
     `totals` maps (tier, pool, person) to its counts. Raising the lowest level before the next
     is the lexicographic maximin order, so nobody repeats while an eligible person could be served.
     """
-    levels = defaultdict(int)
+    levels, highest = {}, {}
     for (tier, _, _), row in totals.items():
-        for level in range(1, total(row) + 1):
-            levels[tier, level] += 1
-    return dict(levels)
+        turns = total(row)
+        if turns <= 0:
+            continue
+        # Insert newly reached levels in first-seen order, even when tiers interleave.
+        previous = highest.get(tier, 0)
+        if turns > previous:
+            for level in range(previous + 1, turns + 1):
+                levels[tier, level] = 0
+            highest[tier] = turns
+        levels[tier, turns] += 1
+
+    # Convert exact totals to counts at or above each level, once per tier.
+    for tier, maximum in highest.items():
+        served = 0
+        for level in range(maximum, 0, -1):
+            served += levels[tier, level]
+            levels[tier, level] = served
+    return levels
 
 
 def stage_values(tiers, levels):

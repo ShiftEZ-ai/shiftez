@@ -89,8 +89,9 @@ from .rule_serialization import stored_definition
 # 138: candidate evidence and choices use the duty revision's effective eligibility mode (#6243).
 # 154: bind lead eligibility and handovers to the selected booking form (#6256).
 # 155: bind supervision links and ranked opportunities to eligible booking modes (#6254).
-# 156: enforce period round-robin pairing and load gaps over selected eligible duties.
-COMPILER_VERSION = 'cp-sat-156'
+# 157: explicit eligible-duty quotas use the planned dates across linked rotas (#6248).
+# 158: enforce period round-robin pairing and load gaps over selected eligible duties (#6619).
+COMPILER_VERSION = 'cp-sat-158'
 PLANNING_LIMITS = {'max_sessions': 1500, 'max_people': 500, 'max_period_days': 31}
 
 

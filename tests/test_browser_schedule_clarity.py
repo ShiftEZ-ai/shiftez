@@ -6,7 +6,8 @@ import pytest
 from playwright.sync_api import expect
 
 from .legend_guard import assert_legend_matches
-from .test_browser import browser, live_server, reads_settled, sign_in  # noqa: F401
+from .route_screens import PHONE_TARGETS
+from .test_browser import browser, fonts_ready, live_server, reads_settled, sign_in  # noqa: F401
 from .test_browser_person_hover import reads_whole
 from .test_browser_schedule import at, checked, show
 
@@ -38,6 +39,58 @@ def rota(h):
 
 def no_sideways_page(page):
     assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+
+
+def test_phone_coverage_keeps_the_whole_duty_time_and_place_beside_the_days(browser, live_server, h):
+    w = h.shift(h.workspace('Phone rota', '2026-10-04', '2026-10-11'), *at(4))['workspace']
+    h.publish(h.shift(w, *at(6, '13', '17'), location=1)['workspace'])
+    context, page = sign_in(browser, live_server, 'staff', viewport={'width': 390, 'height': 844}, phone_notice=True, has_touch=True)
+    try:
+        show(page, 'schedule/coverage/2026-10-03')
+        page.get_by_role('button', name=re.compile('^Next duty: ')).tap()
+        expect(page).to_have_url(re.compile('#schedule/week/2026-10-04$'))
+        show(page, 'schedule/coverage/2026-10-04')
+        table = page.locator(f'{VIEW} .coverage-table')
+        names = table.locator('.cov-name:not(.sr-only) .clamp-2')
+        expect(names).to_have_text(['Clinical review session'])
+        expect(table.locator('.cov-sub')).to_have_text(['08:00–12:00 · North consulting room', '13:00–17:00 · South consulting room'])
+        expect(table.locator('button.cov-cell')).to_have_text(['1/1', '1/1'])
+        expect(table.get_by_role('rowheader', name=re.compile('Clinical review session.*South consulting room'))).to_be_visible()
+        fonts_ready(page)
+        for width in (320, 360, 390):
+            page.set_viewport_size({'width': width, 'height': 844})
+            assert table.locator('.cov-name:not(.sr-only) .clamp-2, .cov-sub').evaluate_all(
+                'labels => labels.length === 3 && labels.every(n => n.scrollWidth <= n.clientWidth && n.scrollHeight <= n.clientHeight + 1)')
+            no_sideways_page(page)
+        table.locator('button.cov-cell').first.tap()
+        expect(page.locator('.cov-popover')).to_be_visible()
+        page.keyboard.press('Escape')
+        assert table.evaluate("""t => {
+            const box = t.parentElement, head = t.tHead.rows[0].cells, row = t.tBodies[0].rows[0].cells[0];
+            const left = row.getBoundingClientRect().left;
+            if (head[2].getBoundingClientRect().right > box.getBoundingClientRect().right) return false;
+            box.scrollLeft = box.scrollWidth;
+            return box.scrollLeft > 0 && row.getBoundingClientRect().left === left && head[0].getBoundingClientRect().left === left;
+        }""")
+        no_sideways_page(page)
+    finally:
+        context.close()
+
+
+def test_phone_year_taps_reach_the_edges_of_days_in_every_month(browser, live_server, h):
+    context, page = sign_in(browser, live_server, 'staff', viewport={'width': 390, 'height': 844}, phone_notice=True)
+    try:
+        show(page, 'schedule/year/2026-10-04')
+        days = page.locator(f'{VIEW} .sd-yday')
+        expect(days).to_have_count(365)
+        for width in (390, 360, 320):
+            page.set_viewport_size({'width': width, 'height': 844})
+            assert days.first.evaluate('d => d.getBoundingClientRect().width >= 44 && d.getBoundingClientRect().height >= 44')
+            # A 44px rectangle can still lose taps at a fractional row boundary late in the year.
+            assert not [fault for fault in page.evaluate(PHONE_TARGETS) if 'sd-yday' in fault['where']]
+            no_sideways_page(page)
+    finally:
+        context.close()
 
 
 @pytest.mark.parametrize('width,scheme', [(1440, 'light'), (1100, 'dark')])

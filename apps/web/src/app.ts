@@ -23,7 +23,7 @@ import {endRotaVisit} from './rota_visit.js';
 import {quotaPanel,quotaUnits,type QuotaRow} from './quotas.js';
 import {sendOnceMore} from './duty_now.js';
 import {coverLines,type Impacts} from './configuration_impact.js';
-import {dayRange,onSaveDrawn,expectRoom,restackToasts,helpHeading,aOrAn,shownName,holdOnRefusal,FOCUS_CONTROLS,returnFocus,openerOf,SECTION_CONTENT_ID,configSectionLayout,focusSkipTarget,controlKey,keepFocus,probeValidity,bidi,isolate,awaitAdoption,awaitAdoptionOnShow,awaitAdoptionPrefix,footerAct,duration,desktopNotice,helpButton,attachHelp,closeDialogs,brandEmblem,brandShort,deploymentBadge,focusQuietly,markTag,inlineCheck,grants,type Permission,ruleFacts,phoneQuery,spanLabel,formatDutySpan,formatDutyDays,legend,statusLabel,pairWords,announce,compact,relabel,fitRow,trackStatusFooter,closeOrphanPopover,closePopover,adoptPopover,footerStatus,liftFooterStatus,alive,buildingPage,whenPageMounts,syncContainedLayout,toggleClass,reportError,dropHoverCard,keepHover,roleLabel,multiPick,plural,agree,setTypeColours,setRankColours,rankColour,setWeekStart,setWeekend,weekdayOptions,typeColour,icon,el,field,area,select,check,multi,button,note,badge,viewOnlyBadge,empty,emptyLine,unlinkedEmpty,sectionHead,notify,labelOf,table,showDialog,formDialog,confirmAction,leaveGuard,askDirtyDialog,dateUnits,formatDate,formatTime,formatDay,toLocal,iconButton,popover,menuItem,hoverCard,tagChip,colourOf,autoCode,uniqueCodes,codeRules,withIcon,routineReason,armed,saveBar,tabs,revealSelectedTab,rovingList,type IconName,type Child,type Field,type Choice,WEEKDAYS,weekOrder,weekdayNames,statusBadge,statusTone,historyDialog,type Tone,approvalPending as pendingApproval,readFailed,unavailableNote,errorWords,releaseToasts,holdsLists,refused,notifyWaiting,notifyUndone,departmentToday,toastClause,type Legend,hasAccess,CAPABILITY,roleForCapability,avatar,factLine,disabledWhy,PAGE_WHY,failedNote,checkTarget,reportButton,collator,keepPresses,holdPress,focusRedrawnMain,passArmed,pressLostWords,popoverWouldClose,pressing,pressEnds,whenPressEnds,redrawAfterPress,behind,setBehind,endPresses,orHeld,keptListFailed,pageListFailed} from './dom.js';
+import {dayRange,onSaveDrawn,expectRoom,restackToasts,helpHeading,aOrAn,shownName,holdOnRefusal,FOCUS_CONTROLS,returnFocus,openerOf,SECTION_CONTENT_ID,configSectionLayout,focusSkipTarget,controlKey,keepFocus,probeValidity,bidi,isolate,awaitAdoption,awaitAdoptionOnShow,awaitAdoptionPrefix,footerAct,duration,desktopNotice,helpButton,attachHelp,closeDialogs,brandEmblem,brandShort,deploymentBadge,focusQuietly,markTag,inlineCheck,grants,type Permission,ruleFacts,phoneQuery,spanLabel,formatDutySpan,formatDutyDays,legend,statusLabel,pairWords,announce,compact,relabel,fitRow,trackStatusFooter,closeOrphanPopover,closePopover,adoptPopover,footerStatus,liftFooterStatus,alive,buildingPage,whenPageMounts,syncContainedLayout,toggleClass,reportError,dropHoverCard,keepHover,roleLabel,multiPick,plural,agree,setTypeColours,setRankColours,rankColour,setWeekStart,setWeekend,weekdayOptions,typeColour,icon,el,field,area,select,check,multi,button,note,badge,viewOnlyBadge,empty,emptyLine,unlinkedEmpty,sectionHead,notify,labelOf,table,showDialog,formDialog,confirmAction,leaveGuard,askDirtyDialog,dateUnits,dateFormatter,formatDate,formatTime,formatDay,toLocal,iconButton,popover,menuItem,hoverCard,tagChip,colourOf,autoCode,uniqueCodes,codeRules,withIcon,routineReason,armed,saveBar,tabs,revealSelectedTab,rovingList,type IconName,type Child,type Field,type Choice,WEEKDAYS,weekOrder,weekdayNames,statusBadge,statusTone,historyDialog,type Tone,approvalPending as pendingApproval,readFailed,unavailableNote,errorWords,releaseToasts,holdsLists,refused,notifyWaiting,notifyUndone,departmentToday,toastClause,type Legend,hasAccess,CAPABILITY,roleForCapability,avatar,factLine,disabledWhy,PAGE_WHY,failedNote,checkTarget,reportButton,collator,keepPresses,holdPress,focusRedrawnMain,passArmed,pressLostWords,popoverWouldClose,pressing,pressEnds,whenPressEnds,redrawAfterPress,behind,setBehind,endPresses,orHeld,keptListFailed,pageListFailed} from './dom.js';
 import {pillList,trackWidths} from './table_menu.js';
 import {teamOrder,teamGroups} from './planner_teams.js';
 import {teamView,teamProblem,rankOn} from './team_view.js';
@@ -15061,8 +15061,13 @@ function auditFeed(events:Row[],opts:{group?:string;hidden?:string[];preserveGro
   });
   const labelCounts=new Map<string,number>(),seenLabels=new Map<string,number>(),refs:HTMLButtonElement[]=[],opens:HTMLButtonElement[]=[];
   for(const row of entries)labelCounts.set(row.baseLabel,(labelCounts.get(row.baseLabel)||0)+1);
-  const shortDay=(d:string)=>new Intl.DateTimeFormat('en-GB',{day:'numeric',month:'short',timeZone:'UTC'}).format(new Date(d+'T12:00:00Z'));
-  const longDay=(d:string)=>new Intl.DateTimeFormat('en-GB',{weekday:'long',day:'numeric',month:'long',year:'numeric',timeZone:'UTC'}).format(new Date(d+'T12:00:00Z'));
+  let dayFormat:Intl.DateTimeFormat|undefined;
+  const dayLabel=(d:string)=>{
+    dayFormat??=dateFormatter('audit','UTC',groupBy==='day'
+      ?{weekday:'long',day:'numeric',month:'long',year:'numeric'}
+      :{day:'numeric',month:'short'},'en-GB');
+    return dayFormat.format(new Date(d+'T12:00:00Z'));
+  };
   const appendRow=({e,all,summary,verb,what,chip,colour,time,dayKey,who,baseLabel}:(typeof entries)[number])=>{
     // The reference (account, correlation and action) is for support: one Copy reference button, distinct per row and roving-focused.
     let copyLabel=baseLabel;
@@ -15081,9 +15086,8 @@ function auditFeed(events:Row[],opts:{group?:string;hidden?:string[];preserveGro
     const allowances=(e.detail?.leave_allowance_changes||[]) as {leave_type_name:string|null;effective_year_start:string|null;before_days:number|null;after_days:number|null}[];
     const days=(value:number|null)=>value===null?'No allowance':plural(value,'calendar day');
     const whoNode=e.actor_person_id?personRef(e.actor_person_id,e.actor_display_name,navigate,{strong:true,missing:'Account not available'}):el('strong',{},who);
-    const timeLabel=groupBy==='day'?time:`${shortDay(dayKey)} · ${time}`;
     out.append(el('div',{class:'audit-row'},
-      hidden.has('time')?null:el('span',{class:'audit-time mono'},timeLabel),
+      hidden.has('time')?null:el('span',{class:'audit-time mono'},groupBy==='day'?time:`${dayLabel(dayKey)} · ${time}`),
       hidden.has('kind')?null:badge(chip,colour,'audit-kind truncate',{'data-ctip':chip}),
       el('div',{class:'audit-text'},el('span',{},whoNode,` ${verb}${what?` ${what===e.target_label?isolate(what):what}`:''}${verb==='submitted'?' for review':''}`,selfApproved(e)?badge('Self-approved','warn','audit-self',{tip:'Their own work, allowed by a self-approval permission'}):''),said?el('small',{title:said},'“'+said+'”'):null,
         allowances.map(line=>el('span',{},`${line.leave_type_name||'Leave'}${line.effective_year_start?' from '+formatDate(line.effective_year_start):''} · ${days(line.before_days)} → ${days(line.after_days)}`)),e.detail?.changes?auditValueLines(e):null),
@@ -15102,7 +15106,7 @@ function auditFeed(events:Row[],opts:{group?:string;hidden?:string[];preserveGro
     for(const key of keys){
       const items=groups.get(key)!;
       out.append(groupBy==='day'
-        ?el('h3',{class:'audit-day'},longDay(key))
+        ?el('h3',{class:'audit-day'},dayLabel(key))
         :el('h3',{class:'audit-day audit-group'},el('span',{},key),el('span',{class:'audit-group-count'},String(items.length))));
       for(const row of items)appendRow(row);
     }

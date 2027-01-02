@@ -127,15 +127,15 @@ const { AUDIT_ACTION_CATALOGUE, AUDIT_GROUPS: AUDIT_GROUP_LABELS } = generatedMo
 const { auditReference, auditValueLines, copyAuditReference } = await loadModule('settings_history.js');
 const openedDetails = [];
 const openAuditDetail = (events, summary) => openedDetails.push([events.map(e => e.id), summary]);
-const { aOrAn, el, button, select, field, footerStatus, empty, notify, alive, badge, iconButton, isolate, formatDate, formatTime, plural, rovingList, collator, byLabel } = domModule;
+const { aOrAn, el, button, select, field, footerStatus, empty, notify, alive, badge, iconButton, isolate, dateFormatter, formatDate, formatTime, toLocal, plural, rovingList, collator, byLabel } = domModule;
 const { sessionChanged, newest, clearSessionState } = apiModule;
 const { collectionToolbar, savedViewItems, fetchViews, openingView, renderPager, clearTableViews, TOOLBAR_SLOTS } = tableModule;
 const { normalSearch, serverCapability } = searchModule;
 const { dateValue, dateRange } = datePickerModule;
 const { personName, personRef } = personLabelModule;
 
-const zone = () => 'UTC';
-const toLocal = v => String(v);
+let auditZone = 'UTC';
+const zone = () => auditZone;
 const navigate = () => {};
 const singularOf = () => 'record';
 const kindLabel = () => '';
@@ -550,6 +550,52 @@ process.exit(0);
     }
     assert got['ascTime'] == '08:00–08:05'
     assert got['emptyHeadingWithSortOnly'] == 'No decisions yet'
+
+
+def test_audit_feed_date_labels(client_modules):
+    """Audit and person History share date formats across rows and redraws, including hidden Time."""
+    got = _run_audit_node(client_modules, r"""
+import assert from 'node:assert/strict';
+const days = Array.from({length: 100}, (_, i) => ({
+  ...defaultEvents[1], id: String(i), created_at: new Date(Date.UTC(2026, 8, i + 1, 10, 15)).toISOString(),
+}));
+const short = new Intl.DateTimeFormat('en-GB', {day:'numeric', month:'short', timeZone:'UTC'});
+const long = new Intl.DateTimeFormat('en-GB', {weekday:'long', day:'numeric', month:'long', year:'numeric', timeZone:'UTC'});
+const formats = [];
+Intl.DateTimeFormat = class extends Intl.DateTimeFormat {
+  constructor(locale, options) {
+    super(locale, options);
+    if (options?.month === 'short' || options?.month === 'long') formats.push(options.month);
+  }
+};
+const texts = (feed, selector) => feed.querySelectorAll(selector).map(n => n.textContent);
+const hidden = auditFeed(days, {group:'kind', hidden:['time']});
+const hiddenFormats = formats.length;
+const expectedTimes = days.map(e => short.format(new Date(e.created_at)) + ' · 10:15');
+for (const group of ['kind', 'person', '']) {
+  const feed = auditFeed(days, {group, details:openAuditDetail});
+  assert.deepEqual(texts(feed, '.audit-time'), expectedTimes);
+  const refs = feed.querySelectorAll('.audit-ref').map(n => n.getAttribute('aria-label'));
+  assert.equal(new Set(refs).size, days.length);
+  assert.match(refs.at(-1), /#100$/);
+}
+for (const size of [100, 50, 1]) {
+  const events = days.slice(0, size);
+  assert.deepEqual(texts(auditFeed(events), '.audit-day'), events.map(e => long.format(new Date(e.created_at))));
+}
+auditZone = 'Europe/London';
+const folded = auditFeed(['2026-03-29T00:30Z', '2026-03-29T01:30Z', '2026-03-29T23:00Z'].map(
+  (created_at, i) => ({...defaultEvents[2], id:String(i), created_at})), {details:openAuditDetail});
+folded.querySelector('.audit-open').click();
+assert.deepEqual(texts(folded, '.audit-day'), [29, 30].map(d => long.format(Date.UTC(2026, 2, d))));
+console.log(JSON.stringify({hidden: texts(hidden, '.audit-time'), hiddenFormats, formats,
+  times: texts(folded, '.audit-time'), opened: openedDetails[0][0]}));
+""")
+    assert got['times'] == ['00:30–02:30', '00:00']
+    assert got['opened'] == ['0', '1']
+    assert got['hidden'] == []
+    assert got['hiddenFormats'] == 0
+    assert got['formats'] == ['short', 'long']
 
 
 def test_audit_toolbar_state_resets_on_sign_out_and_css_stays_order_free():

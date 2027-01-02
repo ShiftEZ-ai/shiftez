@@ -1,6 +1,8 @@
 """A timed duty alert is stored as "delivery unconfirmed" before it is sent, so that no fault can send it twice. When the
 database fails before a provider was asked, nothing was sent: the alert is put back here, once the database answers again.
-An error of the alert's own holds up no other alert: it is tried again after a minute, then two, four and so on."""
+An error of the alert's own holds up no other alert: it is tried again after a minute, then two, four and so on.
+
+The message that a job has ended waits here as well, when it could not be stored with the end (main.tell_job_end_later)."""
 import logging
 import threading
 import time

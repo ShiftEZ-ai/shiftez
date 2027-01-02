@@ -482,6 +482,51 @@ def test_a_job_whose_failure_cannot_be_stored_either_still_ends_with_the_first_r
     assert PRIVATE not in ''.join(JsonFormatter().format(record) for record in caplog.records)
 
 
+@both
+@pytest.mark.parametrize('kind,part', [('swap_audience', 'message'), ('generation', 'message'), ('generation', 'signal')])
+def test_an_end_that_could_not_be_told_is_told_later_and_once(h, monkeypatch, stack, kind, part):
+    job_id, failing, signalled, passed = queue(h, kind, monkeypatch, stack), [True], [], [0]
+    finish, tell, signal, monotonic = worker.finish_job, worker.tell_job_end, worker.signal_job_end, worker.time.monotonic
+
+    def broken(db, claim, result, error, **kwargs):
+        if claim['id'] == job_id:
+            raise RuntimeError(PRIVATE)
+        return finish(db, claim, result, error, **kwargs)
+
+    def tell_or_fail(db, job):
+        tell(db, job)
+        if failing and part == 'message':
+            db.flush()
+            raise RuntimeError(PRIVATE)
+
+    def signal_or_fail(db, claim):
+        if failing and part == 'signal':
+            raise RuntimeError(PRIVATE)
+        signalled.append(claim['id'])
+        signal(db, claim)
+
+    def messages():
+        with transaction(h.app.state.engine) as db:
+            if kind == 'swap_audience':
+                return [not row.payload['audience_pending'] and row.payload['audience_failed']
+                        for row in db.scalars(select(m.Outbox)) if 'audience_pending' in row.payload]
+            return [db.scalar(select(func.count()).select_from(m.Outbox).where(m.Outbox.kind == 'generation_finished'))]
+
+    monkeypatch.setattr(worker, 'finish_job', broken)
+    monkeypatch.setattr(worker, 'tell_job_end', tell_or_fail)
+    monkeypatch.setattr(worker, 'signal_job_end', signal_or_fail)
+    monkeypatch.setattr(worker.time, 'monotonic', lambda: monotonic() + passed[0])
+    works(h, job_id)
+    assert job(h, job_id)['status'] == 'failed'
+    assert messages() == ([False] if kind == 'swap_audience' else [1 if part == 'signal' else 0])
+    failing.clear()
+    for _ in range(3):
+        passed[0] += 3600
+        worker.process_one(h.app.state.engine)
+    assert messages() == ([True] if kind == 'swap_audience' else [1])
+    assert signalled.count(job_id) == (1 if part == 'signal' else 2)  # once with the end, once with the late message
+
+
 def test_a_job_that_cannot_even_be_ended_is_left_to_its_lease_and_the_others_go_on(h, monkeypatch, stack):
     job_id = queue(h, 'validation', monkeypatch, stack)
 

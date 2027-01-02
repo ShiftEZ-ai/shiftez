@@ -1035,21 +1035,23 @@ def planner_actor_for(db, claim):
                  current_roles(db, identity.id, department.id), identity.person_id, 'worker')
 
 
+def generation_outcome_key(job):
+    # The lease sequence survives damage to both requeue markers. A refusal before
+    # the next lease can share the previous success's attempt number, but not its status.
+    key = f'generation-finished:{job.id}'
+    return f'{key}:{job.status}:{job.attempts}' if job.attempts > 1 or job.status == 'failed' else key
+
+
 def queue_generation_outcome(db, job):
     if job.kind != 'generation' or job.status not in {'succeeded', 'failed'} or job.error_code == 'ACCESS_REVOKED':
         return
     from apps.api.serialization import job_outcome
     outcome = job_outcome(job.status, job.result)
     if outcome != 'cancelled':
-        # The lease sequence survives damage to both requeue markers. A refusal before
-        # the next lease can share the previous success's attempt number, but not its status.
-        event_key = f'generation-finished:{job.id}'
-        if job.attempts > 1 or job.status == 'failed':
-            event_key += f':{job.status}:{job.attempts}'
         # The code its page and the API take the advice from (job_recovery): a fault its result names goes first.
         stop = s.job_stop_code(job.error_code if job.status == 'failed' else None,
                                job.result.get('status') if isinstance(job.result, Mapping) else None)
-        db.add(m.Outbox(department_id=job.department_id, kind='generation_finished', event_key=event_key,
+        db.add(m.Outbox(department_id=job.department_id, kind='generation_finished', event_key=generation_outcome_key(job),
                         payload={'job_id': job.id, 'workspace_id': job.workspace_id, 'outcome': outcome,
                                  **({'stop_code': stop} if stop else {})}))
 
@@ -2718,18 +2720,46 @@ def end_unstored_job(db, claim, error):
     _record_attempt(job)
     job.revision += 1
     db.flush()
-    try:  # who waits for this job hears of its end, unless that is what cannot be stored
+    try:  # who waits for this job hears of its end, unless that is what cannot be stored: then later (tell_job_end)
         with db.begin_nested():
-            queue_generation_outcome(db, job)
-            if job.kind == 'swap_audience':
-                from apps.api.services.swaps import store_audience
-                store_audience(db, job.input_snapshot, None, error)
+            tell_job_end(db, job)
     except DatabaseWriteTimeout:
         raise
     except Exception as exc:
+        db.info['_job_end_untold'] = True
         log.warning('job_end_not_told', extra={'job_id': job.id, 'kind': job.kind, 'error_code': failure_code(exc)})
     # The durable end is committed by the caller before reader invalidations are attempted.
     return job.status, job.error_code
+
+
+def tell_job_end(db, job):
+    """Who waits for this failed job hears of its end."""
+    queue_generation_outcome(db, job)
+    if job.kind == 'swap_audience':
+        from apps.api.services.swaps import store_audience
+        store_audience(db, job.input_snapshot, None, job.error_code)
+
+
+def signal_job_end(db, claim):
+    live.signal(db, live.job_topic(claim['department_id'], claim['id']), scope='jobs', id=claim['id'])
+    if claim['kind'] == 'swap_audience':
+        live.signal(db, claim['department_id'], scope='swaps')
+        live.signal(db, claim['department_id'], scope='requests')
+
+
+def tell_job_end_later(engine, claim):
+    """What could not be told with the end of this job is tried again by the next passes (unsent.py), and told once."""
+    from . import unsent
+    job_id, attempt, kept = claim['id'], claim['attempt'], {key: claim[key] for key in ('id', 'kind', 'department_id')}
+
+    def tell(db):
+        job = db.get(m.Job, job_id, with_for_update=True)
+        if job is None or job.status != 'failed' or job.attempts != attempt:
+            return  # it runs again, so its next end is told
+        if db.scalar(select(m.Outbox.id).where(m.Outbox.event_key == generation_outcome_key(job))) is None:
+            tell_job_end(db, job)
+        signal_job_end(db, kept)
+    unsent.remember(engine, 'job ends', claim['organisation_id'], tell)
 
 
 def lease_job(db, job_id):
@@ -4532,7 +4562,7 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
         feasibility_projection = None
         staged_result = False
         finish_exception = None
-        unstored_signal = False
+        unstored_signal = untold = False
         tried_again = barely = False  # one more try after an unknown error; only the least is stored (end_unstored_job)
 
         def store_result(db):
@@ -4562,11 +4592,12 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
             return finish_job(db, claim, result, error, progress=progress, error_detail=error_detail)
 
         def finish(db):
-            nonlocal finish_exception, unstored_signal
+            nonlocal finish_exception, unstored_signal, untold
             stored = store_result(db)
             # A write retry may repeat the refusal. Log it only after the final transaction commits.
             finish_exception = db.info.get('_job_finish_exception')
             unstored_signal = bool(barely and stored)
+            untold = bool(unstored_signal and db.info.get('_job_end_untold'))
             return stored
 
         try:
@@ -4618,14 +4649,13 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
                     if unstored_signal:
                         try:
                             with transaction(engine, write=True) as db:
-                                live.signal(db, live.job_topic(claim['department_id'], claim['id']),
-                                            scope='jobs', id=claim['id'])
-                                if claim['kind'] == 'swap_audience':
-                                    live.signal(db, claim['department_id'], scope='swaps')
-                                    live.signal(db, claim['department_id'], scope='requests')
+                                signal_job_end(db, claim)
                         except Exception as exc:
+                            untold = True
                             log.warning('job_end_not_told', extra={'job_id': claim['id'], 'kind': claim['kind'],
                                                                    'error_code': failure_code(exc)})
+                    if untold:
+                        tell_job_end_later(engine, claim)
                     break
                 except GenerationFinishChanged:
                     claim.pop('_generation_finish')
@@ -4721,6 +4751,7 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
     from . import email_delivery, unsent
     from packages.contracts.schemas import EmailSettings
     started, dispatched, email_departments = time.monotonic(), 0, set()
+    unsent.put_back(engine, 'job ends')
     unsent.put_back(engine, 'email')
     pending = sent_or_later('email_queue_read_failed', lambda: departments_with_email(engine))
     for department_id, values in pending:

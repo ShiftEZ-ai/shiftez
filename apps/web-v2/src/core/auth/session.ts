@@ -94,13 +94,13 @@ export async function switchUiPreference(preference: UiPreferenceInput['ui']) {
   })
 }
 
-export async function switchToClassic(publication?: { id: string; day: string; changes: boolean }) {
+export async function switchToClassic(destination?: { id: string; day: string; changes: boolean } | { swapId: string }) {
   const session = getSessionSignal()
   await switchUiPreference('v1')
   if (session.aborted) return
-  const url = publication
-    ? `/#schedule/week/${encodeURIComponent(publication.day)}?edit=none&source=${encodeURIComponent(publication.id)}${publication.changes ? '&panel=changes' : ''}`
-    : '/'
+  const url = !destination ? '/' : 'swapId' in destination
+    ? `/#requests?open=${encodeURIComponent(destination.swapId)}`
+    : `/#schedule/week/${encodeURIComponent(destination.day)}?edit=none&source=${encodeURIComponent(destination.id)}${destination.changes ? '&panel=changes' : ''}`
   // At the feature-flagged root, a hash-only navigation would keep the v2 shell alive.
   if (window.location.pathname === '/') {
     window.history.replaceState(null, '', url)

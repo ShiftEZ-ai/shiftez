@@ -143,6 +143,32 @@ const current: Subscription = {
 }
 const active = { ...overview, subscription: current, status: 'active', trial_available: false } as const
 
+it('separates the full rate from a possible invoice credit when switching to a cheaper plan', async () => {
+  const smaller = { ...plan, id: 'small', name: 'Smaller', price_minor: 100, person_price_minor: 25 }
+  const { requests } = openBilling({ ...active, today: '2026-09-11', plans: [plan, smaller] })
+  fireEvent.click(await screen.findByRole('button', { name: 'Choose Smaller' }))
+  const dialog = screen.getByRole('dialog')
+  expect(dialog).toHaveTextContent(/USD\s+2\.00 per full month for 4 active people before tax/)
+  expect(dialog).toHaveTextContent(/invoice will credit any charges for unused days on your previous plan/i)
+  expect(dialog).toHaveTextContent(/total may be a credit/i)
+  expect(dialog).not.toHaveTextContent(/refund|due today/i)
+  // Only the base price, per-person price and full rate are known before confirmation.
+  expect(dialog.textContent?.match(/\d+\.\d{2}/g)).toEqual(['1.00', '0.25', '2.00'])
+  expect(requests.mock.calls.map(([url]) => url)).toEqual(['/api/me', '/api/billing', '/api/billing/account'])
+})
+
+it.each([
+  ['trial', { ...current, trial_ends_on: '2026-09-08', period_starts_on: null, period_ends_on: null }],
+  ['active', { ...current, terms: { ...plan, price_minor: 0, person_price_minor: 0 } }],
+] as const)('does not suggest a credit when the previous plan has no charges (status=%s)', async (status, subscription) => {
+  const next = { ...plan, id: 'next', name: 'Next' }
+  openBilling({ ...active, status, subscription, plans: [next] })
+  fireEvent.click(await screen.findByRole('button', { name: 'Choose Next' }))
+  const dialog = screen.getByRole('dialog')
+  expect(dialog).toHaveTextContent(/USD\s+5\.00 per full month for 4 active people before tax/)
+  expect(dialog).not.toHaveTextContent(/credit|refund/i)
+})
+
 it.each([
   ['Billing details', 'Save details', overview, 'billing.details.save', 'buyer', 3, { name: 'Old name', tax_number: '', address: '' }],
   ['Choose Example', 'Choose plan', overview, 'billing.plan.choose', 'p', 4, { trial: false, subscription_revision: null }],
@@ -153,7 +179,9 @@ it.each([
   const { requests } = openBilling(data)
   fireEvent.click(await screen.findByRole('button', { name: action }))
   const dialog = within(screen.getByRole('dialog'))
-  if (action === 'Choose Example') expect(dialog.getByText(/USD\s+5\.00/)).toBeVisible()
+  if (action === 'Choose Example') expect(dialog.getByText(/USD\s+5\.00 per full month for 4 active people before tax/)).toBeVisible()
+  if (action === 'Start a trial of Example') expect(dialog.getByText('7 days free. No automatic charge.')).toBeVisible()
+  if (kind === 'billing.plan.choose') expect(dialog.queryByText(/credit|refund/i)).toBeNull()
   const reason = dialog.getByLabelText('Reason')
   fireEvent.change(reason, { target: { value: 'Synthetic change' } })
   fireEvent.click(dialog.getByRole('button', { name: confirm }))

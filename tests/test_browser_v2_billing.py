@@ -9,7 +9,7 @@ from apps.api.db import transaction
 from apps.api.models import OrganisationFeatureFlag
 from .conftest import TEST_PASSWORD
 from .governance_support import identity
-from .test_billing_plans import save_plan
+from .test_billing_plans import choose, save_plan
 from .test_browser import browser, expect_loaded, live_server, new_context, reads_settled  # noqa: F401
 from .v2.test_v2_verifier_suite import _ensure_v2_build
 
@@ -125,6 +125,22 @@ def test_v2_billing_access_and_navigation(browser, live_server, h):  # noqa: F81
         assert "/api/billing/plans" in seen
         reads_settled(page)
         assert not seen.intersection(CUSTOMER)
+
+
+def test_v2_plan_switch_explains_invoice_credit_before_confirmation(browser, live_server, h):  # noqa: F811
+    choose(h, save_plan(h))
+    save_plan(h, name="Smaller plan", price_minor=10000, person_price_minor=0)
+    identity(h, "plans_only", ["billing"])
+    with signed_in(browser, live_server, "plans_only", "/v2/configuration/billing", PHONE) as (page, seen):
+        page.get_by_role("button", name="Choose Smaller plan").click()
+        dialog = page.get_by_role("dialog")
+        expect(dialog).to_contain_text("SAR 100.00 per full month")
+        expect(dialog).to_contain_text("before tax")
+        expect(dialog).to_contain_text("unused days on your previous plan")
+        expect(dialog).to_contain_text("total may be a credit")
+        dialog.get_by_role("button", name="Cancel").click()
+        expect(dialog).to_have_count(0)
+        assert {path for path in seen if path.startswith("/api/")} == CUSTOMER | {"/api/me"}
 
 
 def expect_classic_billing(page):

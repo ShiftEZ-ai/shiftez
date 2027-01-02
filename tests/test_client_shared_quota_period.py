@@ -259,9 +259,9 @@ def test_two_meeting_own_lines_mark_a_broken_part_without_a_whole_week_row(clien
     broken_first = screens(client_modules, [meeting, hours_meeting], worked=[0, 1])
     assert [(x['schedule'], x['people'], x['bench']) for x in broken_first] == [
         (['2 · 16', True], [['2', True], ['16 h', False]],
-         ['2 · 16 h over their limit', True, '2 duties · 16 h on these days · over their limit']),
+         ['2 · 16 h, duties over their limit', True, '2 duties · 16 h on these days · duties over their limit']),
         (['2 · 16', True], [['2', False], ['16 h', True]],
-         ['2 · 16 h over their limit', True, '2 duties · 16 h on these days · over their limit']),
+         ['2 · 16 h, hours over their limit', True, '2 duties · 16 h on these days · hours over their limit']),
     ]
     assert not any('/' in x['bench'][2] for x in broken_first)
 
@@ -269,7 +269,7 @@ def test_two_meeting_own_lines_mark_a_broken_part_without_a_whole_week_row(clien
     broken_second = screens(client_modules, [meeting], worked=[2, 3, 4, 5])[0]
     assert (broken_second['schedule'], broken_second['people'], broken_second['bench']) == (
         ['4 · 32', True], [['4', True], ['32 h', False]],
-        ['4 · 32 h over their limit', True, '4 duties · 32 h on these days · over their limit'])
+        ['4 · 32 h, duties over their limit', True, '4 duties · 32 h on these days · duties over their limit'])
 
     # Healthy across both meeting parts (1 of 1 on Mon, 2 of 3 on Wed & Thu): no mark, no part number.
     healthy = screens(client_modules, [meeting], worked=[0, 2, 3])[0]

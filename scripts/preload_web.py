@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Add the same static module preload graph to local and container web artifacts (stdlib only)."""
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import os
 import re
@@ -77,10 +78,13 @@ def version_assets(dist: Path) -> None:
             if source == staging:
                 continue
             target = staging / source.name
-            if source.is_dir():
-                shutil.copytree(source, target)
-            else:
-                shutil.copy2(source, target)
+            try:
+                os.replace(source, target)
+            except OSError:
+                if source.is_dir():
+                    shutil.copytree(source, target)
+                else:
+                    shutil.copy2(source, target)
         bundle = assets / version
         os.replace(staging, bundle)
     finally:
@@ -96,11 +100,19 @@ def version_assets(dist: Path) -> None:
     if worker_source is not None:
         (bundle / 'sw.js').unlink()
     files = sorted(path for path in bundle.rglob('*') if path.is_file() and path.suffix not in PRECOMPRESSED.values())
-    for source in files:
+
+    def compress_one(source: Path) -> None:
         data = source.read_bytes()
         compressed = gzip.compress(data, mtime=0)
         if len(compressed) < len(data):
             source.with_name(source.name + '.gz').write_bytes(compressed)
+
+    if len(files) > 8:
+        with ThreadPoolExecutor(max_workers=min(4, os.cpu_count() or 1)) as pool:
+            list(pool.map(compress_one, files))
+    else:
+        for source in files:
+            compress_one(source)
     index = dist / 'index.html'
     index.write_text(index.read_text(encoding='utf-8').replace('/assets/', f'/assets/{version}/'), encoding='utf-8')
     if worker_source is not None:

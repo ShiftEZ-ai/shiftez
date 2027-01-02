@@ -764,3 +764,22 @@ process.exit(0);
             assert case['primaryCount'] == 1, (key, case)
             assert case['primaries'][0]['text'] == expected_primary, (key, case)
 
+
+
+def test_pending_absences_date_the_action_on_desktop_and_phone(client_modules):
+    day = '2026-10-04'
+    items = [
+        {'key': 'absence_pending', 'count': 1, 'sample': [{'day': day, 'shift_id': 's', 'status': status}]}
+        for status in ('draft', 'submitted')]
+    for key in ('reviews', 'resubmit', 'returned', 'to_publish'):
+        items.append({'key': key, 'count': 1, 'absence_days': [day], 'rota_id': 'r', 'rota_name': 'October',
+                      'sample': [{'rota_id': 'r', 'rota_name': 'October', 'reason': 'Check cover'}],
+                      'amendment': {'changes': 1, 'reasons': []}})
+    rows = needs(client_modules, items)['rows']
+    assert all(r['phone'] and 'Sun 4 Oct' in r['context'] for r in rows)
+    assert rows[0]['context'].endswith(' · not sent')
+    assert rows[1]['context'].endswith(' · waiting for approval')
+    assert [r['title'] for r in rows[2:]] == [
+        'Amendment to review', 'Rota to resubmit', 'Returned to you', 'Ready to publish']
+    assert all(r['context'].startswith('Absence · ') for r in rows[2:])
+    assert 'Check cover' in rows[4]['context']

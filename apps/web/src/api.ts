@@ -1959,7 +1959,14 @@ export function watchJob(id:string){
  *  to offer when the server has no check going (D-062); it is asked again on each new proof of a job (`reprobeWorkers`),
  *  so a worker started after the page opened is found without a reload. */
 let workersUp:boolean|null=null,workersProbe:Promise<boolean>|null=null,workersProof='';
-export const probeWorkers=()=>workersProbe??=(()=>{const mine:Promise<boolean>=fetch('/health/service').then(r=>r.ok,()=>false).then(up=>workersProbe===mine?(workersUp=up):up);return mine;})();
+export function probeWorkers():Promise<boolean>{
+  if(workersProbe)return workersProbe;
+  const mine:Promise<boolean>=fetch('/health/service').then(response=>{
+    unread(response);  // Only the status matters, even for a probe superseded by a new job.
+    return response.ok;
+  },()=>false).then(up=>workersProbe===mine?(workersUp=up):up);
+  return workersProbe=mine;
+}
 export const workersKnown=()=>workersUp;
 /** A job appeared (`proof` names it): the remembered answer is asked again, once per proof. */
 export const reprobeWorkers=(proof:string)=>{if(proof!==workersProof){workersProof=proof;workersProbe=null;}return probeWorkers();};

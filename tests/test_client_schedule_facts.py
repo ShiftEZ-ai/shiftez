@@ -104,3 +104,36 @@ def test_the_same_session_at_another_time_is_moved_not_two(client_modules):
 
 def test_equal_twin_sessions_pair_one_to_one(client_modules):
     assert differ(client_modules, [session('a', ['p1']), session('b', ['p1'])], [session('x', ['p1']), session('y', ['p1'])]) == {}
+
+
+def test_open_comparison_rechecks_each_pairing_input(client_modules):
+    mine = session('mine', ['a', 'b'], service_ids=['x', 'y'])
+    copy = session('copy', ['a', 'b'], service_ids=['y', 'x'])
+    got = run_with_listeners(client_modules, MODULE, """(()=>{
+      const [a,b]=input,pair=m.draftPairing(),out=[];
+      const read=()=>out.push(Object.fromEntries(pair([a],[b])));
+      read();
+      b.service_ids[1]='z';read();
+      b.service_ids[1]='x';b.participants.splice(0,1);read();
+      b.participants.unshift({person_id:'c'});read();
+      b.id=a.id;b.end='2027-03-01T13:00:00Z';read();
+      b.end=a.end;b.capacity_absence={closed_session:true};read();
+      b.capacity_absence.closed_session=false;read();
+      b.assignment_type_id='late';read();
+      b.assignment_type_id=a.assignment_type_id;b.location_id='other';read();
+      b.location_id=a.location_id;b.start='2027-03-01T09:00:00+01:00';read();
+      return out;
+    })()""", [mine, copy])
+    lost = {'joins': [], 'leaves': ['a']}
+    changed = {'joins': ['c'], 'leaves': ['a']}
+    moved = {'mine': {**changed, 'moved': True}}
+    assert got == [
+        {},
+        {'mine': {'joins': [], 'leaves': ['a', 'b'], 'only': 'this'},
+         'copy': {'joins': ['a', 'b'], 'leaves': [], 'only': 'other'}},
+        {'mine': lost, 'copy': lost},
+        {'mine': changed, 'copy': changed},
+        moved,
+        {'mine': {'joins': [], 'leaves': ['a', 'b'], 'moved': True}},
+        {'mine': changed}, moved, moved, {'mine': changed},
+    ]

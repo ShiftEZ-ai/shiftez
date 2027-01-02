@@ -41,7 +41,10 @@ const sameIssue=(i:Issue)=>(i.code||'')+'\u0000'+i.words;
  *  its own item (it is already one cause, with its own actions). Must fix first, then the order given. */
 function groupIssues(xs:readonly Issue[],cardsApart=false):Issue[][]{
   const groups=new Map<string,Issue[]>();
-  for(const [n,i] of xs.entries()){const k=cardsApart&&isCard(i)?'card\u0000'+n:sameIssue(i);groups.set(k,[...(groups.get(k)||[]),i]);}
+  for(const [n,i] of xs.entries()){
+    const k=cardsApart&&isCard(i)?'card\u0000'+n:sameIssue(i),group=groups.get(k);
+    if(group)group.push(i);else groups.set(k,[i]);
+  }
   return [...groups.values()].sort((a,b)=>Number(worstOf(b)==='error')-Number(worstOf(a)==='error'));
 }
 /** Chip labels for sessions (UIUX live check F7): the day ("Sun 11"), with its time when two or more share that day

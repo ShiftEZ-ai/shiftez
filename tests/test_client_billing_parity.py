@@ -66,8 +66,7 @@ const plan = {{id: 'new', revision: 1, name: 'Growth', description: '', currency
 const overview = {{status: 'active', today: '2026-12-16', auto_schedule_runs: 2, trial_available: false,
   proration_preview: {{plan_id: plan.id, amount_minor: 98765}},
   lifecycle_state: 'past_due', dunning: {{grace_ends_on: '2026-12-20', recovery_url: 'https://pay.example.test/recover'}},
-  closure: {{can_close: true}}, usage_summary: {{period: 'December 2026', headline: 'Growing steadily'}},
-  usage_history: [{{date: '2026-12-01', people: 4, departments: 2}}],
+  closure: {{can_close: true}},
   subscription: {{id: 'sub', revision: 2, plan_id: 'old', lifecycle_state: 'past_due', terms: plan,
     started_on: '2026-01-01', trial_ends_on: null, period_starts_on: '2026-12-01', period_ends_on: '2027-01-01', ends_on: null}},
   usage: {{people: {{used: 4, limit: 10}}, departments: {{used: 2, limit: 5}}}}, plans: [plan]}};
@@ -81,11 +80,16 @@ globalThis.fetch = async url => String(url).endsWith('/api/billing')
     {{status: 200, headers: {{'Content-Type': 'application/json'}}}});
 const host = document.createElement('div'); document.body.append(host);
 await billingPage(host, () => true);
-host.querySelectorAll('button').find(b => b.getAttribute('aria-label') === 'Choose Growth').click();
+const buttons = host.querySelectorAll('button');
+const usage = buttons.filter(b => b.textContent === 'Job usage').map(b => {{
+  const panel = document.getElementById(b.getAttribute('aria-controls'));
+  return {{expanded: b.getAttribute('aria-expanded'), hidden: panel.hidden, text: panel.textContent}};
+}});
+buttons.find(b => b.getAttribute('aria-label') === 'Choose Growth').click();
 const link = name => host.querySelectorAll('a').find(a => a.textContent === name)?.getAttribute('href');
-console.log(JSON.stringify({{dialog: document.querySelector('dialog').textContent, text: host.textContent,
+console.log(JSON.stringify({{dialog: document.querySelector('dialog').textContent, text: host.textContent, usage,
   portal: link('Billing portal'), recovery: link('Resolve payment'),
-  history: host.textContent.includes('Usage history'), close: host.textContent.includes('Close organisation')}}));
+  close: buttons.some(b => b.textContent === 'Close organisation')}}));
 """
     result = _run_node(script)
     dialog = result['dialog']
@@ -95,7 +99,8 @@ console.log(JSON.stringify({{dialog: document.querySelector('dialog').textConten
     assert 'Payment past due' in result['text']
     assert result['recovery'] == 'https://pay.example.test/recover'
     assert result['portal'] == 'https://pay.example.test/portal'
-    assert result['history'] and result['close']
+    assert result['close']
+    assert result['usage'] == [{'expanded': 'false', 'hidden': True, 'text': ''}]
 
 
 def test_plan_dialog_shows_only_plan_prices_and_applicable_terms(client_modules):

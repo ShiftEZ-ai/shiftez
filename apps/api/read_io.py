@@ -121,7 +121,21 @@ class AcceptAwareGZipMiddleware(GZipMiddleware):
                 self.minimum_size,
                 exclude_content_types=self.exclude_content_types,
             )
-        await responder(scope, receive, send)
+
+        async def send_response(message):
+            # Both Starlette responders append Accept-Encoding to a large response,
+            # even if its route already varies on it for small bodies and 304s.
+            if message["type"] == "http.response.start":
+                for index, (name, value) in enumerate(message["headers"]):
+                    if name == b"vary" and value.lower().count(b"accept-encoding") > 1:
+                        fields = {}
+                        for part in value.split(b","):
+                            field = part.strip()
+                            fields.setdefault(field.lower(), field)
+                        message["headers"][index] = (name, b", ".join(fields.values()))
+            await send(message)
+
+        await responder(scope, receive, send_response)
 
 
 def accepted_encodings(value):

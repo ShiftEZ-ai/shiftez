@@ -4,7 +4,6 @@
 import {lazy} from './lazy.js';
 import {sheetCode} from './openers.js';
 import {loadStyle,scheduleStyles} from './wb_switch.js';
-import type {Context} from './forms.js';
 import type {Undone} from './api.js';
 
 export const plannerCode=lazy(()=>import('./planner_pages.js'));
@@ -325,4 +324,3 @@ export const restoreRulesViews=(done:Undone)=>rulesCode.now()?.restoreRulesViews
 export const restoreRulesScroll=(root:HTMLElement)=>rulesCode.now()?.restoreRulesScroll(root);
 export const requestsWaiting=()=>requestsCode.now()?.requestsWaiting();
 export const refreshRequests=()=>requestsCode.now()?.refreshRequests();
-export const readRulesAhead=(ctx:Context)=>rulesCode.load().then(m=>m.readRulesAhead(ctx));

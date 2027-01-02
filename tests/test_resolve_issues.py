@@ -4,6 +4,7 @@ from .clock_support import freeze_clock
 import gc
 import time
 from datetime import timedelta
+from unittest.mock import patch
 import pytest
 from sqlalchemy import select
 from apps.api import models as m
@@ -152,7 +153,10 @@ def test_replace_previews_the_best_available_then_applies_it_in_one_undoable_cha
     replaced_at = m.now() + timedelta(minutes=1)
     freeze_clock(monkeypatch, lambda: replaced_at)
     service.PLANS.clear()
-    done = resolve(h, w, 'replace', keys, first['plan_hash'])
+    with (patch.object(service, 'normalized_check', wraps=service.normalized_check) as normalize,
+          patch.object(service, 'issue_changes', wraps=service.issue_changes) as changes):
+        done = resolve(h, w, 'replace', keys, first['plan_hash'])
+    assert normalize.call_count == changes.call_count == 1
     assert set(keys) <= set(done['issues']['removed']) and not done['issues']['added']  # the leave and its cover gaps
     assert {p['person_id'] for s in done['shifts'] for p in s['participants']} == {jordan, taylor}
     assert len(done['shifts']) == 2 and done['removed_shift_ids'] == []
@@ -171,6 +175,27 @@ def test_replace_previews_the_best_available_then_applies_it_in_one_undoable_cha
     assert set(keys) <= {issue_key(f) for f in undone['issues']['added']} and undone['health']['checked']
     assert all(p['person_id'] == alex for s in h.detail(w)['shifts'] for p in s['participants'])
     assert h.detail(undone['workspace'])['shifts'] == before
+
+
+def test_unassign_reports_a_new_gap_previously_grouped_under_a_leave_issue(h):
+    """Older checks stored the cover gap separately. The visible issue list still grouped it with leave."""
+    from packages.domain.validation import INTERNAL_CHECK_KEYS
+
+    w = leave_rota(h, days=('04',))
+    with transaction(h.app.state.engine, write=True) as db:
+        row = db.get(m.Workspace, w['id'])
+        check = row.validation
+        leave = next(f for f in check['findings'] if f['code'] == 'UNAVAILABLE')
+        gap = next(f for f in leave['detail']['derived_findings'] if f['code'] == 'COVERAGE_GAP')
+        primary = {**leave, 'detail': {k: v for k, v in leave['detail'].items() if k != 'derived_findings'}}
+        historical = {k: v for k, v in check.items() if k not in INTERNAL_CHECK_KEYS}
+        row.validation = {**historical, 'findings': [primary, gap]}
+    key = issue_key(leave)
+    assert [issue_key(f) for f in issues(h, w)] == [key]
+    done = resolve(h, w, 'unassign', [key, key])
+    assert done['issues']['removed'] == [key]
+    assert [issue_key(f) for f in done['issues']['added']] == [issue_key(gap)]
+    assert len(done['shifts']) == 1 and done['shifts'][0]['participants'] == []
 
 
 def test_replace_never_picks_someone_a_mandatory_rule_blocks(h):
@@ -434,6 +459,28 @@ def test_freshness_checks_complete_finding_values_even_when_the_issue_key_stays_
     monkeypatch.setattr(service, 'evaluate', lambda source: {'findings': current})
     with pytest.raises(Problem) as error:
         service.chosen(None, workspace, [issue_key(finding)])
+    assert error.value.code == 'STALE_CHECK'
+
+
+def test_rechecked_selection_preserves_every_breach_sharing_an_issue_key(monkeypatch):
+    from types import SimpleNamespace
+    from apps.api.errors import Problem
+    from apps.api.services import issues as service
+
+    first = {'code': 'MAX_DUTIES', 'rule_id': 'rule', 'person_id': 'person', 'severity': 'error',
+             'start': '2026-10-04', 'detail': {'maximum': 1}}
+    last = {**first, 'detail': {'maximum': 2}}
+    workspace = SimpleNamespace(validation={'fingerprint': 'old', 'findings': [first, last]})
+    current = [last, first]
+    monkeypatch.setattr(service, 'evaluate', lambda source: {'findings': current})
+    key = issue_key(first)
+    assert key == issue_key(last)
+    with patch.object(service, 'normalized_check', wraps=service.normalized_check) as normalize:
+        assert service.chosen(None, workspace, [key, key], source={'fingerprint': 'new'}) == [last]
+    assert normalize.call_count == 1
+    current.pop()
+    with pytest.raises(Problem) as error:
+        service.chosen(None, workspace, [key], source={'fingerprint': 'new'})
     assert error.value.code == 'STALE_CHECK'
 
 

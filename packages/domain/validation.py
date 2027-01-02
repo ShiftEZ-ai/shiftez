@@ -123,7 +123,8 @@ from .request_leave_provenance import (
 # 159: count duties once per date-set occurrence (#6248).
 # 160: allocate separate credits only for opted-in occurrence minima (#6248).
 # 166: recheck weekly hours split by rank, programme or skill changes at midnight (#5398).
-ENGINE_VERSION = "manual-core-166"
+# 163: bind paired duty windows to verified full-window leave (#6248).
+ENGINE_VERSION = "manual-core-163"
 STAFFING_RULE_KINDS = frozenset({'minimum_cover', 'maximum_participants'})
 LEAVE_BUFFER_KINDS = frozenset({'approved_leave', 'recorded_leave'})
 OVER_MAXIMUM = {"MAXIMUM_PARTICIPANTS", "SCOPED_PARTICIPANT_LIMIT"}
@@ -1242,7 +1243,7 @@ _CONFIGURATION_REMEDIATION_CODES = frozenset({
     'REQUIREMENT_OUTSIDE_SHIFT', 'RESOURCE_INTERVAL_OUTSIDE_SHIFT',
     'RESOURCE_INACTIVE', 'RESOURCE_UNKNOWN', 'RESOURCE_LOCATION',
     'CATALOGUE_VALIDITY_CHANGED', 'PLACE_CAPACITY_INCREASED', 'LEAD_COUNT_CONFLICT', 'HANDOVER_AMBIGUOUS',
-    'QUOTA_STRUCTURAL_SHORTFALL', 'QUOTA_PRORATION_UNRESOLVED', 'QUOTA_SCOPE_LIMIT',
+    'QUOTA_STRUCTURAL_SHORTFALL', 'QUOTA_PAIR_UNRESOLVED', 'QUOTA_PRORATION_UNRESOLVED', 'QUOTA_SCOPE_LIMIT',
     'QUOTA_TIME_AMBIGUOUS', 'TARGET_OVERRIDE_STALE', 'CONFLICTING_REQUIREMENTS',
     'SCORE_PRECISION_UNSUPPORTED', 'UNSUPPORTED_RULE', 'RECURRING_SESSIONS_ENDED',
     'PERSON_MINIMUM_SHORTFALL', 'SUPERVISED_MINIMUM_SHORTFALL', 'MINIMUM_ABOVE_MAXIMUM',

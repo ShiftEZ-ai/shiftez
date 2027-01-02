@@ -534,7 +534,9 @@ def test_job_receipt_without_kind_uses_the_current_permission_map(monkeypatch):
 def test_every_registered_command_keeps_its_head_roles_except_the_decided_exception():
     """Whole-registry before/after: permit only the declared role changes."""
     registered = _dispatcher_registry()
-    added = {'membership.restore': s.PERMISSIONS['membership.withdraw'],
+    added = {'accounting_calendar.create': ('admin',),
+             'accounting_calendar.update': ('admin',),
+             'membership.restore': s.PERMISSIONS['membership.withdraw'],
              'eligibility.restore': s.PERMISSIONS['eligibility.withdraw'],
              'programme_membership.withdraw': s.PERMISSIONS['catalogue.programmes'],
              'programme_membership.restore': s.PERMISSIONS['catalogue.programmes'],

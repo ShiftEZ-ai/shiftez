@@ -182,9 +182,11 @@ def test_migrated_drafts_hold_sql_null_configuration_entries(upgraded):
     engine, _, _ = upgraded
     with engine.connect() as db:
         assert db.execute(text("SELECT input_entries IS NULL FROM workspaces WHERE id = 'legacy-draft'")).scalar()
+        assert db.execute(text("SELECT series_selection IS NULL FROM workspaces WHERE id = 'legacy-draft'")).scalar()
         assert db.execute(text("SELECT count(*) FROM workspaces WHERE input_entries IS NOT NULL")).scalar() == 0
     with Session(engine) as db:
         assert db.get(m.Workspace, "legacy-draft").input_entries is None
     column = {column["name"]: column for column in inspect(engine).get_columns("workspaces")}["input_entries"]
     assert column["nullable"] and column["default"] is None
     assert m.Workspace.__table__.c.input_entries.type.none_as_null
+    assert m.Workspace.__table__.c.series_selection.type.none_as_null

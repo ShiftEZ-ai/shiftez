@@ -164,7 +164,8 @@ def test_identical_group_exclusions_read_each_person_once_across_clinics(monkeyp
 
 
 @pytest.mark.parametrize(('change', 'evaluations'), [
-    ('same', 2), ('rank', 4), ('start', 4), ('end', 4), ('clinic skill', 4), ('personal', 5)])
+    ('same', 2), ('rank', 4), ('start', 4), ('end', 4), ('clinic skill', 4), ('personal', 5),
+    ('date set', 4), ('one date set', 4)])
 def test_group_masks_match_full_scopes_in_display_and_reach(monkeypatch, change, evaluations):
     data = group_department()
     lines = data['policies'][0]['definition']['rule']['lines']
@@ -184,6 +185,15 @@ def test_group_masks_match_full_scopes_in_display_and_reach(monkeypatch, change,
             row['who'] = {'conditions': [{'field': 'capability_ids', 'op': 'none', 'values': [skill]}]}
     elif change == 'personal':
         lines.append(line(where=second['where'], who=person(PERSON), numbers={'max': n(2)}))
+    elif change in ('date set', 'one date set'):
+        # A source on a date set keeps its full reading. A line on one never outranks an undated line.
+        holiday = U('holiday')
+        data['date_sets'] = {holiday: {'id': holiday, 'name': 'Holiday', 'active': True, 'entries': [{
+            'id': 'day', 'name': 'Day', 'repeat': 'once', 'first_day': '2026-10-06', 'last_day': '2026-10-07',
+            'last_day_of_month': False, 'overrides': []}]}}
+        for row in lines if change == 'date set' else (second,):
+            row['where'] = {'conditions': [*row['where']['conditions'],
+                                           {'field': 'date_set_ids', 'op': 'any', 'values': [holiday]}]}
     pristine = deepcopy(data)
     with monkeypatch.context() as reference:
         reference.setattr(mapping, '_mask_exclusion', lambda *_: (None, None))

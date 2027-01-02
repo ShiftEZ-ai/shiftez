@@ -166,6 +166,7 @@ def remembered(page):
     return kept and (json.loads(kept['account'])[2], {urlsplit(read).path for reads in kept['reads'].values() for read in reads})
 
 
+@pytest.mark.full_browser  # The shell reports alerts as denied, and the settings then show other controls.
 @pytest.mark.parametrize('address', ['home', 'configuration/plan-and-billing', 'schedule'])
 def test_plan_and_billing_opens_alone_once_it_is_the_only_page_left(browser, live_server, h, address):
     """A window, a panel and what the browser remembers belong to the access before: none of them outlives it."""

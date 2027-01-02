@@ -174,7 +174,8 @@ SCREENS = """
     const totals=people.peopleTimeline(ctx,data,shifts.filter(s=>days.includes(s.start.slice(0,10))),hooks,false,days).querySelectorAll('[data-total]').filter(n=>['duties','hours'].includes(n.dataset.total));
     const load=bench.peopleBench({data,ctx,days,hooks,key:{mark(){}},dayOf:s=>s.start.slice(0,10),time:()=>'08:00',hour:()=>8,session(){},fill(){},grid:document.createElement('div')},0).querySelector('.wg-load');
     const text=n=>[...n.childNodes].map(c=>typeof c==='string'?c:c.textContent).join('').replace(/\\s+/g,' ').trim();
-    return {schedule:[row.textContent.trim(),over(row)],tips:[row.dataset.tip,...totals.map(n=>n.getAttribute('title')||'')],people:totals.map(n=>[n.textContent.trim(),over(n)]),bench:[load.textContent.trim(),over(load),load.dataset.tip]};});
+    const says=row.querySelectorAll('.wg-tot');
+    return {schedule:[says.map(text).join(' · '),over(row)],tips:[says.map(n=>n.getAttribute('aria-label').replace('Staff Example, ','')).join(' · '),...totals.map(n=>n.getAttribute('title')||'')],people:totals.map(n=>[n.textContent.trim(),over(n)]),bench:[load.textContent.trim(),over(load),load.dataset.tip]};});
   console.log(JSON.stringify(out));
 """
 
@@ -194,10 +195,10 @@ def test_the_schedule_people_and_bench_show_the_persons_own_number(client_module
     """Four duties of eight hours. Two for everyone, of which only Monday's counts; from Wednesday the person's own five or three."""
     got = screens(client_modules, [own_rule(metric, 'week', 2, n, [(2, None)]) for metric in ('duties', 'scheduled_hours') for n in (5, 3)])
     assert [(x['schedule'], x['people'], x['bench'][:2]) for x in got] == [
-        (['4 / 5 · 32 h', False], [['4 / 5', False], ['32 h', False]], ['4 / 5', False]),
-        (['4 / 3 · 32 h', True], [['4 / 3', True], ['32 h', False]], ['4 / 3 over their limit', True]),
-        (['4 · 32 / 40 h', False], [['4', False], ['32 / 40 h', False]], ['32 / 40 h', False]),
-        (['4 · 32 / 24 h', True], [['4', False], ['32 / 24 h', True]], ['32 / 24 h over their limit', True])]
+        (['4 / 5 · 32', False], [['4 / 5', False], ['32 h', False]], ['4 / 5', False]),
+        (['4 / 3 · 32', True], [['4 / 3', True], ['32 h', False]], ['4 / 3 over their limit', True]),
+        (['4 · 32 / 40', False], [['4', False], ['32 / 40 h', False]], ['32 / 40 h', False]),
+        (['4 · 32 / 24', True], [['4', False], ['32 / 24 h', True]], ['32 / 24 h over their limit', True])]
 
 
 def beside(metric, everyone, own):
@@ -209,7 +210,7 @@ def test_a_total_names_no_number_that_held_only_before(client_modules):
     """Three duties a week until Thursday, of which two are worked, and two from then on, which count all four."""
     lines = [line(name, {'max': number}, span, named(P), **block('duties', 'week')) for name, number, span in (('first', 3, (None, 3)), ('then', 2, (3, None)))]
     [got] = screens(client_modules, [rule(*lines)])
-    assert (got['schedule'], got['tips'][1], got['bench'][2]) == (['4 / 2 · 32 h', True], 'Duties: 4 of 2 · over target', '4 / 2 duties · 32 h on these days · over their limit')
+    assert (got['schedule'], got['tips'][1], got['bench'][2]) == (['4 / 2 · 32', True], 'Duties: 4 of 2 · over target', '4 / 2 duties · 32 h on these days · over their limit')
 
 
 def test_a_total_names_the_other_number_that_the_same_work_breaks(client_modules):
@@ -218,9 +219,9 @@ def test_a_total_names_the_other_number_that_the_same_work_breaks(client_modules
     for metric, unit in (('duties', 1), ('scheduled_hours', 8)):
         got += screens(client_modules, [rule(*beside(metric, 3 * unit, 2 * unit))])
     assert [(x['schedule'], x['tips'], x['bench'][2]) for x in got] == [
-        (['4 / 2 · 32 h', True], ['Duties: 4 of 2, also over 3 · over target · Hours: 32 h', 'Duties: 4 of 2, also over 3 · over target', ''],
+        (['4 / 2 · 32', True], ['Duties: 4 of 2 · 2 over · also over 3 · Hours: 32 h', 'Duties: 4 of 2, also over 3 · over target', ''],
          '4 / 2 duties, also over 3 · 32 h on these days · over their limit'),
-        (['4 · 32 / 16 h', True], ['Duties: 4 · Hours: 32 h of 16, also over 24 · over target', '', 'Hours: 32 h of 16, also over 24 · over target'],
+        (['4 · 32 / 16', True], ['Duties: 4 · Hours: 32 h of 16 · 16 h over · also over 24', '', 'Hours: 32 h of 16, also over 24 · over target'],
          '4 duties · 32 / 16 h, also over 24 on these days · over their limit')]
 
 
@@ -228,7 +229,7 @@ def test_a_broken_number_for_a_part_of_the_week_leaves_its_warning_and_no_number
     """One duty a week for everyone, five for the person from Thursday: Monday and Wednesday are two of one, and four of the
     week are no breach of either number."""
     [got] = screens(client_modules, [own_rule('duties', 'week', 1, 5, [(3, None)])])
-    assert got['schedule'] == ['4 · 32 h', True] and got['people'] == [['4', True], ['32 h', False]] and got['bench'][1]
+    assert got['schedule'] == ['4 · 32', True] and got['people'] == [['4', True], ['32 h', False]] and got['bench'][1]
 
 
 def test_an_accepted_number_gives_way_to_the_one_that_still_holds(client_modules):
@@ -257,30 +258,30 @@ def test_two_meeting_own_lines_mark_a_broken_part_without_a_whole_week_row(clien
     # Exact #5037 case: 2 duties on Mon & Tue (2 of 1 -> over on first part).
     broken_first = screens(client_modules, [meeting, hours_meeting], worked=[0, 1])
     assert [(x['schedule'], x['people'], x['bench']) for x in broken_first] == [
-        (['2 · 16 h', True], [['2', True], ['16 h', False]],
-         ['2 · 16 h over their limit', True, '2 duties · 16 h on these days · over their limit']),
-        (['2 · 16 h', True], [['2', False], ['16 h', True]],
-         ['2 · 16 h over their limit', True, '2 duties · 16 h on these days · over their limit']),
+        (['2 · 16', True], [['2', True], ['16 h', False]],
+         ['2 · 16 h, duties over their limit', True, '2 duties · 16 h on these days · duties over their limit']),
+        (['2 · 16', True], [['2', False], ['16 h', True]],
+         ['2 · 16 h, hours over their limit', True, '2 duties · 16 h on these days · hours over their limit']),
     ]
     assert not any('/' in x['bench'][2] for x in broken_first)
 
     # Breach on the second part (4 of 3 on Wed–Sat).
     broken_second = screens(client_modules, [meeting], worked=[2, 3, 4, 5])[0]
     assert (broken_second['schedule'], broken_second['people'], broken_second['bench']) == (
-        ['4 · 32 h', True], [['4', True], ['32 h', False]],
-        ['4 · 32 h over their limit', True, '4 duties · 32 h on these days · over their limit'])
+        ['4 · 32', True], [['4', True], ['32 h', False]],
+        ['4 · 32 h, duties over their limit', True, '4 duties · 32 h on these days · duties over their limit'])
 
     # Healthy across both meeting parts (1 of 1 on Mon, 2 of 3 on Wed & Thu): no mark, no part number.
     healthy = screens(client_modules, [meeting], worked=[0, 2, 3])[0]
     assert (healthy['schedule'], healthy['people'], healthy['bench']) == (
-        ['3 · 24 h', False], [['3', False], ['24 h', False]],
+        ['3 · 24', False], [['3', False], ['24 h', False]],
         ['3 · 24 h', False, '3 duties · 24 h on these days'])
 
     # Breach in Week 1 does not bleed into Week 2 (exact own2=3 or healthy split Week 2).
     week2 = range(7, 14)
     next_week = screens(client_modules, [meeting], worked=[0, 1], shown=week2)[0]
     assert (next_week['schedule'], next_week['people'], next_week['bench']) == (
-        ['0 / 3 · 0 h', False], [['0 / 3', False], ['—', False]],
+        ['0 / 3 · 0', False], [['0 / 3', False], ['—', False]],
         ['0 / 3', False, '0 / 3 duties · 0 h on these days'])
 
     split_both_weeks = rule(line('all', {'max': 2}, **block('duties', 'week')),
@@ -342,3 +343,15 @@ def test_the_live_hours_of_a_run_name_the_next_number_once_it_is_broken(client_m
       const said=[32,40].map(n=>{{m.paintHours(document.createElement('div'),h,n,match.row,match.period,match.also);return h.getAttribute('aria-label');}});
       console.log(JSON.stringify(said));""")
     assert got == ['Hours: 32 h of 16 · over target', f'Hours: 40 h of 16{also} · over target']
+
+
+@pytest.mark.parametrize('overtime,some', [('include', False), ('only', True), ('exclude', True)])
+def test_an_exported_target_says_when_it_is_of_some_duties_only(client_modules, overtime, some):
+    """From the check's own row: overtime alone, or all but it, is marked in the file even where the number is the same."""
+    limit = block('scheduled_hours', 'week')
+    limit['settings']['block_quota']['overtime'] = overtime
+    policy = rule(line('all', {'max': 40}, **limit))
+    row = next(r for r in rows_of([policy])['rows'] if r['person_id'] == P)
+    assert row['overtime'] == overtime
+    target = run(client_modules, "t.pageTarget(i.row.person_id,i.row,'Own period')", {'row': row})
+    assert target == {'person_id': P, 'have': row['actual'], 'amount': row['amount'], 'period': 'Own period', 'some': some}

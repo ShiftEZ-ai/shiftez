@@ -86,7 +86,15 @@ from .rule_serialization import stored_definition
 # 128: compile day pairing limits, weekday and slot rotation, conditional quota numbers and stepped supervision cadence.
 # 129: preserve unlocked bookings with typed reasons in Rebalance (#5344).
 # 130: post-midnight hours stay counted on a dated quota line's last night (#4669).
-COMPILER_VERSION = 'cp-sat-130'
+# 138: candidate evidence and choices use the duty revision's effective eligibility mode (#6243).
+# 154: bind lead eligibility and handovers to the selected booking form (#6256).
+# 155: bind supervision links and ranked opportunities to eligible booking modes (#6254).
+# 157: explicit eligible-duty quotas use the planned dates across linked rotas (#6248).
+# 159: exact regular workload exemptions use nominal days and skip exempt credits (#6248).
+# 160: count duties once per date-set occurrence (#6248).
+# 161: allocate separate credits only for opted-in occurrence minima (#6248).
+# 168: compile weekly limits against the rank, programme or skill held on each side of midnight (#5398).
+COMPILER_VERSION = 'cp-sat-168'
 PLANNING_LIMITS = {'max_sessions': 1500, 'max_people': 500, 'max_period_days': 31}
 
 
@@ -134,14 +142,16 @@ def definition_issues(definition, *, historical=False, expanded=False, stored_qu
             # A converted goal may keep every amount on its bound personal facts.
             # Its carrier must pass the schema here and the assembled goal below.
             return []
-        from .rule_lines import expand, issues
-        found = issues(raw)
+        from .rule_lines import expand, issues_and_copies
+        found, copies = issues_and_copies(raw)
         if found:
             return found
+        if copies is None:
+            # Only the combined check failed. Keep the stored-goal retry when each line passed alone.
+            copies = expand({'id': '', 'definition': {**raw, 'rule': {**raw['rule'], 'on': True}}}, outrank=False)
         # Each copy was built through the old schemas: only the solver's precision is left to check.
         return [{**issue, 'field': f"definition.rule.lines.{c['template_line']['line']}" + issue['field'].removeprefix('definition')}
-                for c in expand({'id': '', 'definition': {**raw, 'rule': {**raw['rule'], 'on': True}}}, outrank=False)
-                for issue in _precision(c['definition']['rule'])]
+                for c in copies for issue in _precision(c['definition']['rule'])]
     return _precision(raw['rule'])
 
 

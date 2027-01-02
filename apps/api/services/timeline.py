@@ -17,7 +17,7 @@ from packages.contracts import schemas as s
 from packages.domain import conditions
 from packages.domain.recurrence import inactive
 from packages.domain.time import aware, local_midnight
-from packages.domain.validation import _qualification_key, effective_type_definition, evaluate, index_person_rows, qualified
+from packages.domain.validation import effective_type_definition, evaluate, index_person_rows, qualified
 from . import bulk_selection, former_staff, leave_types, training
 from .leave_disclosure import availability_kind, leave_wording
 from .schedule_view import staff_rows, staff_safe_findings
@@ -87,7 +87,7 @@ def prepare_conflict_check(data, subjects):
             "_policy_applies_people": True, "_workload_matches_cache": {}, "_distribution_cache": {}}
 
 
-def _light_data(db, actor, start, end, person_ids, group_by, layers):
+def _light_data(db, actor, start, end, person_ids, group_by, layers, *, include_programme_memberships=True):
     """Read only the bounded records needed by the requested timeline layers.
 
     The full domain snapshot is reserved for writes and explicit checks.  Timeline reads use one batched query per
@@ -126,8 +126,8 @@ def _light_data(db, actor, start, end, person_ids, group_by, layers):
                 ))
         return [record(row) for row in db.scalars(query)]
 
-    # Memberships are needed for lead scoping and group labels even when the membership layer is hidden.
-    data["programme_memberships"] = rows(m.ProgrammeMembership)
+    if include_programme_memberships:
+        data["programme_memberships"] = rows(m.ProgrammeMembership)
     if group_by == "rank" or "rank" in layers:
         data["memberships"] = rows(m.Membership)
     if group_by == "programme" or {"rotation", "programme"} & layers:
@@ -329,18 +329,23 @@ def _people(db, actor, data, start, end, person_ids, q, collection_filter, led, 
     elif q and q.strip():
         query = query.where(or_(*(bulk_selection._literal_search(column, q.strip()) for column in
                                  (m.Person.display_name, m.Person.short_code, m.Person.staff_number))))
-    rows = [record(row) for row in db.scalars(query.order_by(m.Person.id).limit(bulk_selection.MAX_CANDIDATES + 1))]
+    query = query.order_by(m.Person.id).limit(bulk_selection.MAX_CANDIDATES + 1)
+    tree = collection_filter.conditions if collection_filter else None
+    if tree:
+        rows = [record(row) for row in db.scalars(query)]
+    else:
+        query = query.with_only_columns(m.Person.id, m.Person.display_name, m.Person.short_code)
+        rows = [{"id": pid, "display_name": name, "short_code": code} for pid, name, code in db.execute(query)]
     require(len(rows) <= bulk_selection.MAX_CANDIDATES, "TIMELINE_LIMIT", "Narrow the people filter", 422)
-    if area_filter and collection_filter and collection_filter.conditions and 'works_in_area' in collection_filter.conditions.fields():
+    if not tree:
+        return rows
+    fields = tree.fields()
+    if area_filter and 'works_in_area' in fields:
         values = area_filter({row['id'] for row in rows})
         for row in rows:
             row['works_in_area'] = list({identifier for work in values.get(row['id'], {}).values() for identifier in work['areas']})
-    if not collection_filter or not collection_filter.conditions:
-        return rows
     from .condition_context import validate_tree
     from .collection_filters import validate
-    tree = collection_filter.conditions
-    fields = tree.fields()
     validate(tree, bulk_selection._column_names("people", actor) | set(s.CONDITION_FIELDS) | {"works_in_area"}, table_key="people")
     day = collection_filter.as_of or start
     fields |= {(s.condition_field_definition(field, "people") or {}).get("operand_field", field) for field in fields}
@@ -367,27 +372,22 @@ def _people(db, actor, data, start, end, person_ids, q, collection_filter, led, 
 
 
 def _evaluate_rota_eligibility(data, person_ids):
-    """Evaluate each requested person against the rota's own active sessions once per qualification key."""
+    """Reuse qualification between changes in each person's dated facts for this read only."""
     focus_ids = set(data.get("focus_ids", ()))
     sessions = [shift for shift in data.get("shifts", ())
                 if shift["id"] in focus_ids and not inactive(shift)]
     result = {person_id: None if not sessions else False for person_id in person_ids}
     if not sessions or not person_ids:
         return result, len(sessions)
-    context = {**data,
-               "_person_rows": data.get("_person_rows") or index_person_rows(data),
-               "_qualification_cache": data.get("_qualification_cache") or {},
-               "_categories_cache": data.get("_categories_cache") or {},
-               "_capabilities_cache": data.get("_capabilities_cache") or {}}
+    context = conditions.EvaluationSnapshot(data)
+    context.update(_person_rows=data.get("_person_rows") or index_person_rows(data),
+                   _qualification_cache={}, _qualification_failures_cache=None,
+                   _person_dates_cache={} if len(sessions) > 1 else None,
+                   _categories_cache={}, _capabilities_cache={})
     prepared = [(shift, aware(shift["start"]), aware(shift["end"]), effective_type_definition(context, shift))
                 for shift in sessions]
     for person_id in person_ids:
-        seen = set()
         for shift, start, end, definition in prepared:
-            signature = _qualification_key(context, person_id, shift, definition, start, end)
-            if signature in seen:
-                continue
-            seen.add(signature)
             if qualified(context, person_id, shift, definition, start, end):
                 result[person_id] = True
                 break
@@ -431,10 +431,12 @@ def list_data(db, actor, start, end, person_ids=None, q=None, group_by="none", s
         return preloaded[0]
     # A conflict read is a projection of the last stored publication check.  It does not need the full domain
     # snapshot; the explicit write/preview paths remain the only callers of the evaluator.
-    data = _light_data(db, actor, start, end, set(person_ids) if person_ids else None, group_by, frozenset())
-    zone = ZoneInfo(data["organisation"]["timezone"])
     led_query = training.led_programmes(db, actor) if bucket is None else None
     led = set(db.scalars(led_query)) if led_query is not None else None
+    # Only lead scope (including an empty set) and programme grouping need memberships before paging.
+    data = _light_data(db, actor, start, end, set(person_ids) if person_ids else None, group_by, frozenset(),
+                       include_programme_memberships=led is not None or group_by == "programme")
+    zone = ZoneInfo(data["organisation"]["timezone"])
     candidates = _people(db, actor, data, start, end, person_ids, q, collection_filter, led, trainees_only, area_filter=area_filter)
     department = db.get(m.Department, actor.department_id)
     dep = actor.department_id

@@ -464,7 +464,7 @@ export function fixPills(s:FixSummary,o:{load?:()=>Promise<FixList>;held?:()=>Fi
   const wrap=el('div',{class:'health-pills fix-pills',role:'group','aria-label':'Rota health'});
   if(s.submission_issue){wrap.append(el('span',{class:'health-pill neutral',role:'status'},s.submission_issue.message),
     o.hooks?.addSession?button('Add session',o.hooks.addSession,'secondary small'):'');return wrap;}
-  const score=s.must?null:s.score??null,checking=activeSummaryCheck(s);
+  const waiting=!o.lists&&summaryWaits(s),score=s.must||waiting?null:s.score??null,checking=activeSummaryCheck(s);
   const pill=(tone:string,glyph:Parameters<typeof icon>[0]|null,num:string,label:string,full:string)=>{
     const b=el('button',{type:'button',class:'health-pill '+tone,'aria-haspopup':'dialog','aria-expanded':'false','aria-label':full,'data-ctip':full},
       checking&&tone!=='neutral'?el('span',{class:'spinner','aria-hidden':'true'}):glyph?icon(glyph):'',el('span',{class:'num'},num),el('span',{class:'label'},label));
@@ -475,17 +475,17 @@ export function fixPills(s:FixSummary,o:{load?:()=>Promise<FixList>;held?:()=>Fi
     footerAct(b,key,async()=>{if(o.before&&b.getAttribute('aria-expanded')!=='true')await o.before().catch(()=>{});popover(b,(panel,close)=>{panel.classList.add('fix-pop');
       if(o.lists||!o.load){const list=(tone==='err'?o.lists?.must:tone.includes('could')?o.lists?.could:undefined)?.(close);panel.classList.add('issue-pop');
         panel.append(el('div',{class:'popover-head'},el('strong',{},full)),list||emptyLine('Nothing must be fixed.',null,'popover-section'));return;}
-      const known=o.held?.();if(known){panel.append(...fixHead(known,{...o,open:o.open||(()=>{}),close,score}));return;}
+      const known=o.held?.();if(known){panel.append(...fixHead(known,{...o,open:o.open||(()=>{}),close,score,footer:s}));return;}
       // The shared wait (never a bare "Loading…"): nothing for 300 ms, then lines that give way without a flash.
       const sk=skeleton('lines','Loading rota health…');sk.classList.add('popover-section');panel.append(sk);
       // A list that cannot be drawn says why, like one that cannot be read (never a skeleton left spinning).
-      void o.load().then(list=>{if(panel.isConnected)void swap(panel,...fixHead(list,{...o,open:o.open||(()=>{}),close,score}));}).catch(e=>{if(panel.isConnected)void swap(panel,el('p',{class:'popover-section muted',role:'alert'},(e as Error).message));});
+      void o.load().then(list=>{if(panel.isConnected)void swap(panel,...fixHead(list,{...o,open:o.open||(()=>{}),close,score,footer:s}));}).catch(e=>{if(panel.isConnected)void swap(panel,el('p',{class:'popover-section muted',role:'alert'},(e as Error).message));});
     },{label:'Rota health',placement:'below',key});});
     queueMicrotask(()=>adoptPopover(key,b));
     return b;};
   if(s.must)wrap.append(pill('err','alert',String(s.must),' must fix'+(s.added?` · ${s.added} new`:''),mustWords(s.must)+(s.added?` · ${s.added} new`:'')+(o.lists?'':' · open the fix list')));
   // While a check runs, or the last one is out of date, nothing says that all is well: whoever draws these says the state.
-  else if(o.clear!==null&&!summaryWaits(s)){const word=o.clear||'Ready',ready=o.clear||(o.step?`Ready to ${o.step}`:'Ready');wrap.append(pill('ok','check','',score!=null?`${word} · score ${score}`:word,score!=null?`${ready} · score ${score}`:ready));}
+  else if(o.clear!==null&&!waiting){const word=o.clear||'Ready',ready=o.clear||(o.step?`Ready to ${o.step}`:'Ready');wrap.append(pill('ok','check','',score!=null?`${word} · score ${score}`:word,score!=null?`${ready} · score ${score}`:ready));}
   // Could improve: the issue marker's gold circle (D78), on a draft and the published rota alike.
   if(s.could)wrap.append(pill('warn could','notice',String(s.could),' could improve',couldWords(s.could)));
   return wrap;
@@ -502,21 +502,23 @@ export function causeIssues(causes:readonly FixCause[],h:FixHooks={}):Issue[]{
 }
 /** The footer popover: the one issue list of what must be fixed (else the gate, the score and what could improve), each
  *  cause's sessions as chips, ending "Open all in Fix list (N)" (F6: no third list variant). */
-function fixHead(list:FixList,o:{open:()=>void;close:()=>void;score?:number|null;breakdown?:()=>void;hooks?:FixHooks;step:FixStep}):HTMLElement[]{
+function fixHead(list:FixList,o:{open:()=>void;close:()=>void;score?:number|null;footer:FixSummary;breakdown?:()=>void;hooks?:FixHooks;step:FixStep}):HTMLElement[]{
   const s=list.summary,must=byLevel(list,'must'),could=byLevel(list,'could');
+  const gate=summaryWaits(o.footer)?summaryGateCheck(o.footer):summaryGateCheck(s);
+  const score=gate.kind==='idle'&&!s.submission_issue&&o.score!=null?s.score:null;
   const go=()=>{o.close();o.open();};
   const body=el('div',{class:'popover-section fix-pop-body'});
   // The score shows beside this popover's pill whenever the rota has one (its own pill, capped and saying so): no
   // "score shows once…" line here reviewed.
   if(must.length){if(s.population_note)body.append(el('p',{},s.population_note));if(s.rules_note)body.append(note(s.rules_note,'warning'));}
-  else{body.append(fixGate({...s,checked_at:null},undefined,undefined,o.step),...ruleProblemMark(list.rule_notices,o.hooks?.openNotice&&((n,all)=>{o.close();o.hooks!.openNotice!(n,all);})));
-    if(o.score!=null&&!s.submission_issue)body.append(el('p',{class:'score-line'},el('b',{},String(o.score)),el('span',{class:'muted'},'score')));}
+  else{body.append(fixGate({...s,checked_at:null,check_stop:o.footer.check_stop},undefined,undefined,o.step,gate),...ruleProblemMark(list.rule_notices,o.hooks?.openNotice&&((n,all)=>{o.close();o.hooks!.openNotice!(n,all);})));
+    if(score!=null)body.append(el('p',{class:'score-line'},el('b',{},String(score)),el('span',{class:'muted'},'score')));}
   const shown=must.length?must:could;
   if(shown.length)body.append(issueList(causeIssues(shown,o.hooks),{label:must.length?mustWords(must.length):couldWords(could.length),
     ...(must.length?{}:{limit:TAIL}),done:o.close,openAll:{count:list.causes.length,go:o.open}}));
   // SX-11: beside a footer that says "Needs a check", the popover never claims the check is current.
   const stale=(s as {stale?:boolean}).stale;
-  const side=must.length&&could.length?button(couldWords(could.length),go,'link-button'):!must.length&&o.breakdown?button('Score breakdown',()=>{o.close();o.breakdown!();},'link-button'):'';
+  const side=must.length&&could.length?button(couldWords(could.length),go,'link-button'):!must.length&&score!=null&&o.breakdown?button('Score breakdown',()=>{o.close();o.breakdown!();},'link-button'):'';
   const head=el('div',{class:'popover-head'},el('div',{},el('strong',{},'Rota health'),s.checked_at?el('small',{},checkedAgo(s.checked_at)+(stale?' · the rota changed since':'')):''));
   // Nothing listed (all clear): the Fix list is still one press away.
   return side||!shown.length?[head,body,el('div',{class:'popover-foot fix-pop-foot'},side,el('span',{class:'grow'}),shown.length?'':button('Open Fix list',go,'secondary small'))]:[head,body];

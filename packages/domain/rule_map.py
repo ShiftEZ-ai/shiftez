@@ -11,6 +11,7 @@ from datetime import date, timedelta
 from zoneinfo import ZoneInfo
 from packages.contracts.schemas import PolicyDefinition, RANKED_TURNS, safety_direction, safety_rule
 from .rule_serialization import stored_definition
+from .rule_evaluator.catalogue import STAFFING_KINDS, evaluate_catalogue_pool
 from .conditions import (
     COUNT_BUCKET,
     INHERITED_LEVEL,
@@ -1318,6 +1319,12 @@ def reach(data, policies, a, b, *, details=False, policy_id=None, line_id=None, 
     for p in policies:
         if p['id'] not in known:
             copies += active_rules([{**p, 'status': 'active', 'active': True}], overrides=False)
+    if details and 'workspace' in data and any(c['definition']['rule'].get('independent_minimum') for c in copies):
+        # A single-rule preview replaces its own saved copy, while the other active minima still compete for work.
+        supplied = {p['id'] for p in policies}
+        others = [p for p in data.get('policies', ()) if p['id'] not in supplied]
+        if others:
+            copies.extend(c for c in active_rules(others, context=data) if c['definition']['rule'].get('independent_minimum'))
     data = {**data, 'policies': copies, '_person_rows': index_person_rows(data), '_person_dates_cache': {}, '_line_index_cache': {}}
     selected = [p for p in policies if (policy_id is None or p['id'] == policy_id)
                 and (line_id is None or any(line.get('id') == line_id for line in p['definition']['rule'].get('lines') or []))]
@@ -1360,7 +1367,11 @@ def reach(data, policies, a, b, *, details=False, policy_id=None, line_id=None, 
                           if possible and lo < (end := min(hi, active_ends[pid]))
                           and (scope_has_duty_witness(data, scope, pid, lo, end, c['department_id'])
                                if dated or pid in clinic_people else scope_applies(data, scope, pid, None, lo, end))}
-        out[c['id']] |= seen[key]
+        reached = seen[key]
+        rule = c['definition']['rule']
+        if c.get('template_line') and rule['kind'] in STAFFING_KINDS:
+            reached = evaluate_catalogue_pool(data, reached, scope, lo, hi, rule=rule).eligible_person_ids
+        out[c['id']] |= reached
     return {rid: len(found) for rid, found in out.items()}
 
 
@@ -1616,7 +1627,12 @@ def reach_details(data, copies, a, b, *, sources=None, line_id=None):
                   other.get('template_line'), other['definition'])
                  for other in copy.get('_others') or ()],
             ], sort_keys=True, default=str)
-        for pid, paths in sorted(scope_people[key].items()):
+        reached = scope_people[key]
+        if not loaded and line and rule['kind'] in STAFFING_KINDS:
+            lo, hi = dated_span(copy, a, b, zone)
+            eligible = evaluate_catalogue_pool(view, reached, scope, lo, hi, rule=rule).eligible_person_ids
+            reached = {pid: paths for pid, paths in reached.items() if pid in eligible}
+        for pid, paths in sorted(reached.items()):
             counts = []
             if not loaded or copy.get('_unlimited'):
                 counts = [count.copy() for count in unobserved]
@@ -1649,13 +1665,15 @@ def reach_details(data, copies, a, b, *, sources=None, line_id=None):
                     count_cache[metric_key] = counts
                 counts = count_cache[metric_key]
             elif rule['kind'] == 'block_quota' and quotas:
-                counts = [{k: quota[k] for k in ('starts_on', 'ends_on', 'actual', 'amount', 'comparison', 'metric', 'status', 'proration', 'display') if k in quota}
+                counts = [{k: quota[k] for k in ('starts_on', 'ends_on', 'actual', 'amount', 'comparison', 'metric', 'status', 'proration', 'display', 'occurrence', 'independent_minimum') if k in quota}
                           for quota in quotas['rows'] if quota['policy_id'] == copy['id'] and quota['person_id'] == pid
                           and quota.get('line_id') == line.get('id') and quota.get('line') == line.get('line')
                           and quota.get('slot') == line.get('slot') and tuple(tuple(atom) for atom in quota.get('count_bucket', ())) == bucket
                           and quota['comparison'] == rule['comparison']
                           and quota['starts_on'] < b.astimezone(ZoneInfo(zone)).date().isoformat()
                           and a.astimezone(ZoneInfo(zone)).date().isoformat() < quota['ends_on']]
+                if not counts and not quotas['complete'] and rule.get('window_alignment') == 'date_set_occurrence':
+                    counts = _reach_unobserved(rule, a, b, status='unresolved')
                 for count in counts:
                     if count['status'] == 'unresolved':
                         count['actual'] = None

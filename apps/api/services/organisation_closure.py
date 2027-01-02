@@ -22,7 +22,9 @@ from apps.api.settings import Settings
 from packages.contracts.tenancy import TABLES as TENANCY_TABLES
 from packages.domain.time import aware
 
+from . import jobs
 from .audit_log import secret_field
+from .export_projection import UnsafePushOutbox, project_push_outbox
 from .organisation_settings import require_editor
 
 CLOSURE_DELETE_BATCH = 500
@@ -178,24 +180,37 @@ def _hold_metadata(name):
     return 'legalhold' in name.lower().replace('_', '').replace('-', '')
 
 
-def _tenant_tables(db):
+def _excluded_from_closure_export(policy):
+    if policy.exclude_from_closure_export:
+        return True
+    return not policy.owner.scope and all(
+        _excluded_from_closure_export(TENANCY_TABLES[parent]) for _, parent in policy.owner.parents)
+
+
+def _tenant_tables(db, *, for_export=False):
     # Process children first, including logical links such as the separately stored session activity.
     for table in reversed(list(m.Base.metadata.tables.values())):
         if (_hold_metadata(table.name) or table.name in _CLOSURE_EVIDENCE_TABLES
                 or TENANCY_TABLES[table.name].owner.kind != 'organisation'):
             continue
+        if for_export and _excluded_from_closure_export(TENANCY_TABLES[table.name]):
+            continue
         yield session_activity.table(db.connection()) if table is m.SessionActivity else table
 
 
-def _predicate(table, organisation_id):
+def _predicate(table, organisation_id, *, for_export=False):
     """Only declared ownership paths confer scope. References to a shared principal never do."""
     owner = TENANCY_TABLES[table.name].owner
     if owner.scope:
         return table.c[owner.scope] == organisation_id
     paths = []
     for key, name in owner.parents:
+        # Mixed ownership can still be proved without reading an excluded parent in a subquery.
+        if for_export and _excluded_from_closure_export(TENANCY_TABLES[name]):
+            continue
         parent = m.Base.metadata.tables[name]
-        paths.append(table.c[key].in_(select(parent.c.id).where(_predicate(parent, organisation_id))))
+        predicate = _predicate(parent, organisation_id, for_export=for_export)
+        paths.append(table.c[key].in_(select(parent.c.id).where(predicate)))
     return or_(*paths)
 
 
@@ -209,10 +224,10 @@ def _scope(db, organisation_id):
     return owned
 
 
-def _export_value(value):
+def _export_value(value, *, omit=None):
     if isinstance(value, dict):
         return {key: _export_value(v) for key, v in value.items()
-                if not (secret_field(key) or _hold_metadata(key) or key in ('one_time_link', 'token_hint'))}
+                if key != omit and not (secret_field(key) or _hold_metadata(key) or key in ('one_time_link', 'token_hint'))}
     if isinstance(value, (list, tuple)):
         return [_export_value(v) for v in value]
     if isinstance(value, bytes):
@@ -223,13 +238,17 @@ def _export_value(value):
 
 def _snapshot(db, organisation_id, moment):
     tables = {}
-    for table in _tenant_tables(db):
+    for table in _tenant_tables(db, for_export=True):
         policy = TENANCY_TABLES[table.name]
-        if policy.exclude_from_closure_export:
-            continue
         columns = [col for col in table.c if col.name not in policy.secret_columns and not _hold_metadata(col.name)]
-        query = select(*columns).where(_predicate(table, organisation_id)).order_by(*table.primary_key)
-        records = [{k: _export_value(v) for k, v in row.items()} for row in db.execute(query).mappings()]
+        predicate = _predicate(table, organisation_id, for_export=True)
+        query = select(*columns).where(predicate).order_by(*table.primary_key)
+        # Only the frozen job input carries login consumers. Other session IDs can refer to scheduled shifts.
+        omissions = {'input_snapshot': jobs._FILL_OPTIONS_CONSUMERS} if table is m.Job.__table__ else {}
+        rows = db.execute(query).mappings()
+        if table is m.Outbox.__table__:
+            rows = map(project_push_outbox, rows)
+        records = [{k: _export_value(v, omit=omissions.get(k)) for k, v in row.items()} for row in rows]
         if records:
             tables[table.name] = records
     inventory = [{'table': name, 'rows': len(rows)} for name, rows in sorted(tables.items())]
@@ -248,7 +267,10 @@ def export(db, actor):
     # A late refresh (including after blocked expiry) must not inherit an elapsed deadline.
     settings = db.get_bind().get_execution_options().get('rota_write_settings') or Settings()
     row.retention_until = max(aware(row.retention_until), moment + timedelta(days=_retention_days(settings)))
-    payload, encoded = _snapshot(db, actor.organisation_id, moment)
+    try:
+        payload, encoded = _snapshot(db, actor.organisation_id, moment)
+    except UnsafePushOutbox:
+        raise Problem(409, 'CLOSURE_EXPORT_UNSAFE', 'Cannot safely export notification records') from None
     row.exported_at, row.export_sha256, row.export_artifact = moment, hashlib.sha256(encoded).hexdigest(), encoded
     row.state, row.revision = 'pending', row.revision + 1
     _event(db, row, 'exported', actor.identity_id, sha256=row.export_sha256, tables=len(payload['tables']), bytes=len(encoded))
@@ -348,7 +370,11 @@ def purge_one(engine, *, organisation_id, now=None, deadline=None):
                 _fence(db)
             except SQLAlchemyError as error:
                 raise _failure('purge', 'fence', error) from None
-            if _snapshot(db, organisation_id, row.exported_at)[1] != row.export_artifact:
+            try:
+                current = _snapshot(db, organisation_id, row.exported_at)[1]
+            except UnsafePushOutbox:
+                return _block(db, row, 'verified_export_stale')
+            if current != row.export_artifact:
                 return _block(db, row, 'verified_export_stale')
             row.state = 'purging'
             organisation = db.get(m.Organisation, organisation_id)

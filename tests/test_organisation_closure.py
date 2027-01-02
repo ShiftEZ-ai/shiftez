@@ -247,6 +247,15 @@ def _composite_scope_rows(db, h):
     return workspace, job, shift, contact_type, person_contact
 
 
+def _limit_tenant_tables(monkeypatch, names):
+    tenant_tables = organisation_closure._tenant_tables
+
+    def scoped(db, *, for_export=False):
+        return (table for table in tenant_tables(db, for_export=for_export) if table.name in names)
+
+    monkeypatch.setattr(organisation_closure, '_tenant_tables', scoped)
+
+
 def test_closure_exports_deletes_and_detects_composite_key_rows(h, monkeypatch, cleared):
     """Composite-key children follow their tenant parent through all three closure phases."""
     organisation_id, identity_id = h.seed['organisation_id'], h.seed['identities']['admin']
@@ -260,8 +269,7 @@ def test_closure_exports_deletes_and_detects_composite_key_rows(h, monkeypatch, 
         singletons = {'job_candidate_evidence', 'job_feasibility_results', 'shift_services',
                       'workspace_read_projections', 'person_contacts'}
         scoped_names = singletons | {'workspaces', 'jobs', 'shifts', 'integration_credentials', 'contact_types'}
-        tables = [t for t in organisation_closure._tenant_tables(db) if t.name in scoped_names]
-        monkeypatch.setattr(organisation_closure, '_tenant_tables', lambda db: tables)
+        _limit_tenant_tables(monkeypatch, scoped_names)
         monkeypatch.setattr(organisation_closure, 'require_editor', lambda *_args: None)
 
         payload, _ = organisation_closure.export(db, actor)
@@ -295,9 +303,7 @@ def test_closure_preserves_platform_rows_for_shared_identity(h, monkeypatch, cle
         other_binding = db.scalar(select(m.RoleBinding.id).where(m.RoleBinding.department_id == other_department))
         assert other_binding and (other_binding,) not in owned['role_bindings']
 
-        scoped_names = ('role_bindings', 'event_stream_leases', 'test_classifications')
-        tables = [t for t in organisation_closure._tenant_tables(db) if t.name in scoped_names]
-        monkeypatch.setattr(organisation_closure, '_tenant_tables', lambda db: tables)
+        _limit_tenant_tables(monkeypatch, {'role_bindings', 'event_stream_leases', 'test_classifications'})
         organisation_closure._delete_owned_rows(db, organisation_id, owned)
 
         assert db.get(m.RoleBinding, next(iter(owned['role_bindings']))) is None

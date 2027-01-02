@@ -95,6 +95,7 @@ class Table:
     logical_key: bool = False
     # Export artifacts never contain credential material, even when the owning row is otherwise exportable.
     secret_columns: tuple[str, ...] = ()
+    # Children inherit this exclusion when all ownership paths are excluded, including logical keys.
     exclude_from_closure_export: bool = False
 
 
@@ -221,13 +222,13 @@ TABLES = {
     "publication_rules": Table(DEPARTMENT, "rules"),
     "publications": Table(DEPARTMENT, "snapshot validation"),
     "push_attempts": Table(via("delivery_id", "push_deliveries")),
-    "push_deliveries": Table(DEPARTMENT),
-    "push_enrollments": Table(DEPARTMENT),
-    "push_installations": Table(DEPARTMENT),
+    "push_deliveries": Table(DEPARTMENT, exclude_from_closure_export=True),
+    "push_enrollments": Table(DEPARTMENT, exclude_from_closure_export=True),
+    "push_installations": Table(DEPARTMENT, exclude_from_closure_export=True),
     "push_provider_states": Table(platform("Transport authorisation and backoff")),
     "push_subscription_versions": Table(via("installation_id", "push_installations"),
         secret_columns=("endpoint_ciphertext", "endpoint_digest", "p256dh_ciphertext", "auth_ciphertext")),
-    "push_transport_leases": Table(via("outbox_id", "outbox")),
+    "push_transport_leases": Table(via("outbox_id", "outbox"), exclude_from_closure_export=True),
     "pwa_system_versions": Table(platform("Installation push configuration"), "definition"),
     "rate_limits": Table(platform("Service throttling")),
     "read_projection_warm_cursors": Table(platform("Worker scan position")),
@@ -257,7 +258,8 @@ TABLES = {
     "services": Table(DEPARTMENT),
     # The activity store can be attached separately. Its primary key is a logical reference.
     "session_activity": Table(via("session_id", "sessions"), logical_key=True),
-    "sessions": Table(DEPARTMENT, secret_columns=("token_hash", "csrf_hash", "oidc_id_token")),
+    "sessions": Table(DEPARTMENT, secret_columns=("token_hash", "csrf_hash", "oidc_id_token"),
+                      exclude_from_closure_export=True),
     "shift_services": Table(via("shift_id", "shifts")),
     "shifts": Table(WORKSPACE, "type_snapshot attributes series_snapshot template_skipped closure_source_absences"),
     "source_mappings": Table(DEPARTMENT),

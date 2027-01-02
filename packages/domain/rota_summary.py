@@ -1070,20 +1070,41 @@ def fix_list_effect_projection(before_data, before_validation, after_data, after
             'fix_list_delta': fix_list_delta(phases[0]['fix_list'], phases[1]['fix_list'])}
 
 
+def _fix_list_progress(previous, current):
+    zone = ZoneInfo((current.get('fix_list_context') or {}).get('timezone', DEFAULT_TIME_ZONE))
+    day = aware(current['evaluated_at']).astimezone(zone).date().isoformat()
+    since = ((previous or {}).get('fix_list_state') or {}).get('since')
+    return day, since if since and since.get('day') == day else None
+
+
+def restamp_fix_list(previous, current, *, fresh):
+    """Advance a verified, detached receipt to writer time. Only a fresh list can move to another day."""
+    day, retained = _fix_list_progress(previous, current)
+    state = current['fix_list_state']
+    delta = current['fix_list_delta']
+    if not fresh and state['since']['day'] != day:
+        return False
+    summary = {**delta['summary'], 'checked_at': checked_at(current)}
+    if not retained:
+        at = current['evaluated_at']
+        current['fix_list_state'] = {**state, 'since': {**state['since'], 'at': at, 'day': day}}
+        if isinstance(summary.get('since'), dict):
+            summary['since'] = {**summary['since'], 'at': at}
+    current['fix_list_delta'] = {**delta, 'summary': summary}
+    return True
+
+
 def remember_fix_list(previous, current, *, submitted=False, accepted_issues=(), summary_cache=None):
     """Persist only derived ID receipts in the existing check JSON; edits retain their normal Undo."""
     from .draft_assignment_rules import settled_assignment_limits
     before = rota_summary(previous, accepted_issues=accepted_issues, compact=True, cache=summary_cache)['fix_list'] if previous else None
     at = current['evaluated_at']
-    day = aware(at).astimezone(ZoneInfo((current.get('fix_list_context') or {}).get('timezone', DEFAULT_TIME_ZONE))).date().isoformat()
-    state = (previous or {}).get('fix_list_state') or {}
-    since = state.get('since')
-    reset_since = submitted or not since or since.get('day') != day
+    day, since = _fix_list_progress(None if submitted else previous, current)
     previous_ids = [c['id'] for c in (before or {'causes': []})['causes']]
     settled = settled_assignment_limits(previous or {}, current)
-    current['fix_list_state'] = {'previous_ids': previous_ids, 'since': None if reset_since else since, **settled}
+    current['fix_list_state'] = {'previous_ids': previous_ids, 'since': since, **settled}
     after = rota_summary(current, accepted_issues=accepted_issues, compact=True, cache=summary_cache)['fix_list']
-    if reset_since:
+    if not since:
         since = {'at': at, 'day': day, 'ids': [c['id'] for c in after['causes']]}
         current['fix_list_state'] = {'previous_ids': previous_ids, 'since': since, **settled}
         after = {**after, 'summary': {**after['summary'], 'since': {'at': at, 'cleared': 0, 'new': 0}}}

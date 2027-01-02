@@ -7,12 +7,15 @@ Never put artifacts, plaintext or staged files in a command receipt or a log.
 import base64
 import hashlib
 import json
+import re
+import uuid
 from collections import defaultdict
 from dataclasses import replace
 from datetime import date, datetime, timedelta
 
-from sqlalchemy import Date, DateTime, LargeBinary, bindparam, literal, or_, select
-from sqlalchemy.exc import IntegrityError
+from pydantic.alias_generators import to_snake
+from sqlalchemy import JSON, Date, DateTime, Integer, LargeBinary, bindparam, inspect, literal, or_, select
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
 from apps.api import models as m
 from apps.api.auth import require_role
@@ -20,12 +23,16 @@ from apps.api.data_crypto import decrypt_secret, encrypt_secret
 from apps.api.db import bind_organisation, ensure_savepoint_parent, require_organisation_id
 from apps.api.errors import require
 from packages.contracts import tenancy
-from packages.contracts.schemas import INSTALLATION_ADMIN_ROLE, ROLE_GRANT_PERMISSIONS, SYSTEM_ROLES
+from packages.contracts.schemas import INSTALLATION_ADMIN_ROLE, RELATIVE_TOKEN_CATALOGUE, ROLE_GRANT_PERMISSIONS, SYSTEM_ROLES
+from packages.domain.input_manifest import digest as manifest_digest
 from packages.domain.time import now
 
-from .audit_log import record_event
+from .audit_log import record_event, secret_field
 
 EXPORT_FORMAT = 1
+# The authenticated envelope version distinguishes redacted rows from genuine
+# pre-hold rows, even for a legacy reader which has never seen the hold column.
+_REDACTED_PEOPLE_FORMAT = 2
 _canonical = json.JSONEncoder(sort_keys=True, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode
 
 # Keep empty inventory entries for credentials, deliveries and receipts (which may contain older exports).
@@ -33,12 +40,19 @@ _NON_PORTABLE = {
     "account_links", "agent_calls", "agent_grants", "agent_tokens", "billing_checkouts",
     "bulk_jobs", "bulk_staged", "calendar_feeds", "command_receipts", "email_deliveries",
     "integration_credentials", "mailbox_connections", "mailbox_oauth_flows", "monitor_integrations",
+    "organisation_closures",
     "push_installations", "push_enrollments", "push_subscription_versions", "push_deliveries",
     "push_attempts", "push_transport_leases", "sessions", "session_activity", "support_grants",
 }
 _DISCONNECTED = {
     "ai_provider_profiles": {"key_ciphertext": None, "key_saved_at": None, "enabled": False},
     "score_check_extraction_jobs": {"claim_token": None, "lease_expires_at": None},
+    # Even without an outbox item an enabled schedule can advance billing state.
+    "subscription_dunning_schedules": {"enabled": False},
+}
+_DELIVERY_HISTORY = {
+    "outbox": {"sent", "available_in_app", "superseded"},
+    "subscription_dunning_outbox": {"sent", "superseded"},
 }
 
 
@@ -83,7 +97,7 @@ def _disconnect(name, row):
         return {**row, "revoked": True}
     # Announcements and notifications reference the outbox even after a send
     # has been cancelled. Keep the key, never a resumable delivery or payload.
-    if name == "outbox" and row["state"] not in {"sent", "available_in_app", "superseded"}:
+    if name in _DELIVERY_HISTORY and row["state"] not in _DELIVERY_HISTORY[name]:
         return {**row, "state": "superseded", "payload": {}, "last_error": None}
     if name == "departments" and any(row["email_settings"].get(k) for k in ("smtp_enabled", "m365_enabled")):
         return {**row, "email_settings": {**row["email_settings"], "smtp_enabled": False, "m365_enabled": False}}
@@ -98,11 +112,106 @@ def _disconnect(name, row):
     return row
 
 
+_TOKEN_COUNTS = {"input_tokens", "output_tokens", "max_tokens"}
+_RELATIVE_TOKENS = frozenset(row["token"] for row in RELATIVE_TOKEN_CATALOGUE)
+
+
+def sensitive_export_field(key):
+    # Include acronym boundaries (APIKey) and aliases beyond the audit writer's vocabulary.
+    name = key if key.islower() and "-" not in key else to_snake(key)
+    name = name.replace(".", "_").replace(" ", "_")
+    return (secret_field(name) or "legalhold" in name.replace("_", "")
+            or name.startswith("encrypted_") or name.endswith(("_ciphertext", "_encrypted"))
+            or not {"secret", "token", "password"}.isdisjoint(name.split("_"))
+            or name in {"recovery_hashes", "csrf_hash", "one_time_link", "admin_invite_link"})
+
+
 def _inventory():
     tables = m.Base.metadata.tables
     if tables.keys() != tenancy.TABLES.keys():
         raise OrganisationExportError("Ownership inventory does not match storage")
-    return {name: tables[name] for name, item in tenancy.TABLES.items() if item.owner.kind == "organisation"}
+    owned = {name: tables[name] for name, item in tenancy.TABLES.items() if item.owner.kind == "organisation"}
+    for name, table in owned.items():
+        if name in _NON_PORTABLE:
+            continue
+        secrets = set(getattr(tenancy.TABLES[name], "secret_columns", ()))
+        secrets.update(c.name for c in table.c if sensitive_export_field(c.name)
+                       and not (c.name in _TOKEN_COUNTS and isinstance(c.type, Integer)))
+        if not secrets:
+            continue
+        projected = {c.name for c in _archive_columns(table)}
+        reset = _DISCONNECTED.get(name, {})
+        for key in secrets:
+            if key not in table.c or (key in projected and (key not in reset or reset[key] is not None)):
+                raise OrganisationExportError(f"Unhandled credential column {name}.{key}")
+    return owned
+
+
+def _archive_columns(table):
+    # A hold is neither portable nor visible to the administrator opening the archive.
+    return [c for c in table.c if not (table.name == "people" and c.name == "legal_hold")]
+
+
+def _verify_people_schema(db, table):
+    # During a rolling upgrade an older model may omit a live hold column.
+    # Empty or partial reflection cannot establish a pre-hold schema.
+    try:
+        names = [c["name"] for c in inspect(db.connection()).get_columns(table.name)]
+    except (SQLAlchemyError, NotImplementedError, KeyError, TypeError) as exc:
+        raise OrganisationExportError("Cannot inspect people schema") from exc
+    if len(names) != len(table.c) or set(names) != {c.name for c in table.c}:
+        raise OrganisationExportError("Inconsistent people schema requires independent legal hold verification")
+
+
+def _fingerprint(value):
+    return isinstance(value, str) and re.fullmatch("[0-9a-f]{64}", value) is not None
+
+
+def _safe_evidence(parent, record, key, value):
+    # Preserve typed counters, audit flags, relative operands and scheduling fingerprints.
+    if key in _TOKEN_COUNTS:
+        return value is None or (type(value) is int and value >= 0)
+    if key == "client_secret_changed":
+        return type(value) is bool
+    if key == "overlap_conflict_token" and isinstance(record.get("overlap_conflicts"), list):
+        return _fingerprint(value)
+    if parent == "provenance" and key == "input_manifest_tokens":
+        return isinstance(value, list) and all(_fingerprint(item) for item in value)
+    if key == "token" and record.get("kind") == "relative":
+        return isinstance(value, str) and value in _RELATIVE_TOKENS
+    if parent == "input_manifest" and key in {"token", "review_token"}:
+        components = record.get("components")
+        return (isinstance(components, dict) and type(record.get("format")) is int
+                and record.get("token") == manifest_digest({"format": record["format"], **components})
+                and _fingerprint(value))
+    return False
+
+
+def sensitive_export_entry(parent, record, key):
+    """Whether to deny this entry. Pass the containing object's key, or None at the root."""
+    # Audit changes store the field's name beside its values instead of as their key.
+    if key in ("before", "after") and isinstance(record.get("field"), str):
+        field = record["field"]
+    else:
+        field = key
+    return not isinstance(field, str) or (sensitive_export_field(field) and not _safe_evidence(parent, record, field, record[key]))
+
+
+def _portable_json(value, parent=None):
+    if isinstance(value, dict):
+        return all(not sensitive_export_entry(parent, value, k) and _portable_json(v, k) for k, v in value.items())
+    if isinstance(value, (list, tuple)):
+        return all(_portable_json(item) for item in value)
+    return True
+
+
+def _portable_value(column, value):
+    if isinstance(column.type, JSON):
+        return _portable_json(value)
+    if value is None:
+        return column.nullable
+    expected = str if isinstance(column.type, (LargeBinary, DateTime, Date)) else column.type.python_type
+    return type(value) is expected
 
 
 def _scope(tables, name, organisation_id):
@@ -137,9 +246,10 @@ def _snapshot(db, organisation_id, files, *, readback_as=None):
         if readback_as or name not in _NON_PORTABLE:
             # Project replacements in SQL so the service never loads credentials.
             reset = {} if readback_as else _DISCONNECTED.get(name, {})
-            columns = [literal(reset[c.name]).label(c.name) if c.name in reset else c for c in table.c]
+            fields = _archive_columns(table)
+            columns = [literal(reset[c.name]).label(c.name) if c.name in reset else c for c in fields]
             result = db.execute(select(*columns).where(_scope(tables, name, organisation_id)))
-            rows = [{c.name: _encode(value) for c, value in zip(table.c, row, strict=True)} for row in result]
+            rows = [{c.name: _encode(value) for c, value in zip(fields, row, strict=True)} for row in result]
             if readback_as:
                 _retarget(name, rows, organisation_id, readback_as)
             else:
@@ -155,24 +265,48 @@ def _snapshot(db, organisation_id, files, *, readback_as=None):
 
 
 def _validated_rows(content, tables):
+    if (not isinstance(content, dict) or content.keys() != {"organisation_id", "tables", "files"}
+            or not isinstance(content["tables"], dict) or not isinstance(content["files"], dict)):
+        raise OrganisationExportError("Invalid export structure")
     source = content["organisation_id"]
+    require_organisation_id(source)
+    if any(not isinstance(part, dict) or part.keys() != {"content", "sha256"}
+           or not isinstance(part["content"], str) or not isinstance(part["sha256"], str)
+           for part in content["files"].values()):
+        raise OrganisationExportError("Invalid file structure")
     if content["tables"].keys() != tables.keys():
         raise OrganisationExportError("Export ownership inventory mismatch")
     rows = {}
     for name, table in tables.items():
         part = content["tables"][name]
+        if (not isinstance(part, dict) or part.keys() != {"rows", "count", "sha256"}
+                or not isinstance(part["rows"], list) or type(part["count"]) is not int):
+            raise OrganisationExportError(f"Invalid table structure for {name}")
         data = part["rows"]
         if len(data) != part["count"] or _digest(data) != part["sha256"]:
             raise OrganisationExportError(f"Checksum mismatch for table {name}")
-        names = {column.name for column in table.c}
-        if any(row.keys() != names for row in data):
+        fields = _archive_columns(table)
+        names = {column.name for column in fields}
+        if any(not isinstance(row, dict) or row.keys() != names for row in data):
             raise OrganisationExportError(f"Column inventory mismatch for table {name}")
         reset = _DISCONNECTED.get(name, {})
-        if (data and name in _NON_PORTABLE) or any(
-            _disconnect(name, row) != row or any(row[key] != value for key, value in reset.items()) for row in data
-        ):
+        if data and name in _NON_PORTABLE:
             raise OrganisationExportError(f"Non-portable data in {name}")
-        rows[name] = [{col.key: _decode(col, row[col.name]) for col in table.c} for row in data]
+        rows[name] = []
+        for row in data:
+            parents = tenancy.TABLES[name].owner.parents
+            if parents and all(row[key] is None for key, _ in parents):
+                raise OrganisationExportError(f"Missing organisation parent in {name}")
+            if (any(not _portable_value(c, row[c.name]) for c in fields)
+                    or any(row[key] is not value for key, value in reset.items())):
+                raise OrganisationExportError(f"Non-portable data in {name}")
+            try:
+                disconnected = _disconnect(name, row)
+                rows[name].append({c.key: _decode(c, row[c.name]) for c in fields})
+            except (AttributeError, KeyError, TypeError, ValueError):
+                raise OrganisationExportError(f"Non-portable data in {name}") from None
+            if disconnected != row:
+                raise OrganisationExportError(f"Non-portable data in {name}")
     if len(rows["organisations"]) != 1:
         raise OrganisationExportError("Expected exactly one organisation")
     ids = {name: {row.get("id") for row in data} for name, data in rows.items()}
@@ -183,7 +317,7 @@ def _validated_rows(content, tables):
             if not legacy and (row.get("organisation_id", source) != source or (owner.scope and row[owner.scope] != source)):
                 raise OrganisationExportError(f"Foreign organisation in {name}")
             parents = [(row[key], parent) for key, parent in owner.parents if row[key] is not None]
-            if owner.parents and (not parents or any(value not in ids[parent] for value, parent in parents)):
+            if any(value not in ids[parent] for value, parent in parents):
                 raise OrganisationExportError(f"Missing organisation parent in {name}")
     return rows
 
@@ -273,11 +407,17 @@ def create_export_artifact(db, actor, settings, *, files=(), expires_in=timedelt
         raise OrganisationExportError("Expiry must be between five minutes and thirty days")
     source = actor.organisation_id
     bind_organisation(db, source)
+    ensure_savepoint_parent(db.connection())
     created = now()
     content = _snapshot(db, source, files)
     tables = _inventory()
     _dependencies(tables, _validated_rows(content, tables))
-    metadata = {"format": EXPORT_FORMAT, "artifact_id": m.uid(), "organisation_id": source,
+    version = EXPORT_FORMAT
+    if content["tables"]["people"]["count"]:
+        _verify_people_schema(db, tables["people"])
+        if "legal_hold" in tables["people"].c:
+            version = _REDACTED_PEOPLE_FORMAT
+    metadata = {"format": version, "artifact_id": m.uid(), "organisation_id": source,
                 "created_at": created.isoformat(), "expires_at": (created + expires_in).isoformat(),
                 "content_sha256": _digest(content)}
     envelope = encrypt_secret(_canonical(content), "organisation-export:" + _canonical(metadata), settings)
@@ -298,10 +438,14 @@ def _open(actor, settings, artifact):
     try:
         value = decrypt_secret(envelope, "organisation-export:" + _canonical(metadata), settings)
         content = json.loads(value)
+        created = datetime.fromisoformat(metadata["created_at"])
         expires = datetime.fromisoformat(metadata["expires_at"])
-    except (TypeError, ValueError, RuntimeError, OverflowError) as exc:
+        if str(uuid.UUID(metadata["artifact_id"])) != metadata["artifact_id"] or not (created.tzinfo and expires.tzinfo):
+            raise ValueError
+    except (AttributeError, TypeError, ValueError, RuntimeError, OverflowError) as exc:
         raise OrganisationExportError("Cannot authenticate export artifact") from exc
-    if metadata["format"] != EXPORT_FORMAT or content["organisation_id"] != metadata["organisation_id"]:
+    if (type(metadata["format"]) is not int or metadata["format"] not in (EXPORT_FORMAT, _REDACTED_PEOPLE_FORMAT)
+            or not isinstance(content, dict) or content.get("organisation_id") != metadata["organisation_id"]):
         raise OrganisationExportError("Unsupported or inconsistent export")
     if expires <= now():
         raise OrganisationExportError("Export artifact has expired")
@@ -312,11 +456,15 @@ def _open(actor, settings, artifact):
 
 def _verified_artifact(actor, settings, artifact):
     content = _open(actor, settings, artifact)
-    files = [(path, base64.b64decode(part["content"], validate=True)) for path, part in content["files"].items()]
+    tables = _inventory()
+    rows = _validated_rows(content, tables)
+    try:
+        files = [(path, base64.b64decode(part["content"], validate=True)) for path, part in content["files"].items()]
+    except ValueError as exc:
+        raise OrganisationExportError("Invalid file structure") from exc
     if _files(content["organisation_id"], files) != content["files"]:
         raise OrganisationExportError("File checksum mismatch")
-    tables = _inventory()
-    return content, tables, _validated_rows(content, tables), files
+    return content, tables, rows, files
 
 
 def open_export_artifact(db, actor, settings, artifact):
@@ -342,6 +490,19 @@ def restore_organisation(db, actor, settings, artifact, *, target_organisation_i
     target = source if target_organisation_id is None else target_organisation_id
     if target != source:
         require_role(actor, *SYSTEM_ROLES)
+    # Neither a redacted source nor a legacy archive predating a new hold
+    # establishes current clearance, regardless of the destination model.
+    if rows["people"] and (artifact["format"] != EXPORT_FORMAT or "legal_hold" in tables["people"].c):
+        raise OrganisationExportError("People recovery requires independent legal hold verification")
+    bind_organisation(db, target)
+    # SQLite legacy mode leaves SELECT and reflection outside a physical transaction.
+    ensure_savepoint_parent(db.connection())
+    if rows["people"]:
+        # Hold the relation open through insert so a concurrent migration
+        # cannot add a defaulted hold between reflection and recovery.
+        db.execute(select(tables["people"].c.id).limit(0))
+        _verify_people_schema(db, tables["people"])
+    if target != source:
         # Baselines, job inputs and other stored snapshots may bind the source
         # in hashed evidence. Refuse these archives before inserting any rows.
         for name, data in rows.items():
@@ -349,12 +510,10 @@ def restore_organisation(db, actor, settings, artifact, *, target_organisation_i
             if any(source in _canonical(row[key]) for row in content["tables"][name]["rows"] for key in stored):
                 raise OrganisationExportError(f"Cannot remap stored organisation reference in {name}")
             _retarget(name, data, source, target)
-    bind_organisation(db, target)
     if db.scalar(select(m.Organisation.id).where(m.Organisation.id == target)):
         raise OrganisationExportError("Restore target already exists")
     staged = {target + path[len(source):]: data for path, data in files}
     try:
-        ensure_savepoint_parent(db.connection())
         with db.begin_nested():
             _insert(db, tables, rows)
             # The normal session writers advance these stamps as scheduling

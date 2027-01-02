@@ -949,7 +949,7 @@ export function plannerPanels(ctx:Context,data:WorkspaceData,period:Period,hooks
   function rulesFor(s:Row){
     // The URL alone cannot distinguish simultaneous reads either side of an edit.
     const path=`/api/workspaces/${w.id}/shifts/${s.id}/rules`;
-    return sessionAnswer(held(),path,()=>request<Row>(path,{method:'GET',signal:pageReadSignal()}));
+    return sessionAnswer(held(),path,signal=>request<Row>(path,{method:'GET',signal}),pageReadSignal());
   }
   function openPanel(next:Omit<Panel,'workspace'>,here=false){
     // The new Schedule fills an open place in its people panel; the session panel keeps the rest (a tab, a lead, an issue, a search).

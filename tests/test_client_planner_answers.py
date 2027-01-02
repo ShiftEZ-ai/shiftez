@@ -111,3 +111,27 @@ const start=asks.length,fresh=tab(newest),after=result(rules(newest));asks.slice
 console.log(JSON.stringify([asks.length,old.textContent.includes('Old'),await pending,behind.textContent.includes('Current'),
     await before,await after,fresh.textContent.includes('After')]));""")
     assert got == [6, False, 'STALE_INPUTS', False, 'Before', 'After', True]
+
+
+def test_reopening_an_assignment_replaces_only_the_aborted_rules_read(client_modules):
+    got = run(client_modules, SETUP + r"""
+ResizeObserver.prototype.unobserve=()=>{};
+ctx.permits=()=>true;ctx.catalogues.locations=[];shift.participants[0].id='assignment';
+const data=rota(),mount=()=>{
+  const p=plannerPanels(ctx,data,{days:['2099-01-05']},{code:()=>''},new N('div'),new N('div'));
+  document.body.append(p.root);return p;
+};
+const first=mount();await settle();
+first.openPanel({kind:'person',assignment:'assignment',shift:shift.id});await settle();
+const hover=result(whyOne(data,'s','p'));
+api.leavePage();first.root.remove();await settle();
+api.leavePage();const reopened=mount(),shared=result(reopened.rulesFor(shift)),again=result(whyOne(data,'s','p'));
+const sent=asks.length;
+asks.slice(1).forEach(a=>a.answer(a.q?'Pat':'Fresh'));await settle();
+// The old transport reports cancellation after the replacement has already answered.
+asks[0].reject(new Error());await settle();
+api.leavePage();reopened.root.remove();const returned=mount();await settle();
+const shown=p=>p.root.textContent.includes('No active rule applies to this person here.');
+console.log(JSON.stringify([sent,asks.length,asks[0].signal.aborted,asks[1].signal.aborted,
+    await shared,await hover,await again,shown(reopened),shown(returned)]));""")
+    assert got == [3, 3, True, False, 'Fresh', 'Pat', 'Pat', True, True]

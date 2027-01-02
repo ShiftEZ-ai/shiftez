@@ -39,7 +39,8 @@ const GROUPS=[['assigned','Assigned','on this session'],['free','Could work here
 /** Why and Rules see the same scheduling inputs. Keep all questions about the current copy (even while
  * they are in flight), and release the whole set as soon as this rota moves on. A reply can
  * announce its own revision, so only a strictly newer revision retires the set. */
-type Answers={revision:number;inputs:number;availability:number;byKey:Map<string,Promise<Row>>};
+type Answer={promise:Promise<Row>;pendingPage?:AbortSignal};
+type Answers={revision:number;inputs:number;availability:number;byKey:Map<string,Answer>};
 const cache=new Map<string,Answers>();
 onSessionReset(()=>cache.clear());
 if(typeof window!=='undefined')window.addEventListener('rota-revision',event=>{
@@ -47,7 +48,7 @@ if(typeof window!=='undefined')window.addEventListener('rota-revision',event=>{
   if(held&&held.revision<revision)cache.delete(id);
 });
 const stale=()=>new ApiError('STALE_INPUTS','The rota changed. Reopen the session to check again.',409);
-export function sessionAnswer(data:WorkspaceData,key:string,load:()=>Promise<Row>):Promise<Row>{
+export function sessionAnswer(data:WorkspaceData,key:string,load:(signal?:AbortSignal)=>Promise<Row>,page?:AbortSignal):Promise<Row>{
   const {id,revision}=data.workspace,inputs=data.current_input_revision,availability=data.current_availability_revision;
   let held=cache.get(id);
   if(revision<(knownRevision(id)??0)||held&&(revision<held.revision||inputs<held.inputs||availability<held.availability))
@@ -57,17 +58,21 @@ export function sessionAnswer(data:WorkspaceData,key:string,load:()=>Promise<Row
     cache.set(id,held);
   }
   const previous=held.byKey.get(key);
-  if(previous)return previous;
-  const answer=load().then(result=>{
+  // Leaving a page aborts its Rules read before the rejection reaches us. Only a pending read
+  // belongs to that page: completed rules and Why questions survive a return to the same rota.
+  if(previous&&!previous.pendingPage?.aborted)return previous.promise;
+  const promise=load(page).then(result=>{
     if(cache.get(id)?.byKey.get(key)!==answer)throw stale();
+    answer.pendingPage=undefined;
     return result;
   },error=>{
     const current=cache.get(id)?.byKey;
     if(current?.get(key)===answer)current.delete(key);
     throw error;
   });
+  const answer:Answer={promise,pendingPage:page};
   held.byKey.set(key,answer);
-  return answer;
+  return promise;
 }
 
 export const signed=(n:number)=>(n>0?'+':n<0?'−':'±')+Math.abs(n);

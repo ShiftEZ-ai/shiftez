@@ -7,6 +7,7 @@ export type AbsoluteOperand = { "kind": "absolute"; "value": string | number | b
 export type AccountOnboarding = { "reason": string; "rows": Array<AccountOnboardingRow>; };
 export type AccountOnboardingApply = { "expected_fingerprint": string; "reason": string; "rows": Array<AccountOnboardingRow>; };
 export type AccountOnboardingRow = { "email": string; "person_id": string; "username": string; };
+export type AccountingCalendarRecord = { "anchor_on"?: string | null; "created_at": string; "created_by": string; "cycle_days"?: number | null; "department_id"?: string | null; "effective_from": string; "effective_to"?: string | null; "id": string; "kind": "calendar_month" | "weekly" | "fixed_cycle"; "label": string; "organisation_id": string; "payroll_calendar_id"?: string | null; "planning_cadence": "calendar_month" | "28d_block" | "weekly" | "custom"; "revision": number; "slug": string; "timezone": string; "updated_at": string; "updated_by": string; "week_start": number; };
 export type AdjustmentEffectInput = { "adjustment": RuleAdjustmentInput; "cause_id"?: string | null; "expected_revision": number; "finding_keys"?: Array<string>; "fit_person_ids"?: Array<string>; };
 export type AgentCallList = { "calls": Array<AgentCallRow>; "has_more": boolean; "limit": number; "next_cursor"?: string | null; "offset": number; "total": number; };
 export type AgentCallRow = { "client_host": string | null; "client_id": string; "client_name": string; "correlation_id": string; "created_at": string; "grant_id": string; "id": string; "identity_display_name": string | null; "outcome": string; "tool": string; };
@@ -195,12 +196,12 @@ export type ImportMatch = { "as_written": string; "cell_refs": Array<string>; "c
 export type ImportMatches = { "has_more": boolean; "import_id": string; "items": Array<ImportMatch>; "limit": number; "offset": number; "revision": number; "total": number; };
 export type InputChangeActor = { "display_name"?: string | null; "id": string; };
 export type InstantInterval = { "end": string; "start": string; };
-export type Invoice = { "buyer": InvoiceParty; "currency": string; "due_on": string; "id": string; "issued_on": string; "lines": Array<InvoiceLine>; "number": string; "paid_minor": number; "period_ends_on": string; "period_starts_on": string; "seller": InvoiceParty; "status": "open" | "overdue" | "paid" | "credit"; "subtotal_minor": number; "tax_minor": number; "tax_name": string; "taxes": Array<InvoiceTax>; "total_minor": number; };
-export type InvoiceLine = { "amount_minor": number; "description": string; "quantity": number; "tax_rate_bp": number; "unit_minor": number; };
+export type Invoice = { "buyer": InvoiceParty; "currency": string; "due_on": string; "id": string; "issued_on": string; "lines": Array<InvoiceLine>; "number": string; "paid_minor": number; "paid_minor_exact": string; "period_ends_on": string; "period_starts_on": string; "seller": InvoiceParty; "status": "open" | "overdue" | "paid" | "credit"; "subtotal_minor": number; "subtotal_minor_exact": string; "tax_minor": number; "tax_minor_exact": string; "tax_name": string; "taxes": Array<InvoiceTax>; "total_minor": number; "total_minor_exact": string; };
+export type InvoiceLine = { "amount_minor": number; "amount_minor_exact": string; "description": string; "quantity": number; "quantity_exact": string; "tax_rate_bp": number; "unit_minor": number; "unit_minor_exact": string; };
 export type InvoiceParty = { "address"?: string; "name": string; "tax_number"?: string; };
 export type InvoiceSettings = { "address"?: string; "bill_paused": boolean; "due_days": number; "id": string; "name": string; "number_prefix": string; "revision": number; "tax_name": string; "tax_number"?: string; "tax_rate_bp": number; };
 export type InvoiceSettingsReply = { "key_storage": boolean; "provider": PaymentProviderView | null; "settings": InvoiceSettings | null; "test_keys": boolean; };
-export type InvoiceTax = { "amount_minor": number; "rate_bp": number; };
+export type InvoiceTax = { "amount_minor": number; "amount_minor_exact": string; "rate_bp": number; };
 export type IssueCounts = { "advisory": number; "blocking": number; "blocking_without_open_places"?: number; };
 export type IssuePreviewInput = { "expected_revision": number; "keys": Array<string>; "workspace_id": string; };
 export type JobScopeWindow = { "end": string; "start": string; };
@@ -268,7 +269,7 @@ export type ParticipantInput = { "end": string; "fixed"?: boolean; "overtime"?: 
 export type ParticipationInterval = { "end": string; "fixed"?: boolean; "overtime"?: boolean; "participation"?: "staff" | "trainee" | "supervisor"; "segments"?: Array<InstantInterval>; "start": string; "supervisor_person_id"?: string | null; "team_lead"?: boolean; };
 export type PasswordChange = { "current_password": string; "new_password": string; };
 export type PasswordSet = { "password": string; };
-export type Payment = { "amount_minor": number; "id": string; "received_on": string; "reference": string; "source": string; };
+export type Payment = { "amount_minor": number; "amount_minor_exact": string; "id": string; "received_on": string; "reference": string; "source": string; };
 export type PaymentInput = { "amount_minor": number; "reason": string; "received_on": string; "reference": string; };
 export type PaymentProviderView = { "enabled": boolean; "id": string; "key_hint": string; "live": boolean; "provider": "moyasar"; "revision": number; };
 export type PeopleCounts = { "active_people": number; "people_without_current_rank": number; };
@@ -566,6 +567,12 @@ export interface ApiPaths {
   };
   "/api/account/password": {
     POST: { parameters: Array<{ [key: string]: unknown; }>; request: PasswordChange; response: HTTPValidationError; };
+  };
+  "/api/accounting-calendars": {
+    GET: { parameters: Array<{ [key: string]: unknown; }>; request: undefined; response: Array<AccountingCalendarRecord> | HTTPValidationError; };
+  };
+  "/api/accounting-calendars/effective": {
+    GET: { parameters: Array<{ [key: string]: unknown; }>; request: undefined; response: AccountingCalendarRecord | HTTPValidationError; };
   };
   "/api/admin/auth-config": {
     DELETE: { parameters: Array<{ [key: string]: unknown; }>; request: AuthConfigChange; response: AuthConfigStatus | HTTPValidationError; };

@@ -102,7 +102,7 @@ export const EVIDENCE_MODES:readonly {value:string;label:string;hint?:string}[]=
 const EVIDENCE_KINDS:Record<string,string>={organisation:'organisation',departments:'department settings',memberships:'rank held',
   eligibilities:'service eligibility',grants:'skill held',closures:'closure',policies:'rule',exceptions:'rule exception',
   policy_seed_lines:'default rule line',source_bindings:'rule source',catalogue_conversions:'rule conversion',
-  scheduling_facts:'scheduling fact',type_lead_ownership:'duty lead rule'};
+  accounting_calendars:'accounting calendar',scheduling_facts:'scheduling fact',type_lead_ownership:'duty lead rule'};
 /** The app's list for a kind of row: only duty types go by another name there. */
 export const evidenceList=(kind:string)=>kind==='types'?'assignment_types':kind;
 /** What a record with no name of its own is about, in reading order. */

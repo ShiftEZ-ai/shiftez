@@ -1,5 +1,6 @@
 """Regression coverage for the bounded workspace JSON byte fast path."""
 
+import asyncio
 from datetime import date
 import gc
 import gzip
@@ -7,9 +8,13 @@ from types import SimpleNamespace
 
 import pytest
 from sqlalchemy import create_engine, event
+from starlette.datastructures import Headers
+from starlette.requests import Request
 
 from apps.api import models as m, serialization
 from apps.api.db import EngineRef, transaction
+from apps.api.read_io import AcceptAwareGZipMiddleware
+from apps.api.services.conditional_reads import conditional_json
 from packages.contracts.schemas import SCHEDULE_DETAIL_FIELDS
 from tests.conftest import sqlite_harness
 from tests.governance_support import identity
@@ -114,6 +119,58 @@ def test_workspace_json_response_merges_vary_header():
     serialization.clear_workspace_json_cache()
 
 
+def _wire_response(response, encoding):
+    """Collect the encoded ASGI body, without a client's automatic decompression."""
+    messages = []
+
+    async def send(message):
+        messages.append(message)
+
+    app = AcceptAwareGZipMiddleware(response, minimum_size=1024, compresslevel=4)
+    asyncio.run(app({"type": "http", "headers": [(b"accept-encoding", encoding)]}, None, send))
+    start, body = messages
+    return start["status"], Headers(raw=start["headers"]), body["body"]
+
+
+@pytest.mark.parametrize("encoding", [b"identity", b"GZip", b"gzip;q=0"])
+def test_workspace_vary_survives_compression_once(encoding):
+    payload = {"value": "synthetic" * 300}
+    response = serialization.workspace_json_response(
+        payload, cache_key=("vary-case",), headers={"vArY": "Cookie, aCcEpT-EnCoDiNg, X-Shift-Wire"},
+        gzip_accepted=encoding == b"GZip",
+    )
+    status, headers, body = _wire_response(response, encoding)
+    assert status == 200 and body == response.body
+    assert headers.get("content-encoding") == ("gzip" if encoding == b"GZip" else None)
+    assert headers["vary"].lower() == "cookie, accept-encoding, x-shift-wire"
+    serialization.clear_workspace_json_cache()
+
+
+@pytest.mark.parametrize("size", [1, 2048])
+def test_workspace_conditional_json_variants(size):
+    payload = {"items": ["x" * size]}
+    expected = serialization.fast_json_bytes(payload)
+
+    def read(encoding, known=()):
+        request = Request({"type": "http", "method": "GET", "headers": [(b"if-none-match", v) for v in known]})
+        return _wire_response(conditional_json(request, payload, None, tag='"revision"', extra_vary="X-Shift-Wire"),
+                              encoding)
+
+    for encoding in (b"identity", b"gZiP"):
+        status, headers, raw = read(encoding)
+        assert status == 200 and headers["etag"] == 'W/"revision"'
+        assert headers["vary"] == "Cookie, Accept-Encoding, X-Shift-Wire"
+        assert headers["cache-control"] == "private, no-cache"
+        compressed = encoding == b"gZiP" and size == 2048
+        assert headers.get("content-encoding") == ("gzip" if compressed else None)
+        assert (gzip.decompress(raw) if compressed else raw) == expected
+        for known in ([b'"revision"'], [b'"old"', b'W/"revision"'], [b"*"]):
+            status, cached, raw = read(encoding, known)
+            assert status == 304 and raw == b"" and "content-encoding" not in cached
+            for field in ("etag", "vary", "cache-control"):
+                assert cached[field] == headers[field]
+
+
 def test_workspace_json_cache_evicts_dead_engine_entries():
     serialization.clear_workspace_json_cache()
     ephemeral = create_engine("sqlite:///:memory:")
@@ -184,7 +241,8 @@ def test_workspace_get_accept_encoding_negotiation(h, monkeypatch):
     gz_first = client.get(path, headers={"accept-encoding": "gzip"})
     assert gz_first.status_code == 200
     assert gz_first.headers.get("content-encoding") == "gzip"
-    assert "accept-encoding" in gz_first.headers.get("vary", "").lower()
+    assert gz_first.headers["etag"].startswith('W/"')
+    assert gz_first.headers["vary"] == "Cookie, Accept-Encoding, X-Shift-Wire"
     assert compress_calls == [1]
 
     gz_second = client.get(path, headers={"accept-encoding": "gzip"})
@@ -204,9 +262,41 @@ def test_workspace_get_accept_encoding_negotiation(h, monkeypatch):
     assert refused.status_code == 200
     assert "content-encoding" not in refused.headers
     assert refused.json() == gz_first.json()
+    assert refused.content == gz_first.content
+    legacy = gz_first.headers["etag"].removeprefix("W/")
+    match = client.get(path, headers={"Accept-Encoding": "identity", "If-None-Match": legacy})
+    assert match.status_code == 304 and match.content == b""
+    for field in ("etag", "vary", "cache-control"):
+        assert match.headers[field] == refused.headers[field] == gz_first.headers[field]
     assert compress_calls == [1]
 
     serialization.clear_workspace_json_cache()
+
+
+def test_workspace_siblings_keep_variant_headers_on_revalidation(h):
+    workspace = _ensure_large_workspace(h)
+    client = h.client("coordinator")
+    base = f"/api/workspaces/{workspace['id']}"
+    span = "start=2026-10-04&end=2026-10-05"
+    paths = [
+        ("/api/workspaces", False), ("/api/workspaces?q=synthetic", False),
+        (base + "/rule-map", False), (base + "/summary", False), (base + "/fix-list", False),
+        (base + "?view=compact", False), (base + "?view=schedule", True),
+        (base + "/parts?part=shifts&" + span, True), (base + "/parts?part=validation&" + span, False),
+    ]
+    for path, varies_on_wire in paths:
+        headers = {"X-Shift-Wire": "CoMpAcT", "Accept-Encoding": "identity"}
+        first = client.get(path, headers=headers)
+        assert first.status_code == 200, path
+        assert first.headers["etag"].startswith('W/"'), path
+        vary = "Cookie, Accept-Encoding" + (", X-Shift-Wire" if varies_on_wire else "")
+        assert first.headers["vary"] == vary and first.headers["cache-control"] == "private, no-cache", path
+        cached = client.get(path, headers={
+            **headers, "Accept-Encoding": "GZip", "If-None-Match": first.headers["etag"],
+        })
+        assert cached.status_code == 304 and cached.content == b"", path
+        for field in ("etag", "vary", "cache-control"):
+            assert cached.headers[field] == first.headers[field], path
 
 
 def test_workspace_get_view_isolation_and_compact_skips_cache(h, monkeypatch):
@@ -249,7 +339,8 @@ def test_workspace_get_cross_actor_cross_tenant_and_cross_engine_isolation(h, tm
 
     # Cross-actor isolation on the same workspace.
     coord_resp = h.client("coordinator").get(path, headers={"accept-encoding": "identity"})
-    approver_resp = h.client("approver").get(path, headers={"accept-encoding": "identity"})
+    approver_resp = h.client("approver").get(
+        path, headers={"accept-encoding": "identity", "if-none-match": coord_resp.headers["etag"]})
     assert coord_resp.status_code == 200 and approver_resp.status_code == 200
     assert coord_resp.headers["etag"] != approver_resp.headers["etag"]
     assert coord_resp.json()["can_change_fixed"] is True

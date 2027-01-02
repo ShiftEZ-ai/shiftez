@@ -508,3 +508,126 @@ out.lines = Object.entries(defs.SETTINGS).flatMap(([kind, list]) => Object.entri
 """)['lines']
     assert len(lines) > 80
     assert [line for line in lines if len(line[1].split()) > 9] == []
+
+
+RELOAD = """
+let routes = [{id: 'r1', name: 'First route'}, {id: 'r2', name: 'Second route'}].map(r => ({...r, purpose: 'swap', status: 'active'}));
+const plain = globalThis.fetch;
+// As in a browser, a list holds only what it offers.
+const make = document.createElement.bind(document);
+document.createElement = tag => { const n = make(tag); if (tag !== 'select') return n; let held = '';
+  const offers = v => n.querySelectorAll('option').some(o => String(o.attrs.value ?? o.value ?? '') === v);
+  Object.defineProperty(n, 'value', {get: () => offers(held) ? held : '', set: v => { held = String(v); }}); return n; };
+globalThis.fetch = async (url, opts) => String(url).includes('/api/review-routes') ? reply({routes, has_more: false})
+  : String(url).includes('/api/commands') ? reply({error: {code: 'STALE_REVISION', message: 'x'}}, 409) : plain(url, opts);
+const box = () => target.querySelector('.two-editors'), said = () => box().querySelectorAll('.notice').map(n => n.textContent);
+const reloaded = async (kind, meanwhile) => {
+  host.reload = async () => { await meanwhile(); await draw(kind); };
+  saveButton().click(); const d = document.body.querySelectorAll('dialog').at(-1); d.querySelector('textarea').value = 'Synthetic reason';
+  d.querySelector('form').dispatchEvent(new Event('submit', {bubbles: true, cancelable: true}));
+  const again = () => target.querySelectorAll('button').find(b => b.textContent === 'Reload'); await until(again);
+  const old = target.querySelector('.settings-rows'); again().click(); await until(() => target.querySelector('.settings-rows') && target.querySelector('.settings-rows') !== old && box()); };
+"""
+
+
+def test_an_entry_without_a_place_after_reload_is_said(client_modules):
+    """A choice that is gone, and a setting that can no longer be changed: neither goes without a word."""
+    gone = run_section(client_modules, 'swaps', RELOAD + """
+await draw('swaps'); put('swap_review_route_id', 'r2'); put('swap_open_offer_cap', 9);
+await reloaded('swaps', () => { routes = routes.slice(0, 1); });
+out.said = said(); out.hidden = box().hidden; out.values = [control('swap_review_route_id').value, control('swap_open_offer_cap').value];
+""", department={'swap_review_route_id': 'r1'})
+    assert gone['said'] == ['“Who approves swaps” no longer offers your entry “Second route”; it was not saved.']
+    assert gone['hidden'] is False and gone['values'] == ['r1', '9']  # what still has its place is put back
+    locked = run_section(client_modules, 'organisation', RELOAD + """
+put('organisation_name', 'My name for it');
+await reloaded('organisation', () => { me = {...me, can_edit_organisation_settings: false}; });
+out.said = said(); out.value = control('organisation_name').value;
+""")
+    assert locked == {'said': ['“Organisation name” can no longer be changed here; your entry “My name for it” was not saved.'], 'value': 'Synthetic Health'}
+
+
+WAITING = RELOAD + """
+await draw('swaps'); put('swap_open_offer_cap', 9);
+await reloaded('swaps', () => { me = {...me, department: {...me.department, revision: 8, swap_open_offer_cap: 5}}; });
+const asks = () => /9 offers/.test(box().textContent) && !box().hidden;
+"""
+
+
+@pytest.mark.parametrize('beside', ['', "put('swap_offer_window_days', 3);"], ids=['alone', 'beside-another-edit'])
+def test_a_question_without_an_answer_is_unsaved_for_undo_and_leaving(client_modules, beside):
+    """Both changed the cap and nobody has chosen yet: no Undo and no closing of the page drops the typed 9 unsaid."""
+    entry = {'id': 'e1', 'at': '2026-12-25T10:00:00Z', 'actor': 'Synthetic Person', 'reason': 'Synthetic', 'first': False,
+             'department': None, 'changes': [{'section': 'swaps', 'field': 'swap_open_offer_cap', 'known': True, 'was': 25, 'now': 5, 'about': None}],
+             'undo': {'kind': 'department.settings.restore', 'target_id': 'dept-1', 'expected_revision': 8, 'latest': True,
+                      'payload': {'history_id': '01900000-0000-7000-8000-000000000001'}}}
+    out = run_section(client_modules, 'swaps', WAITING + beside + """
+const dom = await import({}), before = globalThis.fetch;
+globalThis.fetch = async (url, opts) => String(url).includes('/api/settings/history') ? reply({{entries: [{}], next_cursor: null, sections: ['swaps']}}) : before(url, opts);
+out.unsaved = [asks(), leave(), target.querySelector('.save-bar').hidden, dom.typedWords([target]).join().includes('9 offers')];
+const buttonNamed = (root, words) => root.querySelectorAll('button').find(b => words.test([b.textContent, b.attrs['aria-label'], b.attrs.title, b.attrs['data-tip']].join(' ')));
+buttonNamed(target, /history/i).click(); await until(() => buttonNamed(document.body, /Undo this change/)); buttonNamed(document.body, /Undo this change/).click();
+await until(() => document.body.textContent.includes('Save or discard your changes first.')); out.history = [document.body.textContent.includes('Save or discard your changes first.'), asks()];
+let redrawn = 0; api.onUndone(async () => {{ redrawn++; await draw('swaps'); }});
+await api.applyUndone([{{kind: 'department.sessions', result: {{department: {{...me.department, revision: 9}}}}}}]);
+out.section = [redrawn, asks()];
+const sent = commands.length; saveButton().click(); out.save = [commands.length - sent, asks()];
+const theirs = box().querySelectorAll('input').at(-1); theirs.checked = true; theirs.dispatchEvent(new Event('change', {{bubbles: true}}));
+out.answered = [saveButton().disabled, leave()];
+""".format(json.dumps((client_modules / 'dom.js').as_uri()), json.dumps(entry)))
+    assert out == {'unsaved': [True, True, False, True], 'history': [True, True], 'section': [0, True], 'save': [0, True],
+                   'answered': [not beside, bool(beside)]}
+
+
+def test_a_section_that_is_not_shown_again_names_every_entry(client_modules):
+    out = run_section(client_modules, 'department', RELOAD + """
+put('department_name', 'My ward');
+host.reload = async () => { target.replaceChildren(); };
+saveButton().click(); const d = document.body.querySelectorAll('dialog').at(-1); d.querySelector('textarea').value = 'Synthetic reason';
+d.querySelector('form').dispatchEvent(new Event('submit', {bubbles: true, cancelable: true}));
+const again = () => target.querySelectorAll('button').find(b => b.textContent === 'Reload'); await until(again); again().click();
+await until(() => document.body.textContent.includes('were not saved')); out.said = document.body.textContent.includes('your entries were not saved: Department name “My ward”');
+""")
+    assert out == {'said': True}
+
+
+def test_a_setting_that_is_gone_is_said_and_joined_settings_are_one_question(client_modules):
+    out = run_section(client_modules, 'sign_in_sessions', f"""
+const r = await import({json.dumps((client_modules / 'settings_rows.js').as_uri())}), of = key => defs.defOf('sign_in_sessions', key);
+const rows = (saved, keys) => r.settingRows('sign_in_sessions', saved, keys.map(k => [k, k.endsWith('unlimited') ? r.switchControl(of(k), saved[k]) : r.numberControl(of(k), saved[k], {{min: 1}})]));
+const all = ['idle_minutes', 'idle_unlimited', 'max_hours', 'max_unlimited'], was = {{idle_minutes: 60, idle_unlimited: false, max_hours: 24, max_unlimited: false}};
+const mine = rows(was, all);
+const page = mine.panel(), typed = page.querySelectorAll('input'); typed[0].value = '30'; typed.at(-2).value = '12';
+const kept = mine.typed(), now = rows({{...was, idle_unlimited: true}}, all.slice(0, 2)), {{asks, lost}} = now.putBack(kept);
+out.kept = kept.now; out.lost = lost; out.lines = asks.map(a => a.lines);
+// The same new value from both is no question; what this person typed beside it is still theirs to keep.
+const both = rows({{...was, idle_unlimited: true}}, all.slice(0, 2)), agreed = both.putBack({{start: was, now: {{idle_minutes: 30, idle_unlimited: true}}, said: {{idle_minutes: ['x', 'x'], idle_unlimited: ['x', 'x']}}}});
+out.agreed = [agreed, both.values().idle_minutes, both.values().idle_unlimited];
+asks[0].pick('mine'); out.mine = [now.values().idle_minutes, now.values().idle_unlimited];
+asks[0].pick('theirs'); out.theirs = [now.values().idle_minutes, now.values().idle_unlimited];
+""")
+    assert out['kept'] == {'idle_minutes': 30, 'max_hours': 12}
+    assert out['lost'] == ['“Longest session” is no longer here; your entry “12 hours” was not saved.']
+    assert out['lines'] == [[{'label': 'Sign out after inactivity', 'mine': '30 minutes', 'theirs': '60 minutes'},
+                             {'label': 'No inactivity limit', 'mine': 'Off', 'theirs': 'On'}]]
+    assert out['mine'] == [30, False] and out['theirs'] == [60, True]
+    assert out['agreed'] == [{'asks': [], 'lost': []}, 30, True]
+
+
+def test_unanswered_cap_survives_a_second_live_reload(client_modules):
+    live = json.dumps((client_modules / 'changed_while_editing.js').as_uri())
+    out = run_section(client_modules, 'swaps', WAITING + f"const live = await import({live});" + """
+host.reload = async () => draw('swaps');
+const again = () => target.querySelectorAll('button').find(b => b.textContent === 'Reload');
+out.waiting = [];
+for (const cap of [6, 6]) {
+  me.department = {...me.department, revision: me.department.revision + 1, swap_open_offer_cap: cap};
+  live.notifyChangedWhileEditing([{scope: 'settings'}]);
+  await until(again); const old = box(); again().click(); await until(() => box() && box() !== old);
+  out.waiting.push([asks(), box().textContent.includes('6 offers'), leave(), control('swap_open_offer_cap').value]);
+}
+const mine = box().querySelector('input');
+if (mine) { mine.checked = true; mine.dispatchEvent(new Event('change', {bubbles: true})); }
+out.picked = [control('swap_open_offer_cap').value, leave()];
+""")
+    assert out == {'waiting': [[True, True, True, '6']] * 2, 'picked': ['9', True]}

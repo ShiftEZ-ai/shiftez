@@ -473,7 +473,7 @@ def test_warmed_list_rolls_over_only_at_organisation_midnight(backend, monkeypat
     assert client.get(path, headers={'If-None-Match': before}).status_code == 304
 
     # Cross local midnight after validation but before search, ordering and health selection.
-    conditional, predicate = conditional_reads.conditional_response, search.predicate
+    conditional, predicate = conditional_reads.conditional_json_headers, search.predicate
     search_days = []
 
     def cross_midnight(*args, **kwargs):
@@ -490,7 +490,7 @@ def test_warmed_list_rolls_over_only_at_organisation_midnight(backend, monkeypat
     filtered = client.get(path, params=params)
     assert filtered.status_code == 200 and filtered.json() == body
     with monkeypatch.context() as patch:
-        patch.setattr(conditional_reads, 'conditional_response', cross_midnight)
+        patch.setattr(conditional_reads, 'conditional_json_headers', cross_midnight)
         patch.setattr(search, 'predicate', capture_day)
         crossing = client.get(path, params=params)
         assert crossing.status_code == 200 and crossing.json() == body

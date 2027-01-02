@@ -614,13 +614,15 @@ def candidate_finding_key(finding):
             counting_key(detail), _freeze_identity(detail_identity))
 
 
-def new_candidate_findings(before, after):
-    """Return new/worsened observations; existing baseline errors do not block a candidate."""
+def new_candidate_findings(before, after, *, errors_only=False):
+    """Return new/worsened observations; existing baseline errors do not block a candidate.
+
+    `errors_only`: the caller reads only the errors among them, so a check without one needs no comparison."""
     from .feasibility import compare_findings
     from .generation import COVERAGE_CODES
     before_rows = list(finding_observations(before))
     after_rows = list(finding_observations(after))
-    if not after_rows:
+    if not after_rows or errors_only and not any(row.get('severity') == 'error' for row in after_rows):
         return []
     key_memo = {}
 

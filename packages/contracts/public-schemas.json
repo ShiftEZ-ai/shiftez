@@ -5244,6 +5244,17 @@
             "title": "Independent Minimum",
             "type": "boolean"
           },
+          "paired_windows": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/PairedWindows"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
           "window_anchor_on": {
             "anyOf": [
               {
@@ -7153,6 +7164,28 @@
           "minimum"
         ],
         "title": "MinimumCover",
+        "type": "object"
+      },
+      "PairedWindows": {
+        "additionalProperties": false,
+        "description": "The two occurrences in this block and the request type that designates the one off.",
+        "properties": {
+          "date_set_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Date Set Id",
+            "type": "string"
+          },
+          "leave_type_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Leave Type Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "date_set_id",
+          "leave_type_id"
+        ],
+        "title": "PairedWindows",
         "type": "object"
       },
       "PersonAmount": {
@@ -23848,6 +23881,17 @@
             "title": "Independent Minimum",
             "type": "boolean"
           },
+          "paired_windows": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/PairedWindows"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
           "window_anchor_on": {
             "anyOf": [
               {
@@ -25503,6 +25547,28 @@
           "minimum"
         ],
         "title": "MinimumCover",
+        "type": "object"
+      },
+      "PairedWindows": {
+        "additionalProperties": false,
+        "description": "The two occurrences in this block and the request type that designates the one off.",
+        "properties": {
+          "date_set_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Date Set Id",
+            "type": "string"
+          },
+          "leave_type_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Leave Type Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "date_set_id",
+          "leave_type_id"
+        ],
+        "title": "PairedWindows",
         "type": "object"
       },
       "PersonAmount": {
@@ -41829,7 +41895,7 @@
           "physical",
           "virtual"
         ],
-        "title": "Mode",
+        "title": "Consultation mode",
         "type": "string"
       },
       "calendar_id": {
@@ -55462,6 +55528,306 @@
       "basis"
     ],
     "title": "WhyResult",
+    "type": "object"
+  },
+  "AccountingCalendarInput": {
+    "additionalProperties": false,
+    "properties": {
+      "department_id": {
+        "anyOf": [
+          {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Department Id"
+      },
+      "slug": {
+        "maxLength": 80,
+        "minLength": 1,
+        "title": "Slug",
+        "type": "string"
+      },
+      "label": {
+        "maxLength": 160,
+        "minLength": 1,
+        "title": "Label",
+        "type": "string"
+      },
+      "kind": {
+        "enum": [
+          "calendar_month",
+          "weekly",
+          "fixed_cycle"
+        ],
+        "title": "Kind",
+        "type": "string"
+      },
+      "timezone": {
+        "maxLength": 80,
+        "title": "Timezone",
+        "type": "string"
+      },
+      "week_start": {
+        "maximum": 6,
+        "minimum": 0,
+        "title": "Week Start",
+        "type": "integer"
+      },
+      "planning_cadence": {
+        "enum": [
+          "calendar_month",
+          "28d_block",
+          "weekly",
+          "custom"
+        ],
+        "title": "Planning Cadence",
+        "type": "string"
+      },
+      "cycle_days": {
+        "anyOf": [
+          {
+            "maximum": 366,
+            "minimum": 1,
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Cycle Days"
+      },
+      "anchor_on": {
+        "anyOf": [
+          {
+            "format": "date",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Anchor On"
+      },
+      "payroll_calendar_id": {
+        "anyOf": [
+          {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Payroll Calendar Id"
+      },
+      "effective_from": {
+        "format": "date",
+        "title": "Effective From",
+        "type": "string"
+      },
+      "effective_to": {
+        "anyOf": [
+          {
+            "format": "date",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Effective To"
+      }
+    },
+    "required": [
+      "slug",
+      "label",
+      "kind",
+      "timezone",
+      "week_start",
+      "planning_cadence",
+      "effective_from"
+    ],
+    "title": "AccountingCalendarInput",
+    "type": "object"
+  },
+  "AccountingCalendarRecord": {
+    "additionalProperties": false,
+    "properties": {
+      "department_id": {
+        "anyOf": [
+          {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Department Id"
+      },
+      "slug": {
+        "maxLength": 80,
+        "minLength": 1,
+        "title": "Slug",
+        "type": "string"
+      },
+      "label": {
+        "maxLength": 160,
+        "minLength": 1,
+        "title": "Label",
+        "type": "string"
+      },
+      "kind": {
+        "enum": [
+          "calendar_month",
+          "weekly",
+          "fixed_cycle"
+        ],
+        "title": "Kind",
+        "type": "string"
+      },
+      "timezone": {
+        "maxLength": 80,
+        "title": "Timezone",
+        "type": "string"
+      },
+      "week_start": {
+        "maximum": 6,
+        "minimum": 0,
+        "title": "Week Start",
+        "type": "integer"
+      },
+      "planning_cadence": {
+        "enum": [
+          "calendar_month",
+          "28d_block",
+          "weekly",
+          "custom"
+        ],
+        "title": "Planning Cadence",
+        "type": "string"
+      },
+      "cycle_days": {
+        "anyOf": [
+          {
+            "maximum": 366,
+            "minimum": 1,
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Cycle Days"
+      },
+      "anchor_on": {
+        "anyOf": [
+          {
+            "format": "date",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Anchor On"
+      },
+      "payroll_calendar_id": {
+        "anyOf": [
+          {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Payroll Calendar Id"
+      },
+      "effective_from": {
+        "format": "date",
+        "title": "Effective From",
+        "type": "string"
+      },
+      "effective_to": {
+        "anyOf": [
+          {
+            "format": "date",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Effective To"
+      },
+      "id": {
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        "title": "Id",
+        "type": "string"
+      },
+      "organisation_id": {
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        "title": "Organisation Id",
+        "type": "string"
+      },
+      "revision": {
+        "minimum": 1,
+        "title": "Revision",
+        "type": "integer"
+      },
+      "created_at": {
+        "format": "date-time",
+        "title": "Created At",
+        "type": "string"
+      },
+      "updated_at": {
+        "format": "date-time",
+        "title": "Updated At",
+        "type": "string"
+      },
+      "created_by": {
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        "title": "Created By",
+        "type": "string"
+      },
+      "updated_by": {
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        "title": "Updated By",
+        "type": "string"
+      }
+    },
+    "required": [
+      "slug",
+      "label",
+      "kind",
+      "timezone",
+      "week_start",
+      "planning_cadence",
+      "effective_from",
+      "id",
+      "organisation_id",
+      "revision",
+      "created_at",
+      "updated_at",
+      "created_by",
+      "updated_by"
+    ],
+    "title": "AccountingCalendarRecord",
     "type": "object"
   },
   "DateSetInput": {
@@ -139098,13 +139464,28 @@
             "title": "Quantity",
             "type": "integer"
           },
+          "quantity_exact": {
+            "pattern": "^(0|-?[1-9][0-9]*)$",
+            "title": "Quantity Exact",
+            "type": "string"
+          },
           "unit_minor": {
             "title": "Unit Minor",
             "type": "integer"
           },
+          "unit_minor_exact": {
+            "pattern": "^(0|-?[1-9][0-9]*)$",
+            "title": "Unit Minor Exact",
+            "type": "string"
+          },
           "amount_minor": {
             "title": "Amount Minor",
             "type": "integer"
+          },
+          "amount_minor_exact": {
+            "pattern": "^(0|-?[1-9][0-9]*)$",
+            "title": "Amount Minor Exact",
+            "type": "string"
           },
           "tax_rate_bp": {
             "title": "Tax Rate Bp",
@@ -139114,8 +139495,11 @@
         "required": [
           "description",
           "quantity",
+          "quantity_exact",
           "unit_minor",
+          "unit_minor_exact",
           "amount_minor",
+          "amount_minor_exact",
           "tax_rate_bp"
         ],
         "title": "InvoiceLine",
@@ -139160,11 +139544,17 @@
           "amount_minor": {
             "title": "Amount Minor",
             "type": "integer"
+          },
+          "amount_minor_exact": {
+            "pattern": "^(0|-?[1-9][0-9]*)$",
+            "title": "Amount Minor Exact",
+            "type": "string"
           }
         },
         "required": [
           "rate_bp",
-          "amount_minor"
+          "amount_minor",
+          "amount_minor_exact"
         ],
         "title": "InvoiceTax",
         "type": "object"
@@ -139217,6 +139607,11 @@
         "title": "Subtotal Minor",
         "type": "integer"
       },
+      "subtotal_minor_exact": {
+        "pattern": "^(0|-?[1-9][0-9]*)$",
+        "title": "Subtotal Minor Exact",
+        "type": "string"
+      },
       "tax_name": {
         "title": "Tax Name",
         "type": "string"
@@ -139232,9 +139627,19 @@
         "title": "Tax Minor",
         "type": "integer"
       },
+      "tax_minor_exact": {
+        "pattern": "^(0|-?[1-9][0-9]*)$",
+        "title": "Tax Minor Exact",
+        "type": "string"
+      },
       "total_minor": {
         "title": "Total Minor",
         "type": "integer"
+      },
+      "total_minor_exact": {
+        "pattern": "^(0|-?[1-9][0-9]*)$",
+        "title": "Total Minor Exact",
+        "type": "string"
       },
       "seller": {
         "$ref": "#/$defs/InvoiceParty"
@@ -139245,6 +139650,11 @@
       "paid_minor": {
         "title": "Paid Minor",
         "type": "integer"
+      },
+      "paid_minor_exact": {
+        "pattern": "^(0|-?[1-9][0-9]*)$",
+        "title": "Paid Minor Exact",
+        "type": "string"
       },
       "status": {
         "enum": [
@@ -139267,13 +139677,17 @@
       "currency",
       "lines",
       "subtotal_minor",
+      "subtotal_minor_exact",
       "tax_name",
       "taxes",
       "tax_minor",
+      "tax_minor_exact",
       "total_minor",
+      "total_minor_exact",
       "seller",
       "buyer",
       "paid_minor",
+      "paid_minor_exact",
       "status"
     ],
     "title": "Invoice",
@@ -139368,6 +139782,11 @@
             "title": "Subtotal Minor",
             "type": "integer"
           },
+          "subtotal_minor_exact": {
+            "pattern": "^(0|-?[1-9][0-9]*)$",
+            "title": "Subtotal Minor Exact",
+            "type": "string"
+          },
           "tax_name": {
             "title": "Tax Name",
             "type": "string"
@@ -139383,9 +139802,19 @@
             "title": "Tax Minor",
             "type": "integer"
           },
+          "tax_minor_exact": {
+            "pattern": "^(0|-?[1-9][0-9]*)$",
+            "title": "Tax Minor Exact",
+            "type": "string"
+          },
           "total_minor": {
             "title": "Total Minor",
             "type": "integer"
+          },
+          "total_minor_exact": {
+            "pattern": "^(0|-?[1-9][0-9]*)$",
+            "title": "Total Minor Exact",
+            "type": "string"
           },
           "seller": {
             "$ref": "#/$defs/InvoiceParty"
@@ -139396,6 +139825,11 @@
           "paid_minor": {
             "title": "Paid Minor",
             "type": "integer"
+          },
+          "paid_minor_exact": {
+            "pattern": "^(0|-?[1-9][0-9]*)$",
+            "title": "Paid Minor Exact",
+            "type": "string"
           },
           "status": {
             "enum": [
@@ -139418,13 +139852,17 @@
           "currency",
           "lines",
           "subtotal_minor",
+          "subtotal_minor_exact",
           "tax_name",
           "taxes",
           "tax_minor",
+          "tax_minor_exact",
           "total_minor",
+          "total_minor_exact",
           "seller",
           "buyer",
           "paid_minor",
+          "paid_minor_exact",
           "status"
         ],
         "title": "Invoice",
@@ -139441,13 +139879,28 @@
             "title": "Quantity",
             "type": "integer"
           },
+          "quantity_exact": {
+            "pattern": "^(0|-?[1-9][0-9]*)$",
+            "title": "Quantity Exact",
+            "type": "string"
+          },
           "unit_minor": {
             "title": "Unit Minor",
             "type": "integer"
           },
+          "unit_minor_exact": {
+            "pattern": "^(0|-?[1-9][0-9]*)$",
+            "title": "Unit Minor Exact",
+            "type": "string"
+          },
           "amount_minor": {
             "title": "Amount Minor",
             "type": "integer"
+          },
+          "amount_minor_exact": {
+            "pattern": "^(0|-?[1-9][0-9]*)$",
+            "title": "Amount Minor Exact",
+            "type": "string"
           },
           "tax_rate_bp": {
             "title": "Tax Rate Bp",
@@ -139457,8 +139910,11 @@
         "required": [
           "description",
           "quantity",
+          "quantity_exact",
           "unit_minor",
+          "unit_minor_exact",
           "amount_minor",
+          "amount_minor_exact",
           "tax_rate_bp"
         ],
         "title": "InvoiceLine",
@@ -139503,11 +139959,17 @@
           "amount_minor": {
             "title": "Amount Minor",
             "type": "integer"
+          },
+          "amount_minor_exact": {
+            "pattern": "^(0|-?[1-9][0-9]*)$",
+            "title": "Amount Minor Exact",
+            "type": "string"
           }
         },
         "required": [
           "rate_bp",
-          "amount_minor"
+          "amount_minor",
+          "amount_minor_exact"
         ],
         "title": "InvoiceTax",
         "type": "object"
@@ -139529,6 +139991,11 @@
             "title": "Amount Minor",
             "type": "integer"
           },
+          "amount_minor_exact": {
+            "pattern": "^(0|-?[1-9][0-9]*)$",
+            "title": "Amount Minor Exact",
+            "type": "string"
+          },
           "source": {
             "title": "Source",
             "type": "string"
@@ -139542,6 +140009,7 @@
           "id",
           "received_on",
           "amount_minor",
+          "amount_minor_exact",
           "source",
           "reference"
         ],

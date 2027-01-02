@@ -95,7 +95,8 @@ from .rule_serialization import stored_definition
 # 161: allocate separate credits only for opted-in occurrence minima (#6248).
 # 168: compile weekly limits against the rank, programme or skill held on each side of midnight (#5398).
 # 169: a shared minimum with a single protected credit is checked across its editable window (#6248).
-COMPILER_VERSION = 'cp-sat-169'
+# 164: bind paired duty windows to verified full-window leave (#6248).
+COMPILER_VERSION = 'cp-sat-164'
 PLANNING_LIMITS = {'max_sessions': 1500, 'max_people': 500, 'max_period_days': 31}
 
 

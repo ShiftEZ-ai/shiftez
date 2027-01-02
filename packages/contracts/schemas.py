@@ -113,6 +113,7 @@ UNAVAILABLE_OUTCOME: dict[str, Literal['definite', 'unknown']] = {
     'SCORE_ISOLATION_UNAVAILABLE': 'definite',
     'SIGN_IN_SERVICE_UNAVAILABLE': 'unknown',
     'STATUS_UNAVAILABLE': 'definite',
+    'WEBHOOK_DNS_TIMEOUT': 'definite',
     'WEB_NOT_BUILT': 'definite',
 }
 # Live invalidation is intentionally a small reader-facing vocabulary. Writers map their domain change to one scope;
@@ -1493,7 +1494,7 @@ class LeaveTypeInput(Schema):
 
 
 class ServiceInput(NamedInput):
-    mode: Literal['unspecified', 'physical', 'virtual'] = Field(default='unspecified', json_schema_extra={"bulk": True})
+    mode: Literal['unspecified', 'physical', 'virtual'] = Field(default='unspecified', title='Consultation mode', json_schema_extra={"bulk": True})
     calendar_id: ID | None = Field(default=None, json_schema_extra={"bulk": True})
     colour: Colour = Field(default='', json_schema_extra={"bulk": True})
     short_code: ShortCode = Field(default='', json_schema_extra={"bulk": True})
@@ -2953,6 +2954,41 @@ class OpeningDay(Schema):
         return opening_windows_are_disjoint(value)
 
 
+BLOCK_QUOTA_MAX_DAYS = 366
+
+
+class AccountingCalendarInput(Schema):
+    department_id: ID | None = None
+    slug: str = Field(min_length=1, max_length=80)
+    label: Name
+    kind: Literal['calendar_month', 'weekly', 'fixed_cycle']
+    timezone: str = Field(max_length=80)
+    week_start: int = Field(ge=0, le=6, strict=True)
+    planning_cadence: Literal['calendar_month', '28d_block', 'weekly', 'custom']
+    cycle_days: int | None = Field(default=None, ge=1, le=BLOCK_QUOTA_MAX_DAYS, strict=True)
+    anchor_on: date | None = None
+    payroll_calendar_id: ID | None = None
+    effective_from: date
+    effective_to: date | None = None
+
+    @model_validator(mode='after')
+    def valid_calendar(self):
+        from packages.domain.accounting_calendars import AccountingCalendar
+        AccountingCalendar(id='input', organisation_id='input', **self.model_dump(
+            include=set(AccountingCalendarInput.model_fields) - {'label'}))
+        return self
+
+
+class AccountingCalendarRecord(AccountingCalendarInput):
+    id: ID
+    organisation_id: ID
+    revision: int = Field(ge=1)
+    created_at: datetime
+    updated_at: datetime
+    created_by: ID
+    updated_by: ID
+
+
 class CalendarOverride(Schema):
     on: date
     label: Name
@@ -3789,7 +3825,6 @@ def quota_target_amount(metric, amount):
 
 
 QUOTA_AMOUNT_MAX = 100_000
-BLOCK_QUOTA_MAX_DAYS = 366
 SUPERVISION_CONTINUITY_MAX_PERIOD_DAYS = 366
 OvertimeDutyCap = Annotated[int, Field(ge=0, le=QUOTA_AMOUNT_MAX, strict=True)]
 QuotaProrationBasis = Literal['department_days', 'rotation_weekdays', 'countable_session_days', 'eligible_duty_days']
@@ -3861,6 +3896,12 @@ def _optional_setting(**bounds):
     return Field(default=None, exclude_if=lambda value: value is None, **bounds)
 
 
+class PairedWindows(Schema):
+    """The two occurrences in this block and the request type that designates the one off."""
+    date_set_id: ID
+    leave_type_id: ID
+
+
 def workload_relief_issue(rule, *, dated=False, replaced=False):
     """One admission rule for direct, catalogue and already expanded quota settings."""
     if rule.get('relief_date_set_id') is None:
@@ -3900,6 +3941,7 @@ class BlockQuota(Schema):
     window_alignment: Literal["rolling", "fixed", "calendar_week", "calendar_month", "date_set_occurrence"] = "rolling"
     date_set_id: ID | None = _optional_setting()
     independent_minimum: bool = Field(default=False, strict=True, exclude_if=lambda value: not value)
+    paired_windows: PairedWindows | None = _optional_setting()
     window_anchor_on: date | None = None
     prorate_partial_windows: bool = False
     prorate_department_days: bool = False
@@ -3946,6 +3988,14 @@ class BlockQuota(Schema):
                 raise ValueError('Each occurrence has its own dates and fixed bounds. Clear day counts, proration and adjustments')
         self.explicit_proration_errors()
         self.adjustment_errors()
+        if self.paired_windows and (
+                self.metric != 'duties' or self.comparison != 'range' or self.amount <= 0
+                or self.amount != self.maximum_amount or self.target_amount is not None
+                or self.repeat or self.window_days or self.window_alignment != 'rolling'
+                or self.prorate_department_days or self.proration_bounds or self.workload_mode
+                or self.proration_weekdays or self.proration_basis != DEFAULT_QUOTA_PRORATION_BASIS
+                or self.adjust_mode):
+            raise ValueError('Paired windows need one positive exact duty range in a single block without proration or adjustments')
         length = (self.ends_on - self.starts_on).days if self.ends_on else None
         if not self.repeat and (length is None or not 0 < length <= BLOCK_QUOTA_MAX_DAYS):
             raise ValueError(f"A quota block must be an explicit 1–{BLOCK_QUOTA_MAX_DAYS}-day interval")
@@ -5682,17 +5732,33 @@ class CheckoutRefresh(Schema):
     received: int
 
 
+def _matches_integer(value: str, info: ValidationInfo) -> str:
+    original = info.field_name.removesuffix('_exact')
+    if value != str(info.data.get(original)):
+        raise ValueError(f'Must match {original}')
+    return value
+
+
+# Declare each exact field after its numeric counterpart so validation sees the original integer.
+ExactInteger = Annotated[str, StringConstraints(strip_whitespace=False, pattern=r'^(0|-?[1-9][0-9]*)$'),
+                         AfterValidator(_matches_integer)]
+
+
 class InvoiceLine(Schema):
     description: str
     quantity: int
+    quantity_exact: ExactInteger
     unit_minor: int
+    unit_minor_exact: ExactInteger
     amount_minor: int
+    amount_minor_exact: ExactInteger
     tax_rate_bp: int
 
 
 class InvoiceTax(Schema):
     rate_bp: int
     amount_minor: int
+    amount_minor_exact: ExactInteger
 
 
 class Invoice(Schema):
@@ -5706,15 +5772,19 @@ class Invoice(Schema):
     currency: str
     lines: list[InvoiceLine]
     subtotal_minor: int
+    subtotal_minor_exact: ExactInteger
     tax_name: str
     # One for each rate: unused days are given back at the rate they were charged with.
     taxes: list[InvoiceTax]
     tax_minor: int
+    tax_minor_exact: ExactInteger
     total_minor: int
+    total_minor_exact: ExactInteger
     seller: InvoiceParty
     buyer: InvoiceParty
     # Payments and credits settle the oldest invoice first.
     paid_minor: int
+    paid_minor_exact: ExactInteger
     status: InvoiceStatus
 
 
@@ -5738,6 +5808,7 @@ class Payment(Schema):
     id: ID
     received_on: date
     amount_minor: int
+    amount_minor_exact: ExactInteger
     source: str
     reference: str
 
@@ -6060,6 +6131,9 @@ class PolicyDefinition(Schema):
             if not resolved_line and self.rule.distribution == 'people' and (self.scope.service_id or self.scope.service_ids or self.scope.location_id or self.scope.assignment_type_id
                     or len(self.scope.weekdays) != 7 or self.scope.start_time != '00:00' or self.scope.end_time != '24:00'):
                 raise ValueError('Choose the duties a balance goal counts on the goal itself, not in its scope')
+        if isinstance(self.rule, BlockQuota) and self.rule.paired_windows and (
+                self.severity != 'mandatory' or self.exception_allowed):
+            raise ValueError('Paired windows require mandatory bounds without exceptions')
         if isinstance(self.rule, BlockQuota) and self.rule.comparison == "target":
             if self.severity != "advisory" or self.exception_allowed:
                 raise ValueError("A quota target is advisory, with no exception mechanism; use an explicit minimum or maximum for a constraint")
@@ -15051,7 +15125,7 @@ _BULK_FIELD_REFS = {
     'resource_pool_id': 'resource_pools', 'tag_id': 'tags', 'tag_ids': 'tags', 'date_set_id': 'date_sets',
     'default_person_ids': 'people', 'shift_ids': 'sessions', 'replaces_ids': 'policies',
 }
-_BULK_CHOICE_LABELS = {'violet': 'Purple', 'amber': 'Gold', 'recorded_leave': 'Recorded leave', 'actual_absence': 'Actual absence',
+_BULK_CHOICE_LABELS = {'physical': 'In person', 'unspecified': 'Not specified', 'violet': 'Purple', 'amber': 'Gold', 'recorded_leave': 'Recorded leave', 'actual_absence': 'Actual absence',
     'external_commitment': 'External commitment', 'protected_time': 'Protected time', 'off_duty': 'Off duty',
     'approved_leave': 'Approved leave', 'prefer_shift_type': 'Prefer a duty type', 'avoid_shift_type': 'Avoid a duty type',
     'cancel': 'Close', 'reopen': 'Reopen', 'refresh_types': 'Refresh duty types',

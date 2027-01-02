@@ -132,6 +132,8 @@ class RequestDatabase:
     idempotency_replayed: bool = False
     activity_at: datetime | None = None
     has_session_cookie: bool = False
+    # Acquisition phases overlap successful cursor time (ms). Never add the two.
+    write_lock_wait_ms: float = 0.0
 
 
 # The HTTP middleware and its SQL hooks share request state across sync handlers.
@@ -2259,11 +2261,14 @@ def waiting_for_writer(db):
     """In a read under a request deadline, let the statements inside wait for the instance writer until the
     deadline instead of only the lock limit, as SQLite's preparation does to begin its rolled-back write."""
     state = db.connection().info["rota_read_deadline"]
+    request_db = request_database.get()
+    started = time.monotonic()
     state["serializing"] = True
     try:
         yield
     finally:
         state["serializing"] = False
+        _record_write_lock_wait(request_db, started)
 
 
 def between_read_snapshots(db, operation):
@@ -2304,6 +2309,13 @@ def _write_phase(state, phase):
     else:
         log.info("write_phase_completed", extra={**fields,
                  "phase_wait_ms": round((time.monotonic() - state["phase_started"]) * 1000, 2)})
+
+
+def _record_write_lock_wait(request_db, started):
+    elapsed = (time.monotonic() - started) * 1000
+    if request_db is not None:
+        request_db.write_lock_wait_ms += elapsed
+    return round(elapsed, 2)
 
 
 @contextmanager
@@ -2406,13 +2418,15 @@ def transaction(engine, write: bool = False, *, deadline=None, context=None, ser
             if writer_slot is not None:
                 writer_slot.acquired()
             state["serializing"] = False
+            if serialized_write:
+                lock_wait_ms = _record_write_lock_wait(request_db, phase_started)
             if serialize:
                 if request_db is not None:
                     # Application writes to these rows hold this lock until transaction end.
                     session.info['_request_parents'] = {}
                     session.info['_request_authority'] = {}
                 log.info("write_lock_acquired", extra={**state["context"], "backend_pid": state.get("backend_pid"),
-                         "lock_wait_ms": round((time.monotonic() - phase_started) * 1000, 2)})
+                         "lock_wait_ms": lock_wait_ms})
             if engine.dialect.name == "postgresql" and state["context"].get("lock_diagnostic"):
                 # A lock timeout must be observed on this connection before the outer rollback.
                 state["lock_diagnostic_savepoint"] = session.begin_nested()
@@ -2468,6 +2482,9 @@ def transaction(engine, write: bool = False, *, deadline=None, context=None, ser
                     live.changed(topic, **change)
     except BaseException as exc:
         failure = exc
+        # Count interrupted acquisitions before diagnostics or rollback. Later failures already paid this wait.
+        if phase == "lock" and serialized_write and state["serializing"] and request_db is not None:
+            _record_write_lock_wait(request_db, phase_started)
         code = getattr(getattr(exc, "orig", None), "sqlstate", None)
         # Diagnostics only describe this failure: they never start after the deadline, end by it, and a failed
         # diagnostic or rollback never replaces the original error.

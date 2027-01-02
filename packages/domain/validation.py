@@ -123,7 +123,8 @@ from .request_leave_provenance import (
 # 159: count duties once per date-set occurrence (#6248).
 # 160: allocate separate credits only for opted-in occurrence minima (#6248).
 # 166: recheck weekly hours split by rank, programme or skill changes at midnight (#5398).
-ENGINE_VERSION = "manual-core-166"
+# 163: bind paired duty windows to verified full-window leave (#6248).
+ENGINE_VERSION = "manual-core-163"
 STAFFING_RULE_KINDS = frozenset({'minimum_cover', 'maximum_participants'})
 LEAVE_BUFFER_KINDS = frozenset({'approved_leave', 'recorded_leave'})
 OVER_MAXIMUM = {"MAXIMUM_PARTICIPANTS", "SCOPED_PARTICIPANT_LIMIT"}
@@ -1242,7 +1243,7 @@ _CONFIGURATION_REMEDIATION_CODES = frozenset({
     'REQUIREMENT_OUTSIDE_SHIFT', 'RESOURCE_INTERVAL_OUTSIDE_SHIFT',
     'RESOURCE_INACTIVE', 'RESOURCE_UNKNOWN', 'RESOURCE_LOCATION',
     'CATALOGUE_VALIDITY_CHANGED', 'PLACE_CAPACITY_INCREASED', 'LEAD_COUNT_CONFLICT', 'HANDOVER_AMBIGUOUS',
-    'QUOTA_STRUCTURAL_SHORTFALL', 'QUOTA_PRORATION_UNRESOLVED', 'QUOTA_SCOPE_LIMIT',
+    'QUOTA_STRUCTURAL_SHORTFALL', 'QUOTA_PAIR_UNRESOLVED', 'QUOTA_PRORATION_UNRESOLVED', 'QUOTA_SCOPE_LIMIT',
     'QUOTA_TIME_AMBIGUOUS', 'TARGET_OVERRIDE_STALE', 'CONFLICTING_REQUIREMENTS',
     'SCORE_PRECISION_UNSUPPORTED', 'UNSUPPORTED_RULE', 'RECURRING_SESSIONS_ENDED',
     'PERSON_MINIMUM_SHORTFALL', 'SUPERVISED_MINIMUM_SHORTFALL', 'MINIMUM_ABOVE_MAXIMUM',
@@ -5166,7 +5167,7 @@ def _merge_session_checks(partial, shifts, findings, coverage, session_start):
 
 def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findings=True, session_parts=False,
              trial_cache=None, workload_hours_cache=None, quota_source=None, quota_goals=False, goal_source=None,
-             include_fairness_goals=True, draft_assignment_save=False, _skip_rounds=None, _round_proof=None,
+             include_fairness_goals=True, draft_assignment_save=False, _skip_rounds=None, _round_proof=None, _errors_only=False,
              allocation_round_source=None, apply_round_source=None, _ranked_proof=None, previous_scope=None,
              session_focus=None, _person_blockers_only=False, _placement_gap_keys=None,
              explain_open_place=None) -> dict:
@@ -5184,7 +5185,8 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
     `workload_hours_cache` shares only interval arithmetic across the snapshots in one catalogue comparison.
     Staffing can supply full quota and standalone goal inputs for a reduced trial, and collect their baseline together.
     Pending draft moves can defer the fairness goal report while retaining staffing and mandatory checks.
-    Draft assignment save admission may defer explicitly allowed limits. Its scope has no authority to clear the rota."""
+    Draft assignment save admission may defer explicitly allowed limits. Its scope has no authority to clear the rota.
+    `_errors_only`: the caller reads errors alone, so rules and reports that can only warn are left out."""
     from .generation import allocation_overtime_allowed
     from .draft_assignment_rules import defer_draft_assignment_rule
     from .rule_lines import read_quality_for
@@ -5325,6 +5327,8 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
             'spread_policies': p_spread,
             'has_weekly_spread': any(p['definition']['rule'].get('within') in {'calendar_week', 'week', 'rota'} for p in p_spread),  # noqa: E501
             'has_sup_continuity': any(p['definition']['rule']['kind'] == 'supervision_continuity' for p in counted_policies),
+            'has_mandatory_sup_continuity': any(p['definition']['rule']['kind'] == 'supervision_continuity'
+                                                and p['definition']['severity'] == 'mandatory' for p in counted_policies),
             'has_handover': any(p['definition']['rule']['kind'] == 'handover_overlap' for p in policies),
             'has_allocation_order': any(
                 (rule := p['definition']['rule'])['kind'] == 'allocation_preference'
@@ -6658,7 +6662,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
         weekly_spread_findings(weekly_data, shifts, focus, counted_policies, add, check,
                                selected=selected_session_ids(data), touched=touched)
     if (not data.get('skip_coverage') and (partial is None or complete_partial)
-            and eval_pidx['has_sup_continuity']):
+            and eval_pidx['has_mandatory_sup_continuity' if _errors_only else 'has_sup_continuity']):
         from .supervision_continuity import evaluate_supervision_continuity
         evaluate_supervision_continuity(data, shifts, focus, counted_policies, add, check)
     # Partial edits, candidate trials and score passes are never proof of a
@@ -6776,7 +6780,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
             continue  # shape rules: evaluate_shapes below
         policy, takes = read_for(policy)
         severity = "error" if policy["definition"]["severity"] == "mandatory" else "warning"
-        if (severity == 'warning' or policy.get('_older_version')) and person_shifts is not None:
+        if (severity == 'warning' or policy.get('_older_version')) and (person_shifts is not None or _errors_only):
             continue
         defer_limit = draft_assignment_save and defer_draft_assignment_rule(policy['definition'])
         only = only_people
@@ -7119,7 +7123,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
                 **({'counted_windows': counted_windows} if asked_windows else {}),
                 "quota_report": quota_report}
 
-    if shape_policies or data.get('wishes'):
+    if (shape_policies or data.get('wishes')) and not _errors_only:
         from .patterns import evaluate_shapes
         if can_inc_shapes and complete_partial:
             inc_people = set(partial['people'])

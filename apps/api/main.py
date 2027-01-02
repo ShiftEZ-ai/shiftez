@@ -45,6 +45,7 @@ from packages.domain.schedule_export import CSV_MEDIA, XLSX_MEDIA
 from packages.domain.conditions import active_rules, scope_matches_throughout
 from . import models as m
 from .request_context import request_context_from_request, reset_request_context, set_request_context
+from .request_timing import RequestTimings
 from . import auth as auth_clock, oidc
 from .data_crypto import decrypt_secret, encrypt_secret
 from .auth import (authenticate, password_login, password_login_enabled, login_event, login_digest, purpose_key, digest, require_permission, require_role, current_roles, effective_roles, revoke_session, revoke_session_installations, require_catalogue_read,
@@ -307,6 +308,8 @@ def create_app(settings: Settings | None = None, engine=None):
                 settle_collections()  # before the first request
             yield
         finally:
+            if timings is not None:
+                timings.close()
             app.state.process_warmed = None
             for sig, previous in previous_handlers.items():
                 signal.signal(sig, previous)
@@ -502,10 +505,16 @@ def create_app(settings: Settings | None = None, engine=None):
         # Ids and codes only: no query strings, headers, cookies or bodies.
         response_body = getattr(response, "body", None)
         response_bytes = len(response_body) if isinstance(response_body, (bytes, bytearray)) else None
+        duration_ms = (time.monotonic() - started) * 1000
+        message = "client_aborted" if client_aborted else "http_request"
+        if timings is not None:
+            # Only the router's full match from before dispatch. No request state or log extras.
+            timings.emit(message=message, method=request.method, route=path, status=status,
+                         duration_ms=duration_ms, db_time_ms=db_work.ms, write_lock_wait_ms=db_work.write_lock_wait_ms)
         fields = {"method": request.method, "route": route.path if route else "unmatched", "status": status,
-                  "duration_ms": round((time.monotonic() - started) * 1000, 2), "correlation_id": correlation,
+                  "duration_ms": round(duration_ms, 2), "correlation_id": correlation,
                   "response_bytes": response_bytes if response_bytes is not None else int(response.headers.get("content-length", 0) or 0),
-                  "db_time_ms": round(db_work.ms, 2)}
+                  "db_time_ms": round(db_work.ms, 2), "write_lock_wait_ms": round(db_work.write_lock_wait_ms, 2)}
         if refresh_correlation:
             fields["refresh_correlation_id"] = refresh_correlation
         fields.update({k: v for k in ("error_code", "identity_id", "department_id") if (v := getattr(request.state, k, None))})
@@ -522,7 +531,7 @@ def create_app(settings: Settings | None = None, engine=None):
             metrics.REGISTRY.inc("webhook_events", labels={"route": template,
                                                            "outcome": "accepted" if status < 400 else "rejected"})
         level = logging.INFO if client_aborted else logging.ERROR if status >= 500 else logging.WARNING if status >= 400 else logging.INFO
-        log.log(level, "client_aborted" if client_aborted else "http_request", extra=fields)
+        log.log(level, message, extra=fields)
         if reason := legacy_web_client(request, path):
             log.info("legacy_web_client", extra={"reason": reason, "method": request.method, "route": path})
         request_database.reset(db_token)
@@ -1305,7 +1314,6 @@ def create_app(settings: Settings | None = None, engine=None):
         up anything a NOTIFY could not announce. The stream ends after 30 minutes; the browser reconnects by itself.
         `since`: the cursor of the last pulse a page got on the stream this one replaces. The first pulse then names what
         changed after it; where that cannot be proven it names nothing, and the page reads everything as on any new one."""
-        import asyncio
         from .streaming import ClosingStreamingResponse
         job_ids = tuple(dict.fromkeys(job_id)) if isinstance(job_id, list) else ()
         initial_version = live_updates.sequence()
@@ -1413,7 +1421,9 @@ def create_app(settings: Settings | None = None, engine=None):
                 await live_updates.wait(topics, seen, stream_leases.PING_SECONDS)
                 if live_updates.is_draining() and not once:
                     return
-                await asyncio.sleep(0.3)  # let a burst of changes land, then recompute once
+                await live_updates.batch(topics, seen)
+                if live_updates.is_draining() and not once:
+                    return
                 current_seen = live_updates.version(topics)
                 advanced = current_seen != seen
                 changes = live_updates.changes_since(topics, seen, current_seen) if advanced else None
@@ -1495,15 +1505,18 @@ def create_app(settings: Settings | None = None, engine=None):
 
     @app.get("/api/schedule/days")
     def schedule_days(request: Request, response: Response, start: s.date, end: s.date, include_colleagues: bool = False,
+                      include_warnings: bool = True,
                       collection_filter: s.CollectionFilter = Depends(parse_collection_filter("schedule"))):
-        """One summary per source per day. Staff may opt into department published duties."""
+        """One summary per source per day. Staff may opt into department published duties.
+        include_warnings=false omits individual warning rows while preserving counts and fingerprints."""
         from .services import schedule_view
         with transaction(engine) as db:
             actor = actor_for(request, db)
             require_role(actor, "staff", *s.PERMISSIONS['schedule.read_team'])
             require(start < end and (end - start).days <= 400, "VALUE_INVALID", "Ask for 1 to 400 days (end is the day after the last)")
             tag, body = schedule_view.days(db, actor, start, end, request.headers.get("if-none-match"),
-                                           collection_filter=collection_filter, include_colleagues=include_colleagues)
+                                           collection_filter=collection_filter, include_colleagues=include_colleagues,
+                                           include_warnings=include_warnings)
         if body is None:
             return Response(status_code=304, headers={"ETag": tag})
         from .serialization import fast_json_response
@@ -2181,6 +2194,22 @@ def create_app(settings: Settings | None = None, engine=None):
         "id", "display_name", "given_name", "family_name", "title", "directory_section", "directory_order"})
     DIRECTORY_FIELDS = ("display_name", "given_name", "family_name", "title", "directory_section", "work_phone", "work_extension", "work_email", "pager", "directory_order")
 
+    @app.get("/api/accounting-calendars", response_model=list[s.AccountingCalendarRecord])
+    def accounting_calendars(request: Request, offset: int = Query(0, ge=0), limit: int = Query(100, ge=1, le=500)):
+        from .services.accounting_calendars import list_calendars
+        with transaction(engine) as db:
+            actor = actor_for(request, db)
+            require_catalogue_read(actor, 'policies')
+            return list_calendars(db, actor, offset, limit)
+
+    @app.get("/api/accounting-calendars/effective", response_model=s.AccountingCalendarRecord)
+    def effective_calendar(request: Request, day: date, slug: str = Query(min_length=1, max_length=80)):
+        from .services.accounting_calendars import resolve_effective_calendar
+        with transaction(engine) as db:
+            actor = actor_for(request, db)
+            require_catalogue_read(actor, 'policies')
+            return resolve_effective_calendar(db, actor.organisation_id, actor.department_id, slug, day)
+
     @app.get("/api/date-sets", response_model=dict[str, list[s.DateSetRecord]])
     def date_sets_list(request: Request, include_inactive: bool = False):
         from .services import date_sets
@@ -2824,7 +2853,7 @@ def create_app(settings: Settings | None = None, engine=None):
             require_role(actor, "coordinator", "approver", "programme_lead", "auditor")
             from .read_io import accepted_encodings
             from .serialization import cached_workspace_json_response, workspace_cache_key, workspace_json_response
-            from .services.conditional_reads import conditional_response
+            from .services.conditional_reads import conditional_json_headers
             from .services.workspace_reads import workspace_list_etag
             archived_only = archived_only or archived
             max_days = settings.workspace_read_max_days
@@ -2833,7 +2862,7 @@ def create_app(settings: Settings | None = None, engine=None):
                               max_days]
             etag_meta = {}
             tag, today = workspace_list_etag(db, actor, representation, metadata_out=etag_meta)
-            cached = conditional_response(request, tag)
+            cached = conditional_json_headers(request, tag)
             if isinstance(cached, Response):
                 return cached
             use_byte_cache = not q.strip() and search_options is None
@@ -3048,7 +3077,7 @@ def create_app(settings: Settings | None = None, engine=None):
                                revision: int | None = Query(None, ge=0),
                                fingerprint: str | None = Query(None, max_length=128)):
         from .services.rota_summary import workspace_fix_list
-        from .services.conditional_reads import conditional_response, revision_etag
+        from .services.conditional_reads import conditional_json_headers, revision_etag
         from .services.workspace_reads import fast_etag
         with transaction(engine) as db:
             actor = actor_for(request, db)
@@ -3060,7 +3089,7 @@ def create_app(settings: Settings | None = None, engine=None):
             if view != 'full':
                 tag_values += (view, revision, fingerprint)
             tag = revision_etag("workspace-fix-list-6", *tag_values)
-            cached = conditional_response(request, tag)
+            cached = conditional_json_headers(request, tag)
             if isinstance(cached, Response):
                 return cached
             response.headers.update(cached)
@@ -3120,7 +3149,7 @@ def create_app(settings: Settings | None = None, engine=None):
     def get_workspace_summary(workspace_id: str, request: Request, response: Response, group_version_id: s.ID | None = None,
                               view: Literal["full", "causes", "worker"] = "full"):
         from .services.rota_summary import workspace_cause_summary, workspace_summary
-        from .services.conditional_reads import conditional_response
+        from .services.conditional_reads import conditional_json_headers
         from .services.workspace_reads import summary_etag, worker_summary_etag
         with transaction(engine) as db:
             actor = actor_for(request, db)
@@ -3132,7 +3161,7 @@ def create_app(settings: Settings | None = None, engine=None):
             else:
                 full_view = 'causes' if view == 'causes' else 'full'
                 tag = summary_etag(db, actor, workspace, full_view, group_version_id)
-            cached = conditional_response(request, tag)
+            cached = conditional_json_headers(request, tag)
             if isinstance(cached, Response):
                 return cached
             response.headers.update(cached)
@@ -3406,10 +3435,10 @@ def create_app(settings: Settings | None = None, engine=None):
             require_role(actor, "coordinator", "approver", "programme_lead", "auditor")
             from .read_io import accepted_encodings
             from .serialization import cached_workspace_json_response, workspace_cache_key, workspace_json_response
-            from .services.conditional_reads import conditional_response
+            from .services.conditional_reads import conditional_json_headers
             from .services.workspace_reads import load_workspace_and_rule_map_etag
             workspace, tag, meta = load_workspace_and_rule_map_etag(db, actor, workspace_id)
-            cached = conditional_response(request, tag)
+            cached = conditional_json_headers(request, tag)
             if isinstance(cached, Response):
                 return cached
             cache_key = workspace_cache_key(db, actor, workspace.id, 'rule_map', tag)
@@ -3617,8 +3646,8 @@ def create_app(settings: Settings | None = None, engine=None):
                           shift_id: list[s.ID] = _edit_shift_id_query,
                           wire: Literal["full", "compact"] | None = None):
         """`part=edit`: of the same days, only what `shift_id` names, with the rota's outline (workspace_detail.edited)."""
-        from .serialization import _merge_vary, compact_shifts_payload
-        from .services.conditional_reads import conditional_json, conditional_response, revision_etag
+        from .serialization import compact_shifts_payload, fast_json_response
+        from .services.conditional_reads import conditional_json_headers, revision_etag
         from .services.workspace_reads import fast_etag, part_etag
         # An edit's sessions, findings and outline are drawn as one: they describe one committed state.
         one_state = query.part == 'edit' and engine.dialect.name == 'postgresql'
@@ -3636,21 +3665,15 @@ def create_app(settings: Settings | None = None, engine=None):
                 tag = part_etag(db, actor, workspace, query, settings)
             if wire_mode == 'compact':
                 tag = revision_etag("workspace-part-wire-compact", tag)
-            cached = conditional_response(request, tag)
+            extra_vary = "X-Shift-Wire" if query.part in ('shifts', 'edit') else None
+            cached = conditional_json_headers(request, tag, extra_vary=extra_vary)
             if isinstance(cached, Response):
-                if query.part in ('shifts', 'edit'):
-                    _merge_vary(cached.headers, "X-Shift-Wire")
                 return cached
-            response.headers.update(cached)
             body = (workspace_detail.edited(db, actor, workspace, query, settings, shift_id) if query.part == 'edit'
                     else workspace_detail.part(db, actor, workspace, query, settings))
             if wire_mode == 'compact':
                 body = compact_shifts_payload(body, field='items')
-            reply = conditional_json(
-                request, body, actor, tag=tag,
-                extra_vary="X-Shift-Wire" if query.part in ('shifts', 'edit') else None,
-            )
-            return reply
+            return fast_json_response(body, headers=cached)
 
     @app.get('/api/workspaces/{workspace_id}/baseline', response_model=s.WorkspaceBaselineResponse)
     def get_workspace_baseline(workspace_id: str, request: Request):
@@ -3754,8 +3777,8 @@ def create_app(settings: Settings | None = None, engine=None):
             db.info['_request_parents'] = {}
             actor = actor_for(request, db)
             workspace = require_read(db, actor, workspace_id)
-            from .serialization import _merge_vary, compact_shifts_payload
-            from .services.conditional_reads import conditional_json, conditional_response, revision_etag
+            from .serialization import compact_shifts_payload
+            from .services.conditional_reads import conditional_json, conditional_json_headers, revision_etag
             from .services.workspace_reads import fast_etag
             from .snapshots import fingerprints as read_fingerprints
             etag_meta = {}
@@ -3773,16 +3796,13 @@ def create_app(settings: Settings | None = None, engine=None):
                 tag = revision_etag("workspace-" + view, tag)
             if wire_mode == 'compact':
                 tag = revision_etag("workspace-wire-compact", tag)
-            cached = conditional_response(request, tag)
+            cached = conditional_json_headers(request, tag, extra_vary="X-Shift-Wire" if view != 'compact' else None)
             if isinstance(cached, Response):
-                if view != 'compact':
-                    _merge_vary(cached.headers, "X-Shift-Wire")
                 return cached
             if view == 'compact':
                 detail = workspace_detail.compact(db, actor, workspace, current=current_fingerprint,
                                                   review_progress=review_progress, etag_meta=etag_meta)
                 return conditional_json(request, s.WorkspaceCompactDetail.model_validate(detail), actor, tag=tag)
-            _merge_vary(cached, "X-Shift-Wire")
             from .read_io import accepted_encodings
             from .serialization import cached_workspace_json_response, workspace_cache_key
             cache_view = f"{view}:compact" if wire_mode == 'compact' else view
@@ -3957,7 +3977,7 @@ def create_app(settings: Settings | None = None, engine=None):
         # The rota as in force: days a later rota replaced it from are left out (the stored snapshot is unchanged).
         # Only the parts changed below are copied: the rest of the answer shares the stored snapshot, which no reader changes.
         data = {key: value for key, value in in_force_snapshot(db, publication).items()
-                if key not in {'fairness_qualification', 'staffing_role_bindings'}}
+                if key not in {'fairness_qualification', 'staffing_role_bindings', 'accounting_calendars'}}
         data['timezone'] = publication_zone(db, publication)
         from .services.former_staff import with_current_labels
         data = {**with_current_labels(db, data, data.get('people'))}
@@ -7079,6 +7099,7 @@ def create_app(settings: Settings | None = None, engine=None):
 
     agent_transport.register(app)
     agent_oauth.register(app, actor_for, admit_before_writer, peer_key)
+    timings = RequestTimings(settings.request_timing_socket, app.routes) if settings.request_timing_socket else None
     return app
 
 

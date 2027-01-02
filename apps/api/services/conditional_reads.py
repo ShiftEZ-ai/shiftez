@@ -41,11 +41,21 @@ def conditional_response(request, tag, *, cache_control="private, no-cache"):
     any large projection work.  The body hash helper below remains for projections whose
     stamp is not available until after their response has been built.
     """
-    headers = {"ETag": tag, "Cache-Control": cache_control}
+    return _conditional(request, {"ETag": tag, "Cache-Control": cache_control})
+
+
+def conditional_json_headers(request, tag, *, extra_vary=None):
+    """One semantic validator for gzip and identity, even before the body size is known."""
+    vary = f"Cookie, Accept-Encoding, {extra_vary}" if extra_vary else "Cookie, Accept-Encoding"
+    return _conditional(request, {"ETag": "W/" + tag.removeprefix("W/"),
+                                  "Cache-Control": "private, no-cache", "Vary": vary})
+
+
+def _conditional(request, headers):
+    opaque = headers["ETag"].removeprefix("W/")
     known = ",".join(request.headers.getlist("if-none-match"))
-    if known.strip() == "*" or any(part.strip().removeprefix("W/") == tag.removeprefix("W/")
-                                  for part in known.split(",")):
-        return Response(status_code=304, headers=headers)
+    if known.strip() == "*" or any(part.strip().removeprefix("W/") == opaque for part in known.split(",")):
+        return Response(status_code=304 if request.method in {"GET", "HEAD"} else 412, headers=headers)
     return headers
 
 
@@ -60,13 +70,9 @@ def conditional_json(request, value, actor, *, tag=None, extra_vary=None):
         digest = hashlib.sha256(json.dumps([actor.identity_id, actor.department_id, actor.person_id,
                                            sorted(actor.roles)], separators=(",", ":")).encode())
         digest.update(response.body)
-        # Weak validators identify the same JSON before middleware chooses gzip or identity encoding.
-        tag = 'W/"' + digest.hexdigest() + '"'
-    vary = f"Cookie, Accept-Encoding, {extra_vary}" if extra_vary else "Cookie, Accept-Encoding"
-    headers = {"ETag": tag, "Cache-Control": "private, no-cache", "Vary": vary}
-    known = ",".join(request.headers.getlist("if-none-match"))
-    if known.strip() == "*" or any(part.strip().removeprefix("W/") == tag.removeprefix("W/")
-                                  for part in known.split(",")):
-        return Response(status_code=304 if request.method in {"GET", "HEAD"} else 412, headers=headers)
+        tag = '"' + digest.hexdigest() + '"'
+    headers = conditional_json_headers(request, tag, extra_vary=extra_vary)
+    if isinstance(headers, Response):
+        return headers
     response.headers.update(headers)
     return response

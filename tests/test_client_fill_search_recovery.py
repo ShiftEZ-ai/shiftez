@@ -58,6 +58,26 @@ const names=()=>list().querySelectorAll('.wk-cand').map(c=>c.querySelector('stro
 PANEL = OPEN_PANEL + "await openPanel();"
 
 
+def test_announce_preserves_both_live_regions_and_checks_freshness_at_delivery(client_modules):
+    run(client_modules, r"""
+dom.announce('Problem');
+dom.announce('New range',true);
+await tick(30);
+const urgent=document.querySelector('#sr-live'),polite=document.querySelector('#sr-live-polite');
+assert.equal(urgent.getAttribute('aria-live'),'assertive');
+assert.equal(polite.getAttribute('aria-live'),'polite');
+assert.equal(urgent.textContent,'Problem');
+assert.equal(polite.textContent,'New range');
+let current=true;
+dom.announce('Current problem',false,()=>true);
+dom.announce('Outdated count',true,()=>current);
+current=false;
+await tick(30);
+assert.equal(urgent.textContent,'Current problem');
+assert.equal(polite.textContent,'');
+""")
+
+
 def test_rejected_page_cannot_be_searched_or_announced(client_modules):
     run(client_modules, PANEL + r"""
 await submitJob();await page(row('p1'));

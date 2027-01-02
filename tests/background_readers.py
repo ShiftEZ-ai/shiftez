@@ -32,6 +32,7 @@ READERS = {
     'main.oldest_queued_job': 'main loop',
     'main.check_admitted': 'main loop',
     'main.claim_pending': 'main loop',
+    'main._prepare_worker_policies': 'generation',
     'main.heartbeat': 'main loop',
     'metrics_server.refresh_worker_gauges': 'metrics scrape',
     'main.database_answers': 'email recovery',

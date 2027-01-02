@@ -11,6 +11,7 @@ from packages.domain import conditions, finding_causes, validation
 from packages.domain.conditions import EvaluationSnapshot, scope_matches_throughout
 from packages.domain.time import aware
 from packages.domain.validation_scope import bounded_assignment_scope
+from tests.fact_guard import snapshots_released
 from tests.golden_checks import place
 from tests.synthetic_departments import seed_synthetic
 from tests.test_validation_score_wave2_equivalence import _id, _rich_department
@@ -216,6 +217,16 @@ def test_copies_of_the_working_copy_start_without_its_answers():
         snapshot.view(locations={})
 
 
+def test_snapshot_guard_distinguishes_caller_owned_and_leaked_working_copies():
+    data, _ = varied_department()
+    caller = EvaluationSnapshot(data)
+    with snapshots_released():
+        assert validation.evaluate(caller)['findings']
+    with pytest.raises(AssertionError, match='1 new evaluation snapshot'), snapshots_released():
+        retained = EvaluationSnapshot(caller)
+    assert retained is not caller
+
+
 def test_facts_stay_fixed_and_everything_is_freed_when_the_check_returns(monkeypatch):
     data, _ = varied_department()
     data['_current_safety_scope_inputs'] = {'locations': data['locations']}
@@ -226,24 +237,22 @@ def test_facts_stay_fixed_and_everything_is_freed_when_the_check_returns(monkeyp
         if type(facts) is EvaluationSnapshot:
             owned.append(facts.fact_token == conditions._fact_token(facts))
         return original(cache, facts)
-    with monkeypatch.context() as patch:
-        for module in (conditions, validation):
-            patch.setattr(module, 'bound_fact_cache', checked)
-        validation.evaluate(data)
-    assert owned and all(owned)
 
     def left_over():
-        return [row for row in gc.get_objects() if type(row) is EvaluationSnapshot
-                or type(row) is dict and '_supervision_commitments' in row and row.get('people') is data['people']]
-    validation.evaluate(data)  # Imports and process-wide constants first.
-    gc.collect()
-    gc.disable()
-    try:
+        return [row for row in gc.get_objects()
+                if type(row) is dict and '_supervision_commitments' in row and row.get('people') is data['people']]
+
+    with snapshots_released():
+        with monkeypatch.context() as patch:
+            for module in (conditions, validation):
+                patch.setattr(module, 'bound_fact_cache', checked)
+            validation.evaluate(data)
+        assert owned and all(owned)
+        validation.evaluate(data)  # Imports and process-wide constants first.
+        gc.collect()
         assert not left_over()
         result = validation.evaluate(data)
         assert result['findings'] and not left_over()
-    finally:
-        gc.enable()
 
 
 def test_cause_explanations_share_the_answers_only_of_their_own_check():

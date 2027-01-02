@@ -84,6 +84,9 @@ def test_department_working_day_proration_preserves_exact_amounts_and_history(de
 
 
 @pytest.mark.cpu_budget
-def test_department_working_day_proration_cpu_budget(department_proration):
-    *_, measured = department_proration
+def test_department_working_day_proration_cpu_budget(department_proration, record_property):
+    _, _, checked, _, _, measured = department_proration
+    for name, value in measured.items():
+        record_property(name, value)
+    record_property('report_complete', int(checked['quota_report']['complete']))
     assert measured['cpu_seconds'] < python_budget(20), measured

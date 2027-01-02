@@ -105,7 +105,7 @@ def test_the_compiled_client_carries_no_comments_but_the_icons_attribution(clien
     tsc keeps a "/*!" comment only at the top of a module and with an empty line after it."""
     settings = json.loads((ROOT / "apps/web/tsconfig.json").read_text(encoding="utf-8"))
     assert settings["compilerOptions"]["removeComments"] is True
-    first = (client_modules / "wb_icons.js").read_text(encoding="utf-8").splitlines()[0]
+    first = (client_modules / "icons.js").read_text(encoding="utf-8").splitlines()[0]
     assert first.startswith("/*!") and "Lucide (LICENSE-lucide.txt)" in first
 
 

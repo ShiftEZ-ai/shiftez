@@ -5013,6 +5013,8 @@ def create_app(settings: Settings | None = None, engine=None):
             from packages.domain.worker_contract import JOB_STATES
             require(status is None or status in JOB_STATES, "SCHEMA_INVALID", "Unknown job status", 422)
             operator_only = not actor.permits("coordinator", "approver")
+            list_generations = actor.permits("coordinator", "operator")
+            track_supersessions = not operator_only and list_generations and status in (None, 'succeeded')
             workspace = scoped(db, m.Workspace, workspace_id, actor, options=(
                 defer(m.Workspace.validation), defer(m.Workspace.review_snapshot))) if workspace_id else None
             from .services.conditional_reads import conditional_response, revision_etag
@@ -5033,16 +5035,20 @@ def create_app(settings: Settings | None = None, engine=None):
             history_filters = [m.Job.department_id == actor.department_id, m.Job.kind != SEQUENCE_KIND,
                 or_(m.Job.kind.not_in(['merge_preview', 'merge_apply']), m.Job.requested_by == actor.identity_id),
                 *([m.Job.kind.not_in(['catalogue_proof', 'swap_audience'])] if workspace_id else []),
-                *([m.Job.kind.in_(['feasibility', 'catalogue_proof'])] if not actor.permits("coordinator", "operator") else []),
+                *([m.Job.kind.in_(['feasibility', 'catalogue_proof'])] if not list_generations else []),
                 *([m.Job.workspace_id == workspace_id] if workspace_id else []),
                 # SW3-D-24: Operations opens the jobs in one state (its failed or cancelled count), newest first.
                 *([job_status == status] if status else [])]
             conditional = not operator_only and reuse_stamp
+            # A run can supersede only runs in its own workspace, even across pages and statuses.
+            history_workspace = workspace.id if workspace and track_supersessions else None
             stamp = job_stamp(db, department_id=actor.department_id, now=now,
-                              history=(history_filters, offset, limit) if conditional else None)
+                              history=(history_filters, offset, limit) if conditional else None,
+                              include_supersessions=track_supersessions, supersession_workspace_id=history_workspace)
             if conditional:
                 stamp, visibility, run_rotas = stamp
-            tag = revision_etag("jobs-list", actor.department_id, actor.identity_id, actor.person_id,
+            tag = revision_etag("jobs-workspace-history" if history_workspace else "jobs-list",
+                                actor.department_id, actor.identity_id, actor.person_id,
                                 sorted(actor.roles), workspace_id, status, limit, offset,
                                 (workspace.revision, workspace.status) if workspace else None,
                                 (department.revision, organisation.revision, organisation.input_revision,

@@ -75,11 +75,12 @@ def test_jobs_history_keeps_the_latest_hundred_runs_without_loading_proposals(h)
             func.count().filter(expired_validation(db))).where(
                 m.Job.department_id == h.seed['department_id'])).one()
     me = h.get('coordinator', '/api/me')
-    expected_tag = revision_etag('jobs-list', h.seed['department_id'], h.seed['identities']['coordinator'],
+    expected_tag = revision_etag('jobs-workspace-history', h.seed['department_id'], h.seed['identities']['coordinator'],
         me['person_id'], me['roles'], workspace['id'], None, 100, 0,
         (workspace['revision'], workspace['status']),
         (department.revision, organisation.revision, organisation.input_revision,
-         organisation.availability_revision, h.settings.generation_engine, build()['release'], tuple(stamp)))
+         # All 105 runs still lack supersession records, including the five outside this page.
+         organisation.availability_revision, h.settings.generation_engine, build()['release'], (*stamp, 105)))
     with transaction(h.app.state.engine) as db:
         actor = SimpleNamespace(department_id=department.id, organisation_id=organisation.id)
         currency = currency_stamp(db, actor, {workspace['id']})

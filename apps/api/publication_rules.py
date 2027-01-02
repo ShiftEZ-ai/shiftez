@@ -41,7 +41,7 @@ DEFINITION = frozenset('''
     balance_weight balance_window balance_window_days block_when_mandatory_cover_affected
     mandatory_cover_block_scope calendar_entry_id
     capability_ids catalogue_id catalogue_version category_id category_ids chain_rotations combinations companion_count
-    comparison conditions continuity count count_scope credit_conditions credit_minimum_others days destination_line_id
+    comparison conditions continuity count count_scope credit_conditions credit_minimum_others date_set_id days destination_line_id
     distribution distribution_period effective_on end_time ends_on exception_allowed exclude_fixed_schedule
     exclude_from_workload_targets field first_trainee_places from_days_before from_location_id from_start from_type_id
     from_type_ids group_by groups history_length history_unit holder hours id include_overtime kind lead_hash lead_only
@@ -51,7 +51,7 @@ DEFINITION = frozenset('''
     overtime_extension_days overtime_only overtime_pins overtime_priority pairing participation partners per_person
     period period_days period_months person_amounts person_id person_ids policy_id precedence_partition primitive_kind
     priority priority_groups programme_id prorate_department_days prorate_partial_windows proration_basis
-    proration_bounds proration_weekdays protected_side reference_days repeat replaces_id required_policy_ids rest_days
+    proration_bounds proration_weekdays protected_side reference_days relief_date_set_id repeat replaces_id required_policy_ids rest_days
     revision role_equivalence_policies rotation_type_id rounding rule run_days
     same_supervisor
     schema_version scope seeded_line_ids

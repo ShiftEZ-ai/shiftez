@@ -5,7 +5,7 @@ import {el,icon,nameByShown,plural,formatDate,LEGEND_ORDER,type Legend} from './
 import {describePerson} from './person_label.js';
 import {issueGlyph} from './issue_marker.js';
 import {scheduleFacts,troubleWords,type ScheduleFacts,type SessionFacts} from './schedule_facts.js';
-import {wbIcon} from './wb_icons.js';
+import {wbIcon} from './icons.js';
 import {lockMark,waitMark,type WeekHooks} from './planner_week.js';
 export {waitMark};
 import {findingsNow,waitSays,outsideWords} from './planner_logic.js';

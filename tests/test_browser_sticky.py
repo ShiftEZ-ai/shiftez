@@ -52,7 +52,7 @@ def settle_sticky(page):
 class Sticky:
     """The overflow sweep's guard interface (check(state)) with the sticky checks."""
     def __init__(self, page, role, widths=(1440, 1280)):
-        self.page, self.role, self.widths, self.found = page, role, widths, {}
+        self.page, self.role, self.widths, self.found, self.measured = page, role, widths, {}, 0
 
     def check(self, state, widths=None, height=900, schemes=('light', 'dark'), also=None):
         """`also(page)`: more findings [{kind, where, detail}] in each state (the docked-panel sweep's head checks)."""
@@ -63,6 +63,7 @@ class Sticky:
             for scheme in schemes:
                 page.emulate_media(color_scheme=scheme)
                 settle_sticky(page)
+                self.measured += 1
                 for f in page.evaluate(GUARD, {'allow': list(ALLOW)}) + (also(page) if also else []):
                     self.found.setdefault((state, f['kind'], f['where'], f['detail']), []).append(f'{width}{scheme[0]}')
                 if os.getenv('STICKY_SHOTS') and scheme == 'light':
@@ -73,6 +74,7 @@ class Sticky:
         settle_sticky(page)
 
     def done(self):
+        assert self.measured, 'nothing was measured'
         lines = [f'{self.role} | {state} | {kind} | {where} | {detail} | at {",".join(at)}' for (state, kind, where, detail), at in self.found.items()]
         if os.getenv('STICKY_REPORT'):
             with open(os.environ['STICKY_REPORT'], 'a', encoding='utf-8') as out:

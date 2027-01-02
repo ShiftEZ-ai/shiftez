@@ -4,7 +4,7 @@ import {el,menu,menuSource,openerOf,panelSearch,popover,popup,refreshMenu,return
 import {searchOptionControls} from './table_view.js';
 import {observeSize} from './loading.js';
 import type {Conditions} from './generated.js';
-import {wbIcon,type WbIcon} from './wb_icons.js';
+import {wbIcon,type WbIcon} from './icons.js';
 import {attempt,iconPicker,segmentRow,tiles,toggleRow,wbButton,wbIconButton} from './wb_controls.js';
 import {setLayout,scheduleDefaults,type ScheduleView,type ViewMeta} from './wb_view.js';
 import {STATUS_FILTERS,WB_DIMS} from './wb_dim_defs.js';
@@ -12,16 +12,17 @@ import {copyLink,daysHidden,filterWords,layoutsFor,onSettings,openSettings,QUICK
 import type {TabStyle,ViewStore} from './wb_store.js';
 
 /** What the tab bar's parts measure, and the width it last had. */
-let parts:{key:string;tabs:number[];gap:number;more:number;beside:number;sure:boolean}|null=null,lastRoom=0;
+let parts:{key:string;tabs:number[];dots:boolean[];dotWidth:number;maxWidth:number;gap:number;more:number;beside:number;sure:boolean}|null=null,lastRoom=0;
 /** The tabs. */
 export function viewTabs(store:ViewStore<any>,o:{planner?:boolean}={}):HTMLElement{
   const bar=el('div',{class:'wb-tabs'}),list=tabStrip('Views','wb-tab-list','manual');
   const more=wbIconButton('All views','ellipsis',()=>allViews(),{attrs:popup('menu')}),add=wbIconButton('New view','plus',()=>newView(),{attrs:popup('dialog')});
   const failed=el('span',{class:'wb-failed',role:'status'});
   bar.append(list,more,add,failed);
-  let held='';
+  let held='',lastStruct='';const fonts=document.fonts,refit=()=>fit();
+  const stateOf=(m:ViewMeta,dirty:boolean)=>[m.scope==='personal'&&!m.builtin?'only you':'',m.locked?'locked':'',m.changed?'changed by someone else':'',m.gone?'deleted by someone else':'',dirty&&!m.gone?'not saved':''].filter(Boolean).join(', ');
   const tabOf=(m:ViewMeta)=>{const on=m.id===store.meta.id,style:TabStyle=store.tabStyle,dirty=on?store.dirty:store.isDirty(m.id);
-    const state=[m.scope==='personal'&&!m.builtin?'only you':'',m.locked?'locked':'',m.changed?'changed by someone else':'',m.gone?'deleted by someone else':'',dirty&&!m.gone?'not saved':''].filter(Boolean).join(', ');
+    const state=stateOf(m,dirty);
     // The open tab always shows its name; the others can be icons alone, named by their tip.
     const b=el('button',{type:'button',class:'wb-tab',role:'tab','aria-selected':String(on),'data-tab':m.id,'data-focus-key':'wb:tab:'+m.id,draggable:'true',...(style==='icon'&&!on?{'aria-label':m.name}:{}),...(style==='icon'&&!on||state?{'data-tip':[m.name,state].filter(Boolean).join(' · ')}:{}),...(on?popup('dialog'):{}),'aria-keyshortcuts':'Alt+ArrowLeft Alt+ArrowRight'},
       style!=='text'||on?wbIcon(m.icon):null,style==='icon'&&!on?null:el('span',{class:'truncate'},m.name),m.locked?wbIcon('lock',12):null,
@@ -32,27 +33,65 @@ export function viewTabs(store:ViewStore<any>,o:{planner?:boolean}={}):HTMLEleme
     b.addEventListener('dragover',e=>{if(!held||held===m.id)return;e.preventDefault();b.classList.add('over');});b.addEventListener('dragleave',()=>b.classList.remove('over'));
     b.addEventListener('drop',e=>{if(!held)return;e.preventDefault();const ids=store.tabs.map(t=>t.id),down=ids.indexOf(held)<ids.indexOf(m.id);store.move(held,down?ids[ids.indexOf(m.id)+1]||'':m.id);});
     return b;};
+  /** Update only dirty dot, sr-only state and tip in place when the tab set and selection did not change. */
+  const patchTabState=(b:HTMLElement,m:ViewMeta,on:boolean,style:TabStyle)=>{
+    const dirty=on?store.dirty:store.isDirty(m.id),state=stateOf(m,dirty);
+    const tip=style==='icon'&&!on||state?[m.name,state].filter(Boolean).join(' · '):'';
+    if(tip){if(b.dataset.tip!==tip)b.dataset.tip=tip;}else if('tip' in b.dataset)delete b.dataset.tip;
+    const wantWarn=!!(m.changed||m.gone),wantDot=wantWarn||dirty,dot=b.querySelector<HTMLElement>(':scope>.wb-dot');
+    const sr=b.querySelector<HTMLElement>(':scope>.sr-only'),chev=on?b.lastElementChild:null;
+    if(wantDot){
+      if(!dot){const d=el('i',{class:wantWarn?'wb-dot warn':'wb-dot','aria-hidden':'true'});if(sr)sr.before(d);else if(chev&&chev.tagName==='svg')chev.before(d);else b.append(d);}
+      else dot.classList.toggle('warn',wantWarn);
+    }else dot?.remove();
+    const wantSr=state?', '+state:'';
+    if(wantSr){
+      if(!sr){const s=el('span',{class:'sr-only'},wantSr);if(chev&&chev.tagName==='svg')chev.before(s);else b.append(s);}
+      else if(sr.textContent!==wantSr)sr.textContent=wantSr;
+    }else sr?.remove();
+  };
   const shift=(id:string,by:-1|1)=>{const ids=store.tabs.map(t=>t.id),i=ids.indexOf(id),to=i+by;if(to<0||to>=ids.length)return;store.move(id,by<0?ids[to]:ids[to+1]||'');list.querySelector<HTMLElement>(`[data-tab="${CSS.escape(id)}"]`)?.focus();};
-  const draw=()=>{const had=(document.activeElement as HTMLElement|null)?.closest('.wb-tab')&&bar.contains(document.activeElement)?(document.activeElement as HTMLElement).dataset.tab:'';
-    list.replaceChildren(...store.tabs.map(tabOf));
-    const error=store.error;failed.replaceChildren(...(error?[wbIcon('triangle-alert',14),'Saved views unavailable',wbButton('Retry',null,()=>attempt(()=>store.refresh()),{kind:'link'})]:[]));failed.hidden=!error;
+  const draw=()=>{
+    const tabs=store.tabs,style=store.tabStyle,error=store.error;
+    const struct=JSON.stringify([style,store.meta.id,!!error,tabs.map(m=>[m.id,m.name,m.icon,m.locked,m.changed,m.gone,m.scope,m.builtin])]);
+    if(struct===lastStruct&&list.children.length===tabs.length){
+      tabs.forEach((m,i)=>patchTabState(list.children[i] as HTMLElement,m,m.id===store.meta.id,style));
+      fit();refreshMenu(bar);return;
+    }
+    lastStruct=struct;
+    const had=(document.activeElement as HTMLElement|null)?.closest('.wb-tab')&&bar.contains(document.activeElement)?(document.activeElement as HTMLElement).dataset.tab:'';
+    list.replaceChildren(...tabs.map(tabOf));
+    failed.replaceChildren(...(error?[wbIcon('triangle-alert',14),'Saved views unavailable',wbButton('Retry',null,()=>attempt(()=>store.refresh()),{kind:'link'})]:[]));failed.hidden=!error;
     if(had)list.querySelector<HTMLElement>(`[data-tab="${CSS.escape(had)}"]`)?.focus();fit();refreshMenu(bar);};
   /** Tabs with no room are in All views: from the end, never the open one, which is cut only when it
    *  has no room on its own. All views is always there: a colleague may have shared one since. The page draws this bar again with each
-   *  change, so what its parts measure is kept for as long as the same tabs are shown. */
+   *  change, so what its parts measure is kept for as long as the same tabs are shown, or until the font they are drawn in
+   *  has arrived. */
   function fit(room=lastRoom){const tabs=[...list.children] as HTMLElement[];
-    const key=[...tabs.map(t=>`${t.dataset.tab}|${t.getAttribute('aria-selected')}|${t.textContent}|${t.className}`),failed.hidden,failed.textContent].join('\n');
-    if(parts?.key!==key){
+    const key=lastStruct;
+    const dotsNow=tabs.map(t=>!!t.querySelector(':scope>.wb-dot'));
+    if(parts?.key!==key||!parts.sure&&fonts?.status!=='loading'){
       if(!bar.isConnected)return;
       for(const t of tabs)t.hidden=false;list.classList.remove('tight');
-      const wide=(n:Element)=>n.getBoundingClientRect().width,step=(a?:Element,b?:Element)=>a&&b?Math.max(0,b.getBoundingClientRect().left-a.getBoundingClientRect().right):0;
-      const outer=step(list,more),beside=([...bar.children] as HTMLElement[]).filter(n=>n!==list&&n!==more&&!n.hidden);
-      parts={key,tabs:tabs.map(wide),gap:step(tabs[0],tabs[1]),more:wide(more)+outer,beside:beside.reduce((n,x)=>n+wide(x)+outer,0),sure:document.fonts?.status!=='loading'};room=wide(bar);}
+      // Measure the CSS dot and gap with the tabs once. Changing the dirty state can then fit either direction
+      // without reading geometry after the search has updated the list.
+      const probe=el('i',{class:'wb-dot','aria-hidden':'true'});bar.append(probe);
+      const css=getComputedStyle(tabs[0]||list),dotWidth=probe.getBoundingClientRect().width+(parseFloat(css.columnGap)||0);
+      const maxWidth=parseFloat(css.maxWidth)||Infinity;
+      const wide=(n:Element)=>n.getBoundingClientRect().width;
+      const step=(a?:Element,b?:Element)=>{if(!a||!b)return 0;const x=a.getBoundingClientRect(),y=b.getBoundingClientRect();
+        return Math.max(0,y.left-x.right,x.left-y.right);};
+      const outer=step(list,more),beside=([...bar.children] as HTMLElement[]).filter(n=>n!==list&&n!==more&&n!==probe&&!n.hidden);
+      parts={key,tabs:tabs.map(wide),dots:dotsNow,dotWidth,maxWidth,gap:step(tabs[0],tabs[1]),more:wide(more)+outer,beside:beside.reduce((n,x)=>n+wide(x)+outer,0),sure:fonts?.status!=='loading'};
+      room=wide(bar);probe.remove();}
     if(!room)return;lastRoom=room;
-    const {gap}=parts!,free=room-parts!.beside;let used=parts!.tabs.reduce((n,w)=>n+w+gap,-gap);
+    const {gap,dots}=parts!,free=room-parts!.beside;
+    const widthOf=(i:number)=>{const {tabs:widths,dotWidth,maxWidth}=parts!;
+      return widths[i]>=maxWidth?maxWidth:Math.min(maxWidth,widths[i]+(Number(dotsNow[i])-Number(dots[i]))*dotWidth);};
+    let used=tabs.reduce((n,_,i)=>n+widthOf(i)+gap,-gap);
     const left=free-parts!.more;
-    for(let i=tabs.length-1;i>=0;i--){const shut=used>left&&tabs[i].getAttribute('aria-selected')!=='true';tabs[i].hidden=shut;if(shut)used-=parts!.tabs[i]+gap;}
-    list.classList.toggle('tight',used>left);if(!parts!.sure)parts=null;}
+    for(let i=tabs.length-1;i>=0;i--){const shut=used>left&&tabs[i].getAttribute('aria-selected')!=='true';if(tabs[i].hidden!==shut)tabs[i].hidden=shut;if(shut)used-=widthOf(i)+gap;}
+    list.classList.toggle('tight',used>left);}
 
   /** The views as they are now: the open menu is read again with the tabs, and stays open when the page redraws the bar. */
   const entries=(_more:HTMLElement,close:()=>void):MenuEntry[]=>{
@@ -97,7 +136,8 @@ export function viewTabs(store:ViewStore<any>,o:{planner?:boolean}={}):HTMLEleme
     };
     draw();},{label:'View'});}
   let was=store.dirty;const off=store.on(what=>{if(what==='tabs'||store.dirty!==was)draw();was=store.dirty;}),stop=observeSize(bar,(_bar,size)=>fit(size.width));
-  untilLeft(bar,()=>{off();stop();});
+  fonts?.addEventListener?.('loadingdone',refit);
+  untilLeft(bar,()=>{off();stop();fonts?.removeEventListener?.('loadingdone',refit);});
   draw();return bar;
 }
 /** Everything that hides something, off. */
@@ -118,30 +158,56 @@ export function viewTools(store:ViewStore<any>,host:ToolsHost):HTMLElement{
   const box=el('div',{class:'wb-search'},...(options?.nodes||[wbIcon('search')]),input);
   const tool=(page:string,label:string,glyph:WbIcon)=>{const words=el('span',{class:'truncate'}),b=el('button',{type:'button',class:'wb-ib wb-tool','data-page':page,'data-focus-key':'wb:tool:'+page},wbIcon(glyph),words);
     b.addEventListener('click',()=>openSettings(store,settingsPage(store)===page?'':page));
-    return {b,say:(value:string,on:boolean)=>{words.textContent=on?value:'';words.hidden=!on;b.classList.toggle('on',on);const name=value?`${label}: ${value}`:label;b.setAttribute('aria-label',name);b.dataset.tip=name;b.setAttribute('aria-expanded',String(settingsPage(store)===page));}};};
+    let last='';
+    return {b,say:(value:string,on:boolean)=>{const exp=String(settingsPage(store)===page),sig=`${on?1:0}|${exp}|${value}`;if(sig===last)return;last=sig;
+      words.textContent=on?value:'';words.hidden=!on;b.classList.toggle('on',on);const name=value?`${label}: ${value}`:label;b.setAttribute('aria-label',name);b.dataset.tip=name;b.setAttribute('aria-expanded',exp);}};};
   const filter=tool('filter','Filter','filter'),group=tool('group','Group','layers'),sort=tool('sort','Sort','arrow-up-down'),main=tool('main','View settings','sliders-horizontal');
   // Staff have nothing to filter by.
   bar.append(save,box,...(store.page==='rules'||host.planner||host.fields().length?[filter.b]:[]),group.b,sort.b,main.b);
+  let lastSaveSig='';
   const sync=()=>{const v=store.view,off=host.search.off?.()||'',m=store.meta,schedule='status' in v,search=pendingSearch.get(store)??v.search;
-    if(document.activeElement!==input)input.value=search;input.disabled=!!off;input.placeholder=off||host.search.placeholder||'Search';box.classList.toggle('on',!!search);options?.sync();
-    const said=filterWords(store,host.fields(),host.groupWords);filter.say(said,!!said);
+    if(document.activeElement!==input&&input.value!==search)input.value=search;
+    const disabled=!!off,ph=off||host.search.placeholder||'Search';
+    if(input.disabled!==disabled)input.disabled=disabled;if(input.placeholder!==ph)input.placeholder=ph;
+    box.classList.toggle('on',!!search);options?.sync();
+    // Only read collection filter fields when the view actually has condition rules to label.
+    const hasFilter=!!v.filter?.conditions?.length;
+    const said=filterWords(store,hasFilter?host.fields():[],host.groupWords);filter.say(said,!!said);
     const g=v.group==='none'?'':schedule?WB_DIMS.find(d=>d.key===v.group)?.label||'':rulesGroupName(v);
-    group.say(g,false);sort.say(v.sort.length?sortName(v.sort[0].key):'',v.sort.length>0);main.say('',false);sort.b.hidden=!schedule&&v.mode!=='rules';  // what to settle has one order
-    const at=save.contains(document.activeElement);
-    save.replaceChildren(...(store.dirty?[...(m.gone?[]:[wbIconButton('Undo changes to this view','rotate-ccw',()=>store.discard())]),
-      m.canEdit&&!m.changed&&!m.locked?wbButton(m.scope==='department'&&!m.builtin&&!m.gone?'Save for everyone':'Save',null,()=>store.save(),{kind:'primary'}):wbButton('Save as new',null,()=>saveAs(store),{kind:'primary'})]:[]));
-    if(at&&!save.contains(document.activeElement))returnFocus(openerOf(save.querySelector('button')||main.b));};
+    group.say(g,false);sort.say(v.sort.length?sortName(v.sort[0].key):'',v.sort.length>0);main.say('',false);
+    const hideSort=!schedule&&v.mode!=='rules';if(sort.b.hidden!==hideSort)sort.b.hidden=hideSort;  // what to settle has one order
+    const saveSig=store.dirty?`${m.gone?1:0}|${m.canEdit?1:0}|${m.changed?1:0}|${m.locked?1:0}|${m.scope}|${m.builtin?1:0}`:'';
+    if(saveSig!==lastSaveSig){
+      lastSaveSig=saveSig;
+      const at=save.contains(document.activeElement);
+      save.replaceChildren(...(store.dirty?[...(m.gone?[]:[wbIconButton('Undo changes to this view','rotate-ccw',()=>store.discard())]),
+        m.canEdit&&!m.changed&&!m.locked?wbButton(m.scope==='department'&&!m.builtin&&!m.gone?'Save for everyone':'Save',null,()=>store.save(),{kind:'primary'}):wbButton('Save as new',null,()=>saveAs(store),{kind:'primary'})]:[]));
+      if(at&&!save.contains(document.activeElement))returnFocus(openerOf(save.querySelector('button')||main.b));
+    }};
   const off=store.on(sync),offLeaving=store.leaving(send),offPanel=onSettings(store,sync);untilLeft(bar,()=>{off();offLeaving();offPanel();});
   sync();return bar;
 }
 /** What is hidden, in words, and the way to show it: never a list that only looks short. */
 export function filteredStrip(store:ViewStore<any>,host:ToolsHost):HTMLElement{
   const strip=el('div',{class:'wb-strip',role:'status'});
-  const draw=()=>{const v=store.view,{shown,of,noun}=host.counts(),fields=host.fields();
+  let searchCountNode:HTMLElement|null=null,searchChipBtn:HTMLElement|null=null,searchChipText:HTMLElement|null=null,lastMode='';
+  const draw=()=>{const v=store.view,{shown,of,noun}=host.counts(),countWords=`${shown} of ${of} ${of===1?noun[0]:noun[1]}`;
+    const hasFilter=!!v.filter?.conditions?.length;
+    const onlySearch=!!v.search&&!(v.status?.length)&&!(v.quick?.length)&&!hasFilter&&!v.hiddenGroups.length&&!v.layers?.mine&&!v.weekdays&&!v.window;
+    // Fast in-place update while typing in search with no other active filters: avoids tearing down and rebuilding the strip on every letter.
+    if(onlySearch&&lastMode==='search-only'&&searchCountNode&&searchChipBtn&&searchChipText&&searchChipBtn.isConnected){
+      const text=`Search: ${v.search}`;
+      if(searchCountNode.textContent!==countWords)searchCountNode.textContent=countWords;
+      if(searchChipText.textContent!==text){searchChipText.textContent=text;searchChipBtn.setAttribute('aria-label',`Remove ${text}`);searchChipBtn.dataset.focusKey='wb:strip:'+text;}
+      if(strip.hidden)strip.hidden=false;
+      return;
+    }
+    const fields=hasFilter?host.fields():[];
     // What was pressed is gone: the next one has the keyboard, or Filter when nothing is hidden any more.
     const show=(edit:(x:any)=>void)=>()=>{const at=[...strip.querySelectorAll('button')].indexOf(document.activeElement as HTMLButtonElement);store.change(edit,{showing:true});draw();
-      if(at>=0)returnFocus(openerOf(strip.querySelectorAll('button')[Math.min(at,Math.max(strip.querySelectorAll('.wb-chip').length-1,0))]||document.querySelector<HTMLElement>('.wb-tools [data-page=filter]')));},chips:HTMLElement[]=[],chip=(text:string,remove:()=>void)=>{const b=el('button',{type:'button',class:'wb-chip on','aria-label':`Remove ${text}`,'data-focus-key':'wb:strip:'+text},el('span',{class:'truncate'},text),wbIcon('x',12));b.addEventListener('click',remove);chips.push(b);};
-    if(v.search)chip(`Search: ${v.search}`,show(x=>{x.search='';x.searchOptions=null;}));
+      if(at>=0)returnFocus(openerOf(strip.querySelectorAll('button')[Math.min(at,Math.max(strip.querySelectorAll('.wb-chip').length-1,0))]||document.querySelector<HTMLElement>('.wb-tools [data-page=filter]')));},chips:HTMLElement[]=[],chip=(text:string,remove:()=>void)=>{const span=el('span',{class:'truncate'},text),b=el('button',{type:'button',class:'wb-chip on','aria-label':`Remove ${text}`,'data-focus-key':'wb:strip:'+text},span,wbIcon('x',12));b.addEventListener('click',remove);chips.push(b);return {b,span};};
+    searchCountNode=null;searchChipBtn=null;searchChipText=null;
+    if(v.search){const c=chip(`Search: ${v.search}`,show(x=>{x.search='';x.searchOptions=null;}));if(onlySearch){searchChipBtn=c.b;searchChipText=c.span;}}
     for(const s of v.status||[])chip(STATUS_FILTERS.find(x=>x.key===s)!.name,show(x=>{x.status=x.status.filter((y:string)=>y!==s);}));
     for(const s of v.quick||[])chip(QUICK_RULES.find(x=>x.key===s)!.name,show(x=>{x.quick=x.quick.filter((y:string)=>y!==s);}));
     const all=v.filter?.conditions||[],each=v.filter?.match!=='any'||all.length<2,words=(tree:Conditions)=>treeWords(tree,fields,host.groupWords);
@@ -150,6 +216,12 @@ export function filteredStrip(store:ViewStore<any>,host:ToolsHost):HTMLElement{
     if(v.hiddenGroups.length)chip(v.hiddenGroups.length===1?'1 group hidden':`${v.hiddenGroups.length} groups hidden`,show(x=>{x.hiddenGroups=[];}));
     if(v.layers?.mine)chip('Only my duties',show(x=>{x.layers.mine=false;}));
     if(v.weekdays)chip(`Without ${daysHidden(v)}`,show(x=>{x.weekdays=null;}));if(v.window)chip(`${v.window.start}–${v.window.end}`,show(x=>{x.window=null;}));
-    strip.hidden=!chips.length;strip.replaceChildren(...(chips.length?[el('span',{class:'wb-strip-count'},`${shown} of ${of} ${of===1?noun[0]:noun[1]}`),...chips,wbButton('Show all',null,show(unhide),{kind:'link'})]:[]));};
+    const nextMode=!chips.length?'empty':onlySearch?'search-only':'other';
+    if(nextMode==='empty'&&lastMode==='empty'){if(!strip.hidden)strip.hidden=true;return;}
+    lastMode=nextMode;
+    strip.hidden=!chips.length;
+    if(!chips.length){strip.replaceChildren();return;}
+    searchCountNode=el('span',{class:'wb-strip-count'},countWords);
+    strip.replaceChildren(searchCountNode,...chips,wbButton('Show all',null,show(unhide),{kind:'link'}));};
   draw();return Object.assign(strip,{refresh:draw});
 }

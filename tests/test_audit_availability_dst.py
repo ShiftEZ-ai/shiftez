@@ -270,9 +270,11 @@ def test_leave_disclosure_excludes_an_occurrence_after_the_finding(h, weekly_pat
             kind="recorded_leave", leave_type="Synthetic leave", private_reason="Synthetic absence",
             recorded_by=h.seed["identities"]["coordinator"]))
     finding = {"code": "UNAVAILABLE", "person_id": h.seed["people"][1], "start": start.isoformat(), "end": end.isoformat()}
+    before = finding.copy()
     with transaction(h.app.state.engine) as db:
-        assert disclose_leave(db, actor, finding) is finding
-    assert finding["leave"] == {"type": "Synthetic leave", "starts_on": "2027-03-13", "ends_on": "2027-03-13"}
+        result = disclose_leave(db, actor, finding)
+    assert finding == before
+    assert result == {**before, "leave": {"type": "Synthetic leave", "starts_on": "2027-03-13", "ends_on": "2027-03-13"}}
 
 
 def test_a_records_whole_day_dates_clip_a_span_at_local_midnight():

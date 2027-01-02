@@ -111,7 +111,11 @@ export function refreshAfterDraftSave(form:HTMLFormElement,ctx:Context){
   refreshAfterSave(form,ctx,'Draft saved. Could not refresh the rota. ');
 }
 
-function holdDraftSubmit(form:HTMLFormElement,reason:string){
+export function draftImpactSection(form:HTMLFormElement,calculate:HTMLButtonElement,output:HTMLElement){
+  form.append(el('section',{class:'span-2 form-section'},el('h3',{},'What this changes'),calculate,output));
+}
+
+export function holdDraftSubmit(form:HTMLFormElement,reason:string){
   const submit=form.querySelector('.form-footer')?.querySelector<HTMLButtonElement>('button.primary');
   form.dataset.submitReason=reason;
   if(submit&&!submit.hasAttribute('aria-busy'))disabledWhy(submit,reason,[],undefined,true);
@@ -614,7 +618,7 @@ export function draftImpact(form:HTMLFormElement,ctx:Context,read:(comparingRefu
       hostDialog?.removeEventListener('close',onDialogClose);
     }
   };
-  form.append(el('section',{class:'span-2 form-section'},el('h3',{},'What this changes'),calculate,output));
+  draftImpactSection(form,calculate,output);
   return async()=>{
     // D-077: a draft edit saves on one press. The preview is optional: the server refuses what it will not admit, keeps
     // the rest as findings that block submission, and the edit is undoable. A preview on screen for exactly these values

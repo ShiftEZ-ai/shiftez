@@ -912,9 +912,19 @@
     "sha256": "7e136286fe541624e7b1629a6c38c250474e6e8ecad2cbaaf0637a6f9b1616e9",
     "review": "Adds separate empty installation and tenant settings tables with forced row security. A unique index on organisation and floor id supports the composite tenant foreign key. Existing rows are unchanged. Forward recovery retains both tables and the index."
   },
+  "0200_training_years": {
+    "class": "additive",
+    "review": "Adds a display-only period list with an empty default for existing memberships and older writers. Previous readers ignore the new column.",
+    "sha256": "0d1f25133b5d1b4620b7c9c667415a11a76063ef5d3ec6a2a3afd3a29dce3965"
+  },
   "0210_organisation_closure": {
     "class": "destructive",
-    "sha256": "e775a664722c81a772552625f257da406a8bcb0facd404b4c1c3f2b2d5d07dd8",
+    "sha256": "dd5219b7ceefaefe19dfd7befa97775a276f03e7bc5ab6836c0bd1c34afb90e8",
     "review": "Adds forward-only organisation closure state, the nullable export artifact and append-only closure evidence. No existing rows are rewritten and no migration-time purge runs. Purge and retention expiry are disabled pending legal hold integration."
+  },
+  "0228_series_selection": {
+    "class": "additive",
+    "sha256": "e08ac4492d9ed6c49b537096ba0c76ae85691f59c69b7e4833bc2dd5447fb17b",
+    "review": "Adds a nullable JSON field to workspaces. Existing drafts retain unknown selection history and previous writers can omit the field."
   }
 }

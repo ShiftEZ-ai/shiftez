@@ -7,15 +7,21 @@ Golden clinics also report single-sample navigation and assignment times to visi
 These observations have no pass/fail time budget."""
 import json
 from statistics import median
+from time import perf_counter
 
 import pytest
 from playwright.sync_api import expect
+from sqlalchemy import select
 
+from apps.api import models as m
+from apps.api.db import transaction
+from apps.api.services.job_slots import CHECK_KINDS, INTERACTIVE_KINDS
+from apps.worker.main import heartbeat, process_one
 from scripts.golden_department import day
 
 from .browser_seed import storage_state
 from .synthetic_departments import seed_synthetic
-from .test_browser import PAGE_LOAD_MS, browser, live_server, loaded_page, new_context, open_app, reads_settled, sign_in  # noqa: F401
+from .test_browser import PAGE_LOAD_MS, browser, live_server, loaded_page, new_context, open_app, reads_settled, sign_in, wait_until  # noqa: F401
 from .test_browser_frontend_budget import department  # noqa: F401 -- a fixture
 from .test_browser_rule_catalogue import flag
 from .test_browser_schedule import checked
@@ -114,9 +120,51 @@ WATCH_DOM = """(selector, click = true) => {
     const resources = new PerformanceObserver(list => entries.push(...list.getEntries()));
     resources.observe({type: 'resource', buffered: true});
     window.timings = () => [...entries, ...resources.takeRecords()];
-    watch(0);
+    if (selector) watch(0);
   }
 }"""
+
+
+PUT = '.wg-bench .wg-pbody:not([aria-busy=true]) button.wg-put[aria-label^="Put "]'
+
+
+def watched_gap(page, shift):
+    gap = page.locator(f'.wk-grid .pchip.gap[data-shift="{shift}"]').first
+    expect(page.locator(PUT)).to_have_count(0)
+    page.evaluate(WATCH_DOM, PUT)
+    return gap
+
+
+def put_first(page, shift, record_property, index=1):
+    """Time from the actual click. Report redraws too, including a fallback that keeps zero cells."""
+    button = page.locator(PUT).first
+    person = button.evaluate("b => b.closest('[data-bench-person]').dataset.benchPerson")
+    # The optimistic Saving pill has no assignment id. Wait for this person's committed chip.
+    chip = f'.wk-grid .pchip[data-assignment][data-shift="{shift}"][data-person="{person}"]'
+    page.evaluate("""() => {
+      const view = document.querySelector('#schedule-view');
+      window.beforeSave = {view, cells: [...view.querySelectorAll('.wk-cell[data-session]')]};
+    }""")
+    page.evaluate(WATCH_DOM, chip)
+    with page.expect_response(lambda r: r.url.endswith('/api/commands') and
+                              r.request.post_data_json['kind'] == 'shift.update', timeout=60000) as response:
+        button.click()
+    assert response.value.ok
+    record_property(f'save_{index}_ms', visible_ms(page, chip))
+    reads_settled(page)
+    result = page.evaluate("""() => {
+      const {view, cells} = window.beforeSave;
+      const reply = window.timings().find(r => r.startTime >= window.sample.start &&
+        new URL(r.name).pathname === '/api/commands');
+      return {same: view === document.querySelector('#schedule-view'), total: cells.length,
+              response_to_dom_ms: reply && Math.round((window.sample.end - reply.responseEnd) * 10) / 10,
+              kept: cells.filter(c => c.isConnected).length};
+    }""")
+    assert result['total'] > 1
+    assert result.get('response_to_dom_ms', -1) >= 0, result
+    for key, value in result.items():
+        record_property(f'save_{index}_{key}', value)
+    return person, chip, response.value
 
 
 def visible_ms(page, selector):
@@ -127,58 +175,31 @@ def visible_ms(page, selector):
 
 
 def assign_twice(page, targets, record_property):
-    """Time from the actual clicks. Report redraws too, including a fallback that keeps zero cells."""
-    put = '.wg-bench .wg-pbody:not([aria-busy=true]) button.wg-put[aria-label^="Put "]'
     saved = {}
     for index, shift in enumerate(targets, 1):
-        gap = page.locator(f'.wk-grid .pchip.gap[data-shift="{shift}"]').first
-        expect(page.locator(put)).to_have_count(0)
-        page.evaluate(WATCH_DOM, put)
-        gap.click()
-        record_property(f'tray_{index}_ms', visible_ms(page, put))
-        button = page.locator(put).first
-        person = button.evaluate("b => b.closest('[data-bench-person]').dataset.benchPerson")
-        # The optimistic Saving pill has no assignment id. Wait for this person's committed chip.
-        chip = f'.wk-grid .pchip[data-assignment][data-shift="{shift}"][data-person="{person}"]'
-        page.evaluate("""() => {
-          const view = document.querySelector('#schedule-view');
-          window.beforeSave = {view, cells: [...view.querySelectorAll('.wk-cell[data-session]')]};
-        }""")
-        page.evaluate(WATCH_DOM, chip)
-        with page.expect_response(lambda r: r.url.endswith('/api/commands') and
-                                  r.request.post_data_json['kind'] == 'shift.update', timeout=60000) as response:
-            button.click()
-        assert response.value.ok
-        record_property(f'save_{index}_ms', visible_ms(page, chip))
-        reads_settled(page)
-        result = page.evaluate("""() => {
-          const {view, cells} = window.beforeSave;
-          const reply = window.timings().find(r => r.startTime >= window.sample.start &&
-            new URL(r.name).pathname === '/api/commands');
-          return {same: view === document.querySelector('#schedule-view'), total: cells.length,
-                  response_to_dom_ms: reply && Math.round((window.sample.end - reply.responseEnd) * 10) / 10,
-                  kept: cells.filter(c => c.isConnected).length};
-        }""")
-        assert result['total'] > 1
-        assert result.get('response_to_dom_ms', -1) >= 0, result
-        for key, value in result.items():
-            record_property(f'save_{index}_{key}', value)
-        saved[shift] = person
+        watched_gap(page, shift).click()
+        record_property(f'tray_{index}_ms', visible_ms(page, PUT))
+        saved[shift], _, _ = put_first(page, shift, record_property, index)
         everyone = page.locator('.wg-bench').get_by_role('button', name='Everyone', exact=True)
         if everyone.is_visible():
             everyone.click()
     return saved
 
 
-@pytest.mark.parametrize('size', ['s', 'm', 'l'])
-def test_golden_clinic_routes_and_consecutive_saves(browser, live_server, h, record_property, size):  # noqa: F811
-    """Fresh signed-in contexts (browser cold, server shared), then two edits in the same Week."""
+def golden_clinic(h, size, record_property):
     flag(h, legacy=False)
     clinic = seed_synthetic(h, size, 'clinic', seed=0)
     draft = checked(h, clinic.receipt['workspace'])
     sessions = clinic.sessions()
     assert len(sessions) == clinic.spec['session_count']
     record_property('sessions', len(sessions))
+    return draft, sessions
+
+
+@pytest.mark.parametrize('size', ['s', 'm', 'l'])
+def test_golden_clinic_routes_and_consecutive_saves(browser, live_server, h, record_property, size):  # noqa: F811
+    """Fresh signed-in contexts (browser cold, server shared), then two edits in the same Week."""
+    draft, sessions = golden_clinic(h, size, record_property)
     # Wednesday has two places so the next edit also exercises leaving the filtered People tray.
     targets = [sessions['clinic-0-mid', day(offset)]['id'] for offset in (2, 3)]
     auth = storage_state(live_server, h.client('coordinator').cookies, harness=h, role='coordinator')
@@ -215,3 +236,96 @@ def test_golden_clinic_routes_and_consecutive_saves(browser, live_server, h, rec
     actual = {s['id']: [p['person_id'] for p in s['participants']] for s in h.detail(draft)['shifts']}
     for shift in targets:
         assert actual[shift] == [saved[shift]]
+
+
+def run_worker(engine, kinds, record_property, name):
+    """One real claim through process_one return, including persistence and cleanup, excluding queue delay."""
+    started = perf_counter()
+    assert process_one(engine, kinds=kinds)
+    record_property(name, round((perf_counter() - started) * 1000, 1))
+
+
+def worker_choices(page, shift, engine, record_property):
+    gap = watched_gap(page, shift)
+    with page.expect_response(lambda r: r.url.endswith('/api/planner/fill-options?async_options=true'),
+                              timeout=PAGE_LOAD_MS) as queued:
+        gap.click()
+    assert queued.value.status == 202 and queued.value.request.post_data_json['shift_id'] == shift
+    job = queued.value.json()['job']
+    assert job['kind'] == 'fill_options' and job['status'] == 'queued'
+    status = f"/api/jobs/{job['id']}/status"
+    replies = []
+
+    def received(response):
+        if response.url.endswith(status):
+            replies.append(response)
+
+    page.on('response', received)
+    try:
+        run_worker(engine, INTERACTIVE_KINDS, record_property, 'fill_options_worker_ms')
+        # A provisional page can offer a real choice. Keep that first time, then let the final ordering land.
+        record_property('tray_1_ms', visible_ms(page, PUT))
+        wait_until(page, lambda: replies and replies.pop(0).json()['job']['status'] == 'succeeded',
+                   'The tray never received the completed candidate check')
+        reads_settled(page)
+    finally:
+        page.remove_listener('response', received)
+
+
+@pytest.mark.parametrize('size', ['s', 'm', 'l'])
+def test_golden_clinic_week_save_with_worker(browser, h, request, record_property, size):  # noqa: F811
+    """One controlled worker pass per job. Click-to-check includes the deliberate hold for pending assertions."""
+    # live_server otherwise disables the worker health endpoint at app construction.
+    h.live_worker = True
+    server = request.getfixturevalue('live_server')
+    draft, sessions = golden_clinic(h, size, record_property)
+    shift = sessions['clinic-0-mid', day(3)]['id']  # One open place, so no second candidate check.
+    engine = h.app.state.engine
+    heartbeat(engine, ping=False)
+    route = f"schedule/week/{day(3)}?edit={draft['id']}&look=new"
+    context, page = sign_in(browser, server, 'coordinator', route=route, todays_look=False)
+    try:
+        selector = f'#schedule-view:not([data-reading]) .wk-grid .pchip.gap[data-shift="{shift}"]'
+        expect(page.locator(selector).first).to_be_visible(timeout=PAGE_LOAD_MS)
+        reads_settled(page)
+        page.evaluate(f'({WATCH_DOM})(null, false)')  # Start resource timing without a navigation sample.
+        worker_choices(page, shift, engine, record_property)
+        heartbeat(engine, ping=False)
+        person, chip, response = put_first(page, shift, record_property)
+        saved = response.json()
+        revision = draft['revision'] + 1
+        assert saved['shift_id'] == shift and response.request.post_data_json['expected_fingerprint']
+        assert saved['workspace']['id'] == draft['id'] and saved['workspace']['revision'] == revision
+        assert saved['validation']['scope'] == 'command_changes' and saved['validation']['stale_since']
+        assert shift in saved['validation']['stale_shift_ids']
+        done = page.locator('.wg-bench .wg-done')
+        expect(done).to_contain_text('Checking the rest of the rota', timeout=PAGE_LOAD_MS)
+        assignment = page.locator(chip).first.get_attribute('data-assignment')
+        job_id = saved['delta']['validation_job_id']
+        with transaction(engine) as db:
+            row = db.scalars(select(m.Assignment).where(m.Assignment.shift_id == shift)).one()
+            assert (row.id, row.person_id) == (assignment, person)
+            job = db.get(m.Job, job_id)
+            assert (job.workspace_id, job.kind, job.status) == (draft['id'], 'validation', 'queued')
+            assert job.input_snapshot['validation_basis'] == 'current'
+            assert job.input_snapshot['workspace']['revision'] == revision
+
+        # Take both observations on the click's native Chromium clock. Neither is a production queue wait.
+        since_click = "() => new PerformanceMark('check').startTime - window.sample.start"
+        record_property('click_to_controlled_validation_start_ms', round(page.evaluate(since_click), 1))
+        run_worker(engine, CHECK_KINDS, record_property, 'validation_worker_ms')
+        with transaction(engine) as db:
+            job = db.get(m.Job, job_id)
+            rota = db.get(m.Workspace, draft['id'])
+            assert job.status == 'succeeded' and job.result['checked_revision'] == rota.revision == revision
+            assert job.input_fingerprint == job.result['fingerprint'] == rota.validation['fingerprint']
+            assert not rota.validation.get('scope') and 'stale_since' not in rota.validation
+            assert 'stale_shift_ids' not in rota.validation
+            errors = rota.validation['error_count']
+        record_property('click_to_durable_validation_observed_ms', round(page.evaluate(since_click), 1))
+        expect(done).to_contain_text(f'{errors} must fix left in the rota' if errors else 'Rota check passed',
+                                     timeout=PAGE_LOAD_MS)
+        record_property('click_to_validation_message_observed_ms', round(page.evaluate(since_click), 1))
+        expect(page.locator(chip).first).to_have_attribute('data-assignment', assignment)
+    finally:
+        context.close()

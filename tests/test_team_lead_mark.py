@@ -323,6 +323,63 @@ def test_legacy_lead_rule_and_duty_eligibility_and_selection_order_follow_same_c
             if f['code'] == 'LEAD_NOT_QUALIFIED' and f['person_id'] == lead] == ['2026-10-07']
 
 
+@pytest.mark.parametrize('overtime_only', [True, False])
+def test_published_lead_mark_refreshes_at_unchanged_revisions(h, monkeypatch, overtime_only):
+    from apps.api.services import calendar, schedule_view, workspace_reads
+    from packages.domain import validation
+    from tests.test_qualification_mode_hosted import restrict_grant
+
+    lead = h.seed['people'][0]
+    identity(h, 'lead_staff', ['staff'], lead)
+    identity(h, 'prog_lead', ['programme_lead'])
+    typ = h.configure('assignment_types', {
+        'name': 'Synthetic led session', 'starts_on': '2020-01-01',
+        'definition': {'requirements': [{'minimum': 1, 'maximum': 1}]},
+    })['record']
+    _team_leads_rule(h, typ['id'], who=None)
+    h.policy({'kind': 'allocation_overtime'}, {'person_id': lead}, severity='advisory')
+    rota = h.workspace('Synthetic lead modes', '2026-10-04', '2026-10-18')
+    for (start, end), overtime in ((DAY1, False), (DAY2, True)):
+        rota = h.shift(rota, start, end, typ=typ['id'], people=[
+            {'person_id': lead, 'start': start, 'end': end, 'team_lead': True, 'overtime': overtime},
+        ])['workspace']
+    pub = h.publish(rota)['publication_id']
+    restrict_grant(h, extra_first=overtime_only)
+    paths = {
+        'sessions': ('lead_staff', '/api/schedule/sessions?' + WINDOW),
+        'calendar': ('lead_staff', '/api/calendar?' + WINDOW),
+        'shifts': ('prog_lead', f"/api/workspaces/{rota['id']}/parts?{WINDOW}&part=shifts"),
+        'coverage': ('coordinator', f'/api/publications/{pub}/coverage'),
+    }
+    revision_etag = workspace_reads.revision_etag
+
+    def previous_etag(kind, *values):
+        # Before the change these two validators carried no live engine version.
+        if kind in ('workspace-part-v3', 'publication-coverage-v8') and values[0] == validation.ENGINE_VERSION:
+            values = values[1:]
+        return revision_etag(kind, *values)
+
+    with monkeypatch.context() as old:
+        old.setattr(schedule_view, '_SESSIONS_ETAG_VERSION', 'v11')
+        old.setattr(calendar, '_CALENDAR_ETAG_VERSION', 'calendar-v1')
+        old.setattr(workspace_reads, 'revision_etag', previous_etag)
+        tags = {key: h.client(role).get(path).headers['etag'] for key, (role, path) in paths.items()}
+    expected = {'2026-10-05': not overtime_only, '2026-10-07': overtime_only}
+    for key, (role, path) in paths.items():
+        client = h.client(role)
+        refreshed = client.get(path, headers={'If-None-Match': tags[key]})
+        assert refreshed.status_code == 200 and refreshed.headers['etag'] != tags[key], key
+        body = refreshed.json()
+        if key == 'calendar':
+            assert _calendar_lead_by_day(body, lead) == expected
+        elif key == 'coverage':
+            assert {f['start'][:10] for f in body['evaluation']['findings'] if f['code'] == 'LEAD_GAP'} == {
+                day for day, eligible in expected.items() if not eligible}
+        else:
+            assert _lead_flags_by_day(body['items' if key == 'shifts' else 'shifts'], lead) == expected
+        assert client.get(path, headers={'If-None-Match': refreshed.headers['etag']}).status_code == 304
+
+
 def test_clinic_eligibility_ending_clears_lead_mark_even_when_who_is_everyone(h):
     """When a team_leads rule allows everyone but the person's clinic eligibility ends,
     the check excludes them from team lead cover and readers without the check clear the mark."""

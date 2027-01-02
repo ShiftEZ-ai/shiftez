@@ -180,9 +180,14 @@ button,input,select,textarea{font:inherit;color:inherit;transition:background-co
 button{cursor:pointer}
 /* Disabled is tokens, never opacity (WCAG 1.4.3): the colours sit in the Disabled state block at the end of this file. */
 button:disabled,button.is-disabled,button[aria-disabled=true],:is(select,input)[aria-disabled=true]{cursor:not-allowed}
-/* DL-007 (dom.ts unavailable): an action that can't be used now says why in words after it. */
+/* DL-007 (dom.ts sayWhy): what stops an action is a quiet note beside it, never loose words. */
 .why-unavailable{font-size:var(--text-xs);color:var(--muted);font-weight:400}
-.topbar .why-unavailable:not(.sr-only){min-width:13ch;line-height:1.2;text-wrap:balance}  /* wraps to two lines beside its button before it is squeezed out of the bar */
+.why-unavailable:not(.sr-only,.held){padding:var(--space-0-5) var(--space-2);border-radius:var(--r-sm);background:var(--subtle)}
+.topbar .why-unavailable:not(.sr-only,.held){min-width:13ch;line-height:1.2;text-wrap:balance}  /* wraps to two lines beside its button before it is squeezed out of the bar */
+/* A held step that only has to wait wears a clock; its words are its tip, its description and what a press says. */
+.why-unavailable.held{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+[data-held-why]{position:relative}
+[data-held-why]::after{content:'';position:absolute;top:0;right:0;width:13px;height:13px;border:1px solid var(--surface);border-radius:var(--r-full);background:linear-gradient(var(--surface),var(--surface)) 5px 2px/1.5px 4.5px no-repeat,linear-gradient(var(--surface),var(--surface)) 5px 5px/4px 1.5px no-repeat,var(--warn)}
 :focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 /* Forced colours focus outline lives in the Forced colours block under @layer utilities. */
 /* The page's main area takes focus after a route change (so screen readers start there); it is a landmark, not a control: no ring. */
@@ -270,7 +275,7 @@ time,.ag-time{white-space:nowrap}
 /* ---------- Shell ---------- */
 .shell{display:grid;grid-template-columns:var(--rail-w) minmax(0,1fr);min-height:100vh}
 .shell[data-nav=pinned]{grid-template-columns:var(--nav-w) minmax(0,1fr)}
-.sidebar{position:fixed;inset:0 auto 0 0;width:var(--rail-w);z-index:900;background:var(--subtle);color:var(--ink);border-right:1px solid var(--line);display:flex;flex-direction:column;gap:var(--space-3-5);padding:var(--space-3-5) var(--space-3);overflow:hidden;transition:width .18s var(--ease),box-shadow .18s var(--ease)}
+.sidebar{position:fixed;inset-block:0;inset-inline-start:0;width:var(--rail-w);z-index:900;background:var(--subtle);color:var(--ink);border-inline-end:1px solid var(--line);display:flex;flex-direction:column;gap:var(--space-3-5);padding:var(--space-3-5) var(--space-3);overflow:hidden;transition:width .18s var(--ease),box-shadow .18s var(--ease)}
 .shell[data-nav=pinned] .sidebar,.sidebar.peek{width:var(--nav-w)}
 .shell[data-nav=rail] .sidebar.peek{box-shadow:var(--sh-lg)}
 .brand{display:flex;align-items:center;gap:var(--space-2-5);padding:0 var(--space-0-5);min-height:34px;min-width:224px}
@@ -468,8 +473,6 @@ button.is-open,.pick-button.is-open,.dt-tool.is-open{background:var(--accent-sof
 .hero{background:var(--accent-soft);border:1px solid var(--accent-ring);border-radius:var(--r-lg);padding:var(--space-6) calc(var(--space-6) + var(--space-0-5));display:flex;justify-content:space-between;gap:var(--space-8);margin-bottom:var(--space-5)}
 .hero h2{font-size:var(--text-3xl);max-width:520px;line-height:1.3;letter-spacing:-.4px}
 .hero p{max-width:540px;font-size:var(--text-base);color:var(--ink-2);margin:var(--space-2-5) 0 var(--space-4)}
-.hero-note{font-size:var(--text-sm);max-width:200px;align-self:center;border-left:1px solid var(--line);padding-left:var(--space-6);color:var(--accent-text);line-height:1.6}
-.hero-note strong{font-size:calc(var(--text-md) * 2);display:block;font-weight:600}
 .overview-actions{margin-bottom:var(--space-5)}
 .stats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:var(--space-3);margin-bottom:var(--space-5)}
 .stat{background:var(--surface);border:1px solid var(--line);border-radius:var(--r-lg);padding:var(--space-4) var(--space-4-5)}
@@ -808,6 +811,12 @@ select{--caret-left:linear-gradient(to top right,transparent calc(50% - 1px),var
 .form-grid>:is(.notice,fieldset.multi-field,.form-grid,.actions,.duty-preview){grid-column:1/-1}
 .form-grid>.notice{margin:0}
 .form-grid>.button{grid-column:1/-1;justify-self:start}
+.training-period{display:grid;grid-template-columns:9rem minmax(0,1fr) auto;gap:var(--space-3);align-items:end}
+.training-period>.date-range{grid-column:auto}
+@media(max-width:720px){
+  .training-period{grid-template-columns:minmax(0,1fr) auto}
+  .training-period>.date-range{grid-column:1/-1;grid-row:2}
+}
 .form-section{grid-column:1/-1;padding:var(--space-4);border:1px solid var(--line);border-radius:var(--r-lg);background:var(--subtle)}
 .form-section h3{margin-bottom:var(--space-1)}
 .form-section-head{display:flex;align-items:center;gap:var(--space-1);margin-bottom:var(--space-1)}  /* the About button sits beside the h3, outside its name */
@@ -1280,14 +1289,6 @@ button.cov-cell:is(.short,.advisory):hover{border-color:var(--warn-text)}
 
 /* ---------- Team calendar ---------- */
 .calendar-scroll{max-height:72vh;overflow:auto;margin-block:var(--space-3);border:1px solid var(--line);border-radius:var(--r-lg);background:var(--surface)}
-.team-calendar{border-collapse:separate;border-spacing:0;min-width:100%}
-.team-calendar th{position:sticky;background:var(--subtle);z-index:2}
-.team-calendar thead th{top:0;min-width:9rem}
-.team-calendar thead th:first-child{left:0;z-index:3}
-.team-calendar th,.team-calendar td{font-variant-numeric:tabular-nums}
-.team-calendar tbody th{left:0;min-width:11rem;max-width:180px;text-align:left;white-space:normal;font-size:var(--text-sm);color:var(--ink);background:var(--surface);border-right:1px solid var(--line)}
-.team-calendar td{vertical-align:top;min-width:9rem;border-bottom:1px solid var(--line-soft);border-left:1px solid var(--line-soft);padding:var(--space-1-5)}
-.team-calendar caption{text-align:left;padding:var(--space-3) var(--space-3-5);font-weight:600;font-size:calc((var(--text-sm) + var(--text-base)) / 2)}
 .calendar-event{display:block;width:100%;margin-block:calc(var(--space-1) - var(--space-px));padding:var(--space-1-5) var(--space-2);min-height:36px;border:0;border-radius:var(--r-sm);background:var(--teal-bg);color:var(--teal-ink);font-size:var(--text-xs);line-height:1.4;text-align:left;white-space:normal;cursor:pointer}
 .calendar-event:hover{filter:brightness(.97)}
 .calendar-event.rotation{background:var(--amber-bg);color:var(--amber-ink)}
@@ -1335,7 +1336,6 @@ button.cov-cell:is(.short,.advisory):hover{border-color:var(--warn-text)}
 @media(max-width:1050px){
   .stats{grid-template-columns:repeat(2,1fr)}
   .two-column{grid-template-columns:1fr}
-  .hero-note{display:none}
   .topbar{padding:0 var(--space-4)}
   .page{--pt:20px;--pb:32px;--px:20px;padding:var(--space-5) var(--space-5) var(--space-8)}
   .scheduling-result{border-left:0;border-top:1px solid var(--line);padding:var(--space-3-5) 0 0}
@@ -1343,6 +1343,7 @@ button.cov-cell:is(.short,.advisory):hover{border-color:var(--warn-text)}
 @media(max-width:720px){
   .shell,.shell[data-nav=pinned]{display:block}
   .sidebar{transform:translateX(-100%);width:min(300px,86vw);box-shadow:var(--sh-lg);transition:transform .2s var(--ease)}
+  [dir=rtl] .sidebar{transform:translateX(100%)}
   .sidebar.navigation-open{transform:none}
   .shell[data-nav] .sidebar .nav-group-label{visibility:inherit;height:22px;padding:0 var(--space-2-5) var(--space-1-5);margin:0;background:none}
   .nav .nav-dot{display:none}
@@ -1376,7 +1377,6 @@ button.cov-cell:is(.short,.advisory):hover{border-color:var(--warn-text)}
   .filters .field,.toolbar .field{min-width:0}
   .row-link{align-items:flex-start}
   .row-link .row-meta{flex-wrap:wrap;justify-content:flex-end}
-  .team-calendar tbody th{min-width:128px;max-width:128px}
 }
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
 
@@ -1733,9 +1733,10 @@ button.iss-go:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
 .view-legend .ra-mark{display:inline-block;flex:none;width:14px;height:10px;border-radius:var(--radius-2xs)}
 @media(min-width:721px){.page-planner .view-legend{position:sticky;bottom:0;z-index:3;background:var(--bg)}}
 .wk-empty{grid-column:1/-1;padding:var(--space-6)}
-/* What an empty grid says is as wide as the part in view and stays there: its button never lies past the edge of a wider grid. */
+/* Sticky group headings and empty states need room to move across the grid. */
 @media screen{
-  :is(.wk-scroller,.week-scroller):has(.wk-empty){container-type:inline-size}
+  .wk-scroller:has(.wk-empty),#schedule-view .week-scroller{container-type:inline-size}
+  #schedule-view .pg-group-head{max-inline-size:100cqi}
   :is(.wk-scroller,.week-scroller) .wk-empty>*{position:sticky;inset-inline-start:var(--space-6);width:calc(100cqi - 2*var(--space-6))}
 }
 /* side panel */
@@ -1858,7 +1859,7 @@ tr.dt-linked>td{background:var(--accent-soft)}
   .shift-list{display:block}
   .badge{border:1px solid var(--print-line-2)}
   .dialog,.dialog[open]{display:none}
-  .day-head,.person-group>.section-head,.team-calendar th{position:static}
+  .day-head,.person-group>.section-head{position:static}
   .outside-period{display:none}
   .hovercard,.health-pills,.planner-options,.save-state,.wk-panel,.wk-check,.wk-check-hit,.wk-open{display:none!important}
   .wk-scroller{overflow:visible;border:0}.wk-grid{min-width:0}.wk-head>*,.wk-rowhead,.wk-group-head,.wk-open-head{position:static}
@@ -1873,7 +1874,7 @@ tr.dt-linked>td{background:var(--accent-soft)}
 
 .pg-leave-key{width:18px;height:14px;border-radius:var(--radius-xs);border:1px solid var(--line-2);background:repeating-linear-gradient(135deg,var(--sub) 0 3px,transparent 3px 6px)}
 .pg-group>*{background:var(--subtle)}.people-grid:not(.tl-grid) .pg-group>.pg-group-head{padding-block:var(--space-0-5)}
-.pg-group-head{grid-column:1/-1;padding:var(--space-1) var(--space-1-5);position:sticky;left:0}
+.pg-group-head{grid-column:1/-1}
 /* A group that is not a rank band is neutral (no hue the key would have to explain); a duty-* class still wins. */
 :where(.pg-group-head){--duty-bg:var(--sub);--duty-ink:var(--ink)}
 .pg-group-head .wk-toggle{max-width:420px}.pg-group-head .wk-count{margin-left:0;font-family:inherit;font-variant-numeric:tabular-nums;white-space:nowrap}  /* beside the group's name, not across the row from it */
@@ -2619,9 +2620,6 @@ tr.empty-row td{color:var(--muted);text-align:center;padding:var(--space-4-5) va
 .calendar-event.duty[class*=duty-]::before{content:'';flex:none;width:7px;height:7px;border-radius:var(--r-full);background:var(--duty)}
 .calendar-event.duty.unpublished[class*=duty-]{background:transparent;border:1px dashed var(--duty)}
 .cal-state{font-size:var(--text-3xs);font-weight:700;text-transform:uppercase;letter-spacing:.3px;color:var(--warn-text)}
-.team-calendar td{padding:calc(var(--space-1) - var(--space-px))}
-.team-calendar thead th{min-width:7.5rem}
-.team-calendar td{min-width:7.5rem}
 /* colour system: groups carry their colour as a soft tint plus a swatch beside the name (never an edge bar) */
 .wk-group-head{background:linear-gradient(90deg,var(--duty-bg),var(--subtle) 70%)}
 .wk-group-head .wk-toggle strong{color:var(--duty-ink)}
@@ -5511,7 +5509,7 @@ button.rc-overlap:focus-visible{outline:2px solid var(--accent);outline-offset:2
   .shell:has(>.dock-panel){grid-template-columns:var(--rail-w) minmax(360px,1fr) min(var(--panel-w,560px),calc(100% - var(--rail-w) - 360px))}
   .shell[data-nav=pinned]:has(>.dock-panel){grid-template-columns:var(--nav-w) minmax(360px,1fr) min(var(--panel-w,560px),calc(100% - var(--nav-w) - 360px))}
 }
-.shell>.dock-panel{grid-column:3;grid-row:1;position:sticky;top:0;height:100vh;height:100dvh;width:100%;max-width:100%;display:flex;flex-direction:column;min-width:0;background:var(--surface);border-left:1px solid var(--line);z-index:750}
+.shell>.dock-panel{grid-column:3;grid-row:1;position:sticky;top:0;height:100vh;height:100dvh;width:100%;max-width:100%;display:flex;flex-direction:column;min-width:0;background:var(--surface);border-inline-start:1px solid var(--line);z-index:750}
 .dock-inner{display:flex;flex-direction:column;flex:1;min-height:0}
 .dock-panel .side-head{min-height:var(--top-h)}
 .dock-panel .side-head h2:focus{outline:none}
@@ -5541,11 +5539,11 @@ button.det-chip.plain:hover{border-color:transparent;text-decoration:underline}
 @media(min-width:901px) and (max-width:1180px){.shell>.dock-panel>.panel-grip{display:block}.shell>.dock-panel .panel-resize-btn{display:inline-grid}}
 @media print{.dock-panel,.panel-resize-btn{display:none!important}}
 @media(max-width:900px){
-  .shell>.dock-panel{position:fixed;inset:0;width:auto;height:auto;border-left:0;z-index:850}
+  .shell>.dock-panel{position:fixed;inset:0;width:auto;height:auto;border-inline-start:0;z-index:850}
   .shell.has-dock-panel>.workspace-shell{visibility:hidden}
 }
-/* Tablets keep the navigation rail (or the pinned navigation) on screen: the panel starts beside it, not under it. */
-@media(min-width:721px) and (max-width:900px){.shell>.dock-panel{left:var(--rail-w)}.shell[data-nav=pinned]>.dock-panel{left:var(--nav-w)}}
+/* Tablets: start beside the sidebar rail/nav. */
+@media(min-width:721px) and (max-width:900px){.shell>.dock-panel{inset-inline-start:var(--rail-w)}.shell[data-nav=pinned]>.dock-panel{inset-inline-start:var(--nav-w)}}
 /* What a side panel has open or points to is highlighted in its list (panelHighlight). Table rows use cell tinting
    rather than a tr outline, which sticky and positioned editable cells slice into stray horizontal rules; cards and
    list items keep an inset ring. */
@@ -7605,10 +7603,10 @@ p.score-line .muted{font-size:calc((var(--text-xs) + var(--text-sm)) / 2)}
 /* B7 signin: the way to the usual address fills the card. */
 .login-go{width:100%;justify-content:center}
 /* FE-B H end */
-/* FE-B P begin: changes to a published rota (B1 Replace on a published session, B2 the change list) */
+/* FE-B P begin: published rota changes */
 .pc-step{display:flex;flex-direction:column;gap:var(--space-3-5);min-width:0}
 .pc-step>.wk-search{flex:none;width:100%}
-.pc-step .segmented{width:100%}
+.pc-step .segmented{width:100%;flex-wrap:wrap}
 .pc-step>.field{display:flex;flex-direction:column;gap:var(--space-1-5)}
 .pc-step .wk-flash .icon-button{margin-left:auto;color:inherit}
 .pc-route{border:0;margin:0;padding:0;min-width:0}
@@ -8241,7 +8239,7 @@ input.switch::before{content:'';position:absolute;inset:min(0px,calc(50% - var(-
   .ops-dot,.status-dot.off::before,.ct-status.off::before,.rc-dot.none,.rc-dot.unchecked{forced-color-adjust:none;background:Canvas;border:1.5px solid GrayText;box-shadow:none}
   .ops-tile.ok .ops-dot{forced-color-adjust:none;background:CanvasText;border:1px solid CanvasText;box-shadow:none}
   .ops-tile.warn .ops-dot,.rc-dot.warn,.dirty-dot{forced-color-adjust:none;background:Canvas;border:2px solid Highlight;box-shadow:none}
-  .ops-tile.err .ops-dot,.rc-dot.err,.connection.offline::before,.nav-dot,.shell[data-nav=rail] .sidebar:not(.peek) .nav button.has-badge::after,.auto-button.has-proposal::after,.note-item:not(.read)::before,.version-pill-dot{forced-color-adjust:none;background:Highlight;border:1px solid CanvasText;box-shadow:none}
+  .ops-tile.err .ops-dot,.rc-dot.err,.connection.offline::before,.nav-dot,.shell[data-nav=rail] .sidebar:not(.peek) .nav button.has-badge::after,.auto-button.has-proposal::after,[data-held-why]::after,.note-item:not(.read)::before,.version-pill-dot{forced-color-adjust:none;background:Highlight;border:1px solid CanvasText;box-shadow:none}
   .version-pill{border:1px solid ButtonText;color:ButtonText}
   .badge,.role-chip,.tag-chip,.code-chip,.rp{border:1px solid CanvasText}
   .rp.except,.tag-chip.rc-not{border:1px dashed CanvasText}

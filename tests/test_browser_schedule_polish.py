@@ -58,6 +58,42 @@ def test_schedule_view_scrolls_in_its_own_box_with_header_in_sight(browser, live
         context.close()
 
 
+@pytest.mark.parametrize("width,scheme", [(390, "light"), (390, "dark"), (1024, "dark")])
+def test_people_group_names_and_counts_stay_in_sight_after_panning(browser, live_server, h, width, scheme):
+    from .test_browser_schedule import october, show
+    october(h)
+    touch = width == 390
+    context, page = sign_in(browser, live_server, "coordinator", {"width": width, "height": 900},
+                            has_touch=touch, color_scheme=scheme)
+    try:
+        for view, counter in (("people", ".wk-count"), ("timeline", ".gt-count")):
+            show(page, f"schedule/{view}/2026-10-12?edit=none&range=month")
+            region = page.get_by_role("region", name=f"{view.capitalize()} view", exact=True)
+            grid = region.locator(".week-scroller > .people-grid")
+            toggle = grid.locator(".pg-group-head .wk-toggle").first
+            expect(toggle).to_have_attribute("aria-expanded", "true")
+            name, count = toggle.locator("strong"), toggle.locator(counter)
+            expect(name).to_have_text(re.compile(r"\S"))
+            expect(count).to_have_text(re.compile(r"\d+ (person|people)"))
+            pan = grid.evaluate("""g => {
+              const box = g.parentElement;
+              box.scrollLeft = box.scrollWidth;
+              return box.scrollLeft;
+            }""")
+            assert pan > 0, view
+            expect(name).to_be_in_viewport(ratio=1)
+            expect(count).to_be_in_viewport(ratio=1)
+            expect(grid.locator(".pg-head .pg-name")).to_be_in_viewport(ratio=1)
+            expect(grid.locator(".pg-head .pg-day").last).to_be_in_viewport(ratio=1)
+            if touch:
+                toggle.tap()
+            else:
+                toggle.click()
+            expect(toggle).to_have_attribute("aria-expanded", "false")
+    finally:
+        context.close()
+
+
 def test_published_schedule_failure_retries_in_the_message_without_a_count(browser, live_server, h):
     context, page = sign_in(browser, live_server, "approver")
     try:

@@ -1,16 +1,20 @@
 """Durable bulk-job invariants that do not require a browser or external worker process."""
+from contextlib import contextmanager
 from datetime import timedelta
+from threading import Event
 from types import SimpleNamespace
 
 import pytest
 from sqlalchemy import func, select, text
+from sqlalchemy.dialects import postgresql
 
 from apps.api import models as m
-from apps.api.db import transaction
+from apps.api.db import DatabaseWriteDeferred, organisation_engine, transaction
 from apps.api.services.bulk_jobs import _chunk_safe, _job_dict
 from apps.api.services import bulk_jobs
 from apps.api.errors import Problem
 from packages.contracts.schemas import ALWAYS_MANDATORY_KINDS
+from packages.domain.worker_contract import JOB_LEASE_SECONDS
 from .test_organisation_row_security import owned  # noqa: F401
 from .test_postgres_roles import runtime  # noqa: F401
 
@@ -130,10 +134,17 @@ class WorkerSession:
         self.info = {}
         self.job_row, self.department, self.identity = job_row, department, identity
 
-    def scalar(self, _query):
+    def scalars(self, _query):
+        return [self.department.organisation_id]
+
+    def scalar(self, _query, params=None):
+        if params and self.info.get('rota_organisation_id'):
+            return self.job_row.id
         return self.job_row
 
     def get(self, model, _id):
+        if model is m.Organisation:
+            return SimpleNamespace(paused_at=None)
         if model is bulk_jobs.m.Department:
             return self.department
         if model is bulk_jobs.m.Identity:
@@ -167,6 +178,7 @@ def test_worker_commits_chunks_then_observes_cancellation(monkeypatch):
         return WorkerTransaction(session)
 
     monkeypatch.setattr(bulk_jobs, 'transaction', transaction)
+    monkeypatch.setattr(bulk_jobs, 'bind_organisation', lambda db, org: db.info.update(rota_organisation_id=org))
     monkeypatch.setattr(bulk_jobs, 'organisation_engine', lambda engine, _organisation_id: engine)
     monkeypatch.setattr(bulk_jobs, 'current_roles', lambda *_args: {'coordinator'})
     monkeypatch.setattr(bulk_jobs, 'record_event', lambda *_args, **_kwargs: None)
@@ -398,13 +410,202 @@ def test_real_worker_requeues_a_chunk_when_org_pauses_mid_job(h, monkeypatch):
 
 
 def test_process_one_honours_orderly_stop_before_claim(monkeypatch):
-    from threading import Event
-
     stop = SimpleNamespace(asked=Event())
     stop.asked.set()
     monkeypatch.setattr(bulk_jobs, 'transaction', lambda *_args, **_kwargs:
                         pytest.fail('stop should prevent scanning or claiming'))
     assert bulk_jobs.process_one(object(), object(), 'stopped-worker', stop=stop) is False
+
+
+@pytest.mark.parametrize('count', [1, 1000])
+def test_idle_bulk_scan_only_probes_scoped_ids(monkeypatch, count):
+    organisations = [f'00000000-0000-0000-0000-{i:012}' for i in range(count)]
+    reads = []
+    dialect = postgresql.dialect()
+
+    @contextmanager
+    def scan(engine, *, write, serialize=True):
+        assert not write, 'an idle tenant must never enter the writer queue'
+        connection = SimpleNamespace(dialect=dialect)
+
+        def set_scope(query, params):
+            assert params['name'] == 'rota.organisation_id'
+            connection.scope = params['value']
+            return SimpleNamespace(scalar=lambda: connection.scope)
+
+        def probe(query, params):
+            assert params['organisation'] == connection.scope
+            reads.append(connection.scope)
+            if len(reads) == 1:
+                sql = str(query.params(**params).compile(dialect=dialect, compile_kwargs={'literal_binds': True}))
+                assert sql.split('FROM')[0].strip() == 'SELECT bulk_jobs.id'
+                assert f"bulk_jobs.organisation_id = '{connection.scope}'" in sql
+                assert 'LIMIT 1' in sql and 'FOR UPDATE' not in sql
+            return None
+
+        connection.execute = set_scope
+        yield SimpleNamespace(info={}, scalars=lambda query: organisations, scalar=probe,
+                              connection=lambda: connection, in_nested_transaction=lambda: False)
+
+    monkeypatch.setattr(bulk_jobs, 'transaction', scan)
+    monkeypatch.setattr(bulk_jobs, 'organisation_engine', lambda engine, org: org)
+    assert not bulk_jobs.process_one(None, None, 'idle')
+    assert reads == organisations
+
+
+@pytest.mark.parametrize('during', ['empty probe', 'positive probe', 'claim'])
+def test_bulk_stop_during_scan_never_starts_a_chunk(monkeypatch, during):
+    stop = SimpleNamespace(asked=Event())
+    current = job(revision=1)
+    writes = []
+
+    @contextmanager
+    def scan(engine, *, write, serialize=True):
+        def read(query, params):
+            if write:
+                assert serialize and engine == 'first'
+                sql = str(query.params(**params).compile(
+                    dialect=postgresql.dialect(), compile_kwargs={'literal_binds': True}))
+                assert 'ORDER BY bulk_jobs.created_at, bulk_jobs.id LIMIT 1 FOR UPDATE SKIP LOCKED' in ' '.join(sql.split())
+                assert 'request_payload' not in sql and 'result_summary' not in sql
+                writes.append(engine)
+                stop.asked.set()
+                return current
+            assert not stop.asked.is_set()
+            if during != 'claim':
+                stop.asked.set()
+            return None if during == 'empty probe' else current.id
+
+        yield SimpleNamespace(scalars=lambda query: ['first', 'second'], scalar=read)
+
+    monkeypatch.setattr(bulk_jobs, 'transaction', scan)
+    monkeypatch.setattr(bulk_jobs, 'bind_organisation', lambda db, org: None)
+    monkeypatch.setattr(bulk_jobs, 'organisation_engine', lambda engine, org: org)
+    assert not bulk_jobs.process_one(None, None, 'stopping', stop=stop)
+    assert writes == (['first'] if during == 'claim' else [])
+    assert current.status == 'queued' and current.revision == 1
+
+
+def _waiting_job(h, key, now, **overrides):
+    return m.BulkJob(organisation_id=h.seed['organisation_id'], department_id=h.seed['department_id'],
+                     requested_by=h.seed['identities']['coordinator'], idempotency_key=key,
+                     total_items=1, chunk_size=1, total_chunks=1, request_payload={'items': []},
+                     created_at=now, expires_at=now + timedelta(minutes=1), **overrides)
+
+
+def test_bulk_lease_boundary_and_arrival_after_empty_probe(h, monkeypatch):
+    engine = h.app.state.engine
+    now = m.now()
+    monkeypatch.setattr(m, 'now', lambda: now)
+    with transaction(engine, write=True) as db:
+        db.add(_waiting_job(h, 'expired', now - timedelta(minutes=1)))
+        db.add(_waiting_job(h, 'leased', now, status='running', worker_id='owner',
+                            started_at=now - timedelta(days=1), heartbeat_at=now - timedelta(seconds=JOB_LEASE_SECONDS)))
+
+    @contextmanager
+    def enqueue_after_read(bind, *, write, **options):
+        assert not write
+        with transaction(bind, write=False, **options) as db:
+            yield db
+        with transaction(engine, write=True) as db:
+            db.add(_waiting_job(h, 'late', now, cancel_requested=True))
+
+    with monkeypatch.context() as scan:
+        scan.setattr(bulk_jobs, 'transaction', enqueue_after_read)
+        assert not bulk_jobs.process_one(engine, h.settings, 'idle')
+    assert bulk_jobs.process_one(engine, h.settings, 'next')
+    with transaction(engine) as db:
+        assert dict(db.execute(select(m.BulkJob.idempotency_key, m.BulkJob.status)).all()) == {
+            'expired': 'queued', 'leased': 'running', 'late': 'cancelled'}
+
+
+@pytest.mark.parametrize('race', ['pause', 'renew', 'expire', 'cancel', 'arrival', 'competing worker'])
+def test_bulk_claim_rechecks_after_probe(h, monkeypatch, race):
+    engine = h.app.state.engine
+    now = m.now()
+    monkeypatch.setattr(m, 'now', lambda: now)
+    stale = now - timedelta(seconds=JOB_LEASE_SECONDS + 1)
+    with transaction(engine, write=True) as db:
+        row = _waiting_job(h, 'stale', now, status='running', worker_id='original', started_at=stale,
+                           cancel_requested=race == 'competing worker')
+        db.add(row)
+        db.flush()
+        job_id = row.id
+
+    @contextmanager
+    def between_reads(scoped, *, write, **options):
+        nonlocal now
+        with transaction(scoped, write=write, **options) as db:
+            yield db
+        if write:
+            return
+        if race == 'competing worker':
+            with monkeypatch.context() as competitor:
+                competitor.setattr(bulk_jobs, 'transaction', transaction)
+                assert bulk_jobs.process_one(engine, h.settings, 'winner')
+            return
+        with transaction(engine, write=True) as other:
+            current = other.get(m.BulkJob, job_id)
+            if race == 'pause':
+                other.get(m.Organisation, h.seed['organisation_id']).paused_at = now
+            elif race == 'renew':
+                current.heartbeat_at = now
+            elif race == 'expire':
+                now += timedelta(minutes=1)
+            elif race == 'cancel':
+                current.cancel_requested = True
+            else:
+                # An older enqueue commits late. The hint must not pin the claim to the stale job.
+                other.add(_waiting_job(h, 'earlier', now - timedelta(seconds=1), cancel_requested=True))
+
+    monkeypatch.setattr(bulk_jobs, 'transaction', between_reads)
+    assert bulk_jobs.process_one(engine, h.settings, 'second') == (race in {'cancel', 'arrival'})
+    with transaction(engine) as db:
+        current = db.get(m.BulkJob, job_id)
+        if race in {'cancel', 'competing worker'}:
+            assert current.status == 'cancelled' and current.processed_items == 0
+            assert db.scalar(select(func.count()).select_from(m.AuditEvent).where(
+                m.AuditEvent.target_id == job_id, m.AuditEvent.action == 'bulk.job.cancelled')) == 1
+        else:
+            assert (current.status, current.worker_id, current.revision) == ('running', 'original', 1)
+        if race == 'arrival':
+            assert db.scalar(select(m.BulkJob.status).where(m.BulkJob.idempotency_key == 'earlier')) == 'cancelled'
+
+
+@pytest.mark.postgres
+def test_bulk_writer_contention_and_skip_locked_claim(runtime, monkeypatch):
+    engine = runtime.worker_engine.execution_options(rota_defer_busy_writer=True)
+    org = runtime.seed['organisation_id']
+    scoped = organisation_engine(engine, org)
+    now = m.now()
+    with transaction(scoped, write=True) as holder:
+        assert not bulk_jobs.process_one(engine, runtime.settings, 'idle')
+        rows = [_waiting_job(runtime, f'job-{i}', now, cancel_requested=True) for i in range(3)]
+        holder.add_all(rows)
+        holder.flush()
+        first, second, third = sorted(row.id for row in rows)
+    with transaction(scoped, write=True), pytest.raises(DatabaseWriteDeferred):
+        bulk_jobs.process_one(engine, runtime.settings, 'busy')
+
+    unlocked = []
+
+    @contextmanager
+    def observe_claim(bind, *, write, **options):
+        with transaction(bind, write=write, **options) as db:
+            yield db
+            if write:
+                # Inspect before commit, while the claimant still owns its row lock.
+                with transaction(scoped) as observer:
+                    unlocked.extend(observer.scalars(select(m.BulkJob.id).with_for_update(skip_locked=True)))
+
+    monkeypatch.setattr(bulk_jobs, 'transaction', observe_claim)
+    with transaction(scoped) as blocker:
+        blocker.get(m.BulkJob, first, with_for_update=True)
+        assert bulk_jobs.process_one(engine, runtime.settings, 'winner')
+        assert unlocked == [third]
+        with transaction(scoped) as observer:
+            assert dict(observer.execute(select(m.BulkJob.id, m.BulkJob.status)).all()) == {
+                first: 'queued', second: 'cancelled', third: 'queued'}
 
 
 def test_real_async_authorization_and_disabled_requester_fail_closed(h):

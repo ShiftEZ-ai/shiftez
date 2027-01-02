@@ -19,14 +19,14 @@ GZIP = gzip.compress(BODY, compresslevel=4, mtime=0)
 ASSET = "/" + "a" * 64 + "/probe.js"
 
 
-def wire(app, *fields, method="GET", headers=()):
+def wire(app, *fields, method="GET", headers=(), path=ASSET):
     messages = []
 
     async def send(message):
         messages.append(message)
 
     scope = {
-        "type": "http", "asgi": {"spec_version": "2.4"}, "method": method, "path": ASSET,
+        "type": "http", "asgi": {"spec_version": "2.4"}, "method": method, "path": path,
         "headers": [(b"accept-encoding", value) for value in fields] + list(headers),
     }
     middleware = read_io.AcceptAwareGZipMiddleware(
@@ -129,14 +129,22 @@ def test_available_files_control_get_head_and_conditional(assets):
     assert wire(app, b"gzip", headers=match)[0] == 304
     assert wire(app, preferences, headers=match)[0] == 200
     assert wire(app, b"*;q=0", headers=match)[0] == 200
-    for enabled in (False, True):
-        app.precompressed = enabled
-        if enabled:
-            del files["probe.js.gz"]
-        for method in ("GET", "HEAD"):
-            for field in (b"gzip", b"gzip, identity;q=0"):
-                status, headers, raw = wire(app, field, method=method)
-                assert status == 200 and headers == plain and raw == (BODY if method == "GET" else b"")
+
+
+@pytest.mark.parametrize("path,name,payload", [
+    ("/" + "a" * 16 + "/app.js", "app.js", b"console.log('" + b"x" * 1200 + b"');"),
+    ("/app.css", "app.css", b"body{content:'" + b"x" * 1200 + b"'}"),
+])
+def test_static_files_without_precompressed_copy_compress_when_gzip_preferred(assets, path, name, payload):
+    app, files = assets
+    files[name] = payload
+    status, headers, raw = wire(app, b"gzip, deflate, br", path=path)
+    assert status == 200 and headers.get("content-encoding") == "gzip"
+    assert headers["vary"] == "Accept-Encoding"
+    assert gzip.decompress(raw) == payload and len(raw) < len(payload)
+    for field in (b"identity;q=1, gzip;q=0.1", b"gzip;q=0"):
+        status, headers, raw = wire(app, field, path=path)
+        assert status == 200 and "content-encoding" not in headers and raw == payload
 
 
 def test_ranges_are_identity_only_and_keep_range_errors(assets):

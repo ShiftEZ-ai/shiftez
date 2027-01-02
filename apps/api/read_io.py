@@ -81,9 +81,6 @@ class IndependentStaticFiles(StaticFiles):
         versioned = versioned_asset(path)
         compressed = None
         media_type = mimetypes.guess_type(full_path)[0]
-        # Select a file once. Recompressing an identity fallback would invalidate
-        # its strong validator and make GET disagree with HEAD.
-        scope["rota.static_file"] = True
         if versioned and self.precompressed and 'range' not in headers:
             for encoding in accepted_encodings(scope):
                 if encoding == 'identity':
@@ -112,14 +109,8 @@ class AcceptAwareGZipMiddleware(GZipMiddleware):
             await self.app(scope, receive, send)
             return
         if prefers_gzip(scope):
-            async def serve(scope, receive, compress):
-                async def send_file_or_compress(message):
-                    await (send if scope.get("rota.static_file") else compress)(message)
-
-                await self.app(scope, receive, send_file_or_compress)
-
             responder = GZipResponder(
-                serve,
+                self.app,
                 self.minimum_size,
                 compresslevel=self.compresslevel,
                 thread_minimum_size=self.thread_minimum_size,

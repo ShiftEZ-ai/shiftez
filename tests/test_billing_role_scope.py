@@ -15,7 +15,7 @@ from .api_security_support import enumerate_routes, seed_security_world
 from .conftest import TEST_PASSWORD
 from .test_organisation_isolation import tenants  # noqa: F401,F811
 from .test_postgres_roles import runtime  # noqa: F401 (the production-shaped role harness)
-from .test_api_get_role_privacy_sweep import GET_EXPECTATIONS, _dynamic_params, _resolve_path
+from .test_api_get_role_privacy_sweep import GET_EXPECTATIONS, _dynamic_params, _resolve_path, quote_ids
 from .test_api_route_signed_out_sweep import PUBLIC_ROUTES
 from .test_billing_plans import choose, ready, save_plan
 from .governance_support import identity
@@ -30,6 +30,7 @@ PUBLIC_METADATA_ROUTES = frozenset({"/api/about", "/api/conditions/catalogue", "
 def test_billing_manager_routes_match_plan_allowlist(tenants):
     h, owner, other, sibling = tenants
     world = seed_security_world(h, owner, other, sibling)
+    world.ids.update(quote_ids(h))
     client = h.client(s.BILLING_ROLE)
     routes = [(method, path) for method, path, _ in enumerate_routes(h.app) if method == "GET"]
     private_routes = [(method, path) for method, path in routes if path not in PUBLIC_GET_ROUTES]

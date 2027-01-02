@@ -43,11 +43,13 @@ INSTALLATION_ADMIN_ROLE: RoleName = "installation_admin"
 # Plan and payment information is this role's alone: an administrator does not inherit it.
 BILLING_ROLE: RoleName = "billing"
 # Route-level access for a billing-only session. Command permissions continue to govern individual plan changes.
+BILLING_PLAN_QUOTE = "/api/billing/plans/{plan_id}/quote"
 BILLING_ROUTE_ALLOWLIST: frozenset[tuple[str, str]] = frozenset({
     ("GET", "/api/about"),
     ("GET", "/api/billing"),
     ("GET", "/api/billing/usage"),
     ("GET", "/api/billing/account"),
+    ("GET", BILLING_PLAN_QUOTE),
     ("GET", "/api/conditions/catalogue"),
     ("GET", "/api/contracts"),
     ("GET", "/api/me"),
@@ -5485,6 +5487,7 @@ PLAN_QUOTA_LIMITS = {
 PLAN_COUNT_LIMITS = {'min': 1, 'max': MAX_DB_INT}
 PLAN_FIELD_LIMITS = {'trial_days': 365, 'description': 300, 'price_minor': MAX_DB_INT}
 PlanInterval = Literal['month', 'year']
+PlanCurrency = Annotated[str, Field(pattern=r'^[A-Z]{3}$')]
 SubscriptionStatus = Literal['none', 'trial', 'trial_ended', 'active', 'ended']
 PlanCount = Annotated[int, Field(strict=True, ge=PLAN_COUNT_LIMITS['min'], le=PLAN_COUNT_LIMITS['max'])]
 PlanMoney = Annotated[int, Field(strict=True, ge=0, le=PLAN_FIELD_LIMITS['price_minor'])]
@@ -5505,7 +5508,7 @@ class PlanTerms(Schema):
     Money is in the currency's smallest unit."""
     name: Name
     description: str = Field(default='', max_length=PLAN_FIELD_LIMITS['description'])
-    currency: str = Field(pattern=r'^[A-Z]{3}$')
+    currency: PlanCurrency
     interval: PlanInterval
     price_minor: PlanMoney
     person_price_minor: PlanMoney = 0
@@ -5527,6 +5530,25 @@ class BillingPlan(PlanTerms):
 
 class BillingPlanList(Schema):
     plans: list[BillingPlan]
+
+
+class BillingPlanQuote(Schema):
+    """First period of a non-trial plan change at quoted_at. The end date is exclusive.
+    In minor units, amount = full charges - unused credit + signed tax. A negative amount is a credit.
+    Excludes the account's existing balance. A quote never reserves a price or an invoice number.
+    """
+    plan_id: ID
+    plan_revision: PlanCount
+    subscription_id: ID
+    subscription_revision: PlanCount
+    quoted_at: AwareDatetime
+    period_starts_on: date
+    period_ends_on: date
+    currency: PlanCurrency
+    charges_minor: int = Field(strict=True, ge=0)
+    unused_credit_minor: int = Field(strict=True, ge=0)
+    tax_minor: int = Field(strict=True)
+    amount_minor: int = Field(strict=True)
 
 
 class PlanChoiceInput(Schema):

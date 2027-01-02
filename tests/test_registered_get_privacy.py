@@ -16,39 +16,18 @@ from packages.contracts.agent_access import AGENT_PATH
 from packages.contracts import schemas as s
 from packages.domain.time import local_midnight
 from . import once_a_minute
+from .api_security_support import END, MISSING_ID, MISSING_TOKEN, PERIOD, START
 from .conftest import TEST_PASSWORD
 from .governance_support import identity
+from .test_api_route_signed_out_sweep import QUERY_SAMPLES
 from .test_organisation_isolation import OTHER, create_sibling_department
 from .test_organisation_isolation import tenants  # noqa: F401 (the populated tenant harness)
 from .test_postgres_roles import runtime  # noqa: F401 (the production-shaped role harness)
 from .test_staff_wishes import wish
 
 
-START, END = '2026-10-04', '2026-10-11'
-PERIOD = {'start': START, 'end': END}
-MISSING_ID = '00000000-0000-4000-8000-000000000001'
-MISSING_TOKEN = 'unused-synthetic-link-with-a-valid-length'
 SHELL = b'<!doctype html><title>Synthetic shell</title>'
 SCRIPT = b'/* synthetic script */'
-
-QUERY_SAMPLES = {
-    '/auth/oidc/departments': {'continuation': MISSING_TOKEN},
-    '/api/accounting-calendars/effective': {'day': START, 'slug': 'default'},
-    '/api/time/resolve': {'local': START + 'T12:00'},
-    **dict.fromkeys((
-        '/api/availability', '/api/calendar', '/api/schedule/days', '/api/schedule/sessions', '/api/home/rotas',
-        '/api/date-sets/resolved', '/api/timeline', '/api/rotation-board', '/api/people/{person_id}/timeline',
-        '/api/people/{person_id}/rotations', '/api/people/{person_id}/availability',
-    ), PERIOD),
-    **dict.fromkeys(('/api/events/occurrences', '/api/requests/overtime-eligibility', '/api/schedule/overlaps'),
-                    {'starts_on': START, 'ends_on': END}),
-    '/api/events': {'once': 'true'},
-    '/api/email/microsoft/callback': {'state': MISSING_TOKEN},
-    '/api/workspaces/{workspace_id}/parts': {**PERIOD, 'part': 'shifts'},
-    '/api/table-views': {'table': 'people'},
-    '/api/search/references': {'collection': 'people', 'kind': 'people', 'q': 'synthetic'},
-    '/api/bulk/rows': {'query': json.dumps({'selection': {'collection': 'people'}, 'limit': 1})},
-}
 
 PUBLIC_SHELLS = dict.fromkeys(('/', '/n/{token}', '/invite/{token}', '/reset/{token}'), SHELL)
 PUBLIC_MANIFESTS = {'/assets/manifest.webmanifest', '/api/pwa/manifest.webmanifest'}
@@ -93,7 +72,7 @@ def test_every_registered_get_has_a_public_contract_or_requires_sign_in(h, tmp_p
         **dict.fromkeys(
             ('batch_id', 'consent_id', 'content_id', 'conversion_id', 'entry_id',
              'event_id', 'exception_id', 'fact_id', 'image_id', 'import_id',
-             'job_id', 'notification_id', 'occurrence_id', 'policy_id',
+             'job_id', 'notification_id', 'occurrence_id', 'plan_id', 'policy_id',
              'publication_id', 'report_id', 'request_id', 'result_id',
              'sequence_id', 'series_id', 'swap_id'),
                         MISSING_ID),

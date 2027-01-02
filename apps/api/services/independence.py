@@ -69,10 +69,10 @@ def ensure_subject(db, actor, action, subjects, entered_by, message, reason=None
     return permission
 
 
-def today(db, department_id):
+def today(db, department_id, *, moment=None):
     department = db.get(m.Department, department_id)
     organisation = current_request_parent(db, m.Organisation, department.organisation_id)
-    return m.now().astimezone(ZoneInfo(organisation.timezone)).date()
+    return (moment or m.now()).astimezone(ZoneInfo(organisation.timezone)).date()
 
 
 def valid_period(permission):

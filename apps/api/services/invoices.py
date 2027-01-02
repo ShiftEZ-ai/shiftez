@@ -75,9 +75,20 @@ def _paused_days(paused, starts, ends):
     return max(0, (min(paused[1], ends) - max(paused[0], starts)).days) if paused else 0
 
 
-def _lines(db, row, invoices, starts, ends, day, tax_rate_bp, paused):
+def _previous_charge(db, organisation_id, agreement, starts):
+    """Only the preceding agreement's overlapping charge can be credited. Ignore separate pause credits."""
+    if not agreement:
+        return None
+    invoice = m.BillingInvoice
+    rows = db.execute(select(invoice.number, invoice.lines, invoice.period_starts_on, invoice.period_ends_on).where(
+        invoice.organisation_id == organisation_id, invoice.agreement == agreement,
+        invoice.period_ends_on > starts).order_by(invoice.period_starts_on.desc()))
+    return next((old for old in rows if _charged(old.lines)), None)
+
+
+def _lines(terms, people, before, starts, ends, tax_rate_bp, paused=None):
     """The plan, each active person, the days paused, and the unused days of the period this one cuts short."""
-    terms, lines = row.terms, []
+    lines = []
 
     def line(description, quantity, unit, rate=tax_rate_bp):
         lines.append({'description': description, 'quantity': quantity, 'unit_minor': unit, 'amount_minor': quantity * unit,
@@ -85,7 +96,7 @@ def _lines(db, row, invoices, starts, ends, day, tax_rate_bp, paused):
 
     if terms['price_minor']:
         line(terms['name'], 1, terms['price_minor'])
-    if terms['person_price_minor'] and (people := _count(db, row.organisation_id, 'people', day)):
+    if terms['person_price_minor'] and people:
         line('Active people', people, terms['person_price_minor'])
     if away := _paused_days(paused, starts, ends):
         whole = (ends - starts).days
@@ -93,8 +104,7 @@ def _lines(db, row, invoices, starts, ends, day, tax_rate_bp, paused):
             return []
         if credit := _share(sum(old['amount_minor'] for old in lines), away, whole):
             line(_days(away, 'paused'), 1, -credit)
-    before = next((old for old in reversed(invoices) if old.agreement == row.agreement - 1 and _charged(old.lines)), None)
-    if before is not None and starts == row.activated_on and before.period_ends_on > starts:
+    if before is not None:
         charges = _charged(before.lines)
         whole = (before.period_ends_on - before.period_starts_on).days
         # A time zone moved back can put today before the period: never more than was charged.
@@ -111,21 +121,54 @@ def _taxes(lines):
             for rate in sorted({line['tax_rate_bp'] for line in lines}, reverse=True)]
 
 
-def ready(db):
-    """Whether a Developer has saved who invoices are from, so that they can be issued."""
-    return _settings(db) is not None
+def tax_rate(db):
+    """None until a Developer has set up invoicing. A zero rate is valid."""
+    return db.scalar(select(m.InvoiceSettings.tax_rate_bp))
 
 
-def _issue(db, row, settings, starts, ends, day, lines):
+def _totals(lines):
     subtotal = sum(line['amount_minor'] for line in lines)
     taxes = _taxes(lines)
     tax = sum(row['amount_minor'] for row in taxes)
+    return {'subtotal_minor': subtotal, 'taxes': taxes, 'tax_minor': tax, 'total_minor': subtotal + tax}
+
+
+def _next_due(row, day):
+    if row is None or row.activated_on is None:
+        return None
+    starts = row.invoiced_until or row.activated_on
+    return starts if starts <= day and (row.ends_on is None or starts < row.ends_on) else None
+
+
+def _due_lines(db, row, people, starts, tax_rate_bp, paused=None):
+    ends = period(row.activated_on, row.terms['interval'], starts)[1]
+    before = (_previous_charge(db, row.organisation_id, row.agreement - 1, starts)
+              if starts == row.activated_on else None)
+    return ends, _lines(row.terms, people, before, starts, ends, tax_rate_bp, paused)
+
+
+def quote_amounts(db, row, terms, people, starts, ends, tax_rate_bp):
+    """Never omit or invent an invoice that choosing the plan would issue first."""
+    if (due := _next_due(row, starts)) is not None:
+        # A plan change catches up every period at today's headcount. Only the first can also carry a credit,
+        # so if it has no lines, neither does any later period, even when invoicing was never set up.
+        _, pending = _due_lines(db, row, people, due, tax_rate_bp)
+        require(not pending, 'INVOICES_PENDING',
+                'The current plan has unprocessed periods. Try again after invoicing finishes.', 409)
+    before = _previous_charge(db, row.organisation_id, row.agreement, starts)
+    lines = _lines(terms, people, before, starts, ends, tax_rate_bp)
+    totals = _totals(lines)
+    charges = sum(line['amount_minor'] for line in _charged(lines))
+    return {'charges_minor': charges, 'unused_credit_minor': charges - totals['subtotal_minor'],
+            'tax_minor': totals['tax_minor'], 'amount_minor': totals['total_minor']}
+
+
+def _issue(db, row, settings, starts, ends, day, lines):
     buyer = _details(db, row.organisation_id)
     invoice = m.BillingInvoice(organisation_id=row.organisation_id, number=f'{settings.number_prefix}{settings.next_number:06d}',
         agreement=row.agreement, period_starts_on=starts, period_ends_on=ends, issued_on=day,
         due_on=day + timedelta(days=settings.due_days), currency=row.terms['currency'], lines=lines,
-        subtotal_minor=subtotal, tax_name=settings.tax_name, taxes=taxes, tax_minor=tax,
-        total_minor=subtotal + tax, seller=_values(settings, s.InvoiceParty),
+        tax_name=settings.tax_name, **_totals(lines), seller=_values(settings, s.InvoiceParty),
         buyer=_values(buyer, s.InvoiceParty) if buyer is not None else
               {'name': db.get(m.Organisation, row.organisation_id).name, 'address': '', 'tax_number': ''})
     settings.next_number += 1
@@ -166,22 +209,19 @@ def issue_due(db, organisation_id, day, paused=None):
     """Issue every period that has started and is not invoiced yet, without the days of a pause that is not billed. Returns
     how many invoices were issued."""
     row = _subscription(db, organisation_id, lock=True)
-    if row is None or row.activated_on is None:
-        return 0
-    invoices = _invoices(db, organisation_id)
-    starts = row.invoiced_until or row.activated_on
-    settings, issued = None, 0
-    while starts <= day and (row.ends_on is None or starts < row.ends_on):
+    settings, people, issued = None, None, 0
+    while (starts := _next_due(row, day)) is not None:
         # Its lock keeps the numbers in order without a gap, across every organisation.
         settings = settings or _settings(db, lock=True)
         if settings is None:
             return 0
-        ends = period(row.activated_on, row.terms['interval'], starts)[1]
-        lines = _lines(db, row, invoices, starts, ends, day, settings.tax_rate_bp, paused)
+        if people is None:  # Catch-up periods all use the count on the issue day.
+            people = _count(db, organisation_id, 'people', day) if row.terms['person_price_minor'] else 0
+        ends, lines = _due_lines(db, row, people, starts, settings.tax_rate_bp, paused)
         if lines:
-            invoices.append(_issue(db, row, settings, starts, ends, day, lines))
+            _issue(db, row, settings, starts, ends, day, lines)
             issued += 1
-        row.invoiced_until = starts = ends
+        row.invoiced_until = ends
     return issued
 
 

@@ -46,6 +46,7 @@ export type BillingDetails = { "address"?: string; "id": string; "name": string;
 export type BillingOverview = { "auto_schedule_runs": number; "plans": Array<BillingPlan>; "status": "none" | "trial" | "trial_ended" | "active" | "ended"; "subscription": Subscription | null; "today": string; "trial_available": boolean; "usage": PlanUsages; };
 export type BillingPlan = { "available": boolean; "currency": string; "description"?: string; "id": string; "interval": "month" | "year"; "limits"?: PlanLimitValues; "name": string; "person_price_minor"?: number; "price_minor": number; "revision": number; "trial_days"?: number; };
 export type BillingPlanList = { "plans": Array<BillingPlan>; };
+export type BillingPlanQuote = { "amount_minor": number; "charges_minor": number; "currency": string; "period_ends_on": string; "period_starts_on": string; "plan_id": string; "plan_revision": number; "quoted_at": string; "subscription_id": string; "subscription_revision": number; "tax_minor": number; "unused_credit_minor": number; };
 export type BrandingImage = { "image_id": string; "sha256": string; "url": string; };
 export type BrandingPublic = { "app_name": string; "emblem_alt": string; "emblem_url": string; "institution_name": string; "revision": number; "short_name": string; "wordmark_alt": string; "wordmark_url": string; };
 export type BrandingSettings = { "app_name"?: string; "background_color"?: string; "emblem_alt"?: string; "emblem_image_id"?: string | null; "icon_background"?: string; "icon_fill"?: number; "institution_name"?: string; "maskable_fill"?: number; "short_name"?: string; "theme_color"?: string; "wordmark_alt"?: string; "wordmark_image_id"?: string | null; };
@@ -660,6 +661,9 @@ export interface ApiPaths {
   };
   "/api/billing/plans": {
     GET: { parameters: Array<{ [key: string]: unknown; }>; request: undefined; response: BillingPlanList; };
+  };
+  "/api/billing/plans/{plan_id}/quote": {
+    GET: { parameters: Array<{ [key: string]: unknown; }>; request: undefined; response: BillingPlanQuote | HTTPValidationError; };
   };
   "/api/billing/settings": {
     GET: { parameters: Array<{ [key: string]: unknown; }>; request: undefined; response: InvoiceSettingsReply; };

@@ -41,6 +41,7 @@ from .api_security_support import (
     text_body,
 )
 from .test_api_route_signed_out_sweep import PUBLIC_ROUTES
+from .test_billing_plans import choose, save_plan
 from .test_organisation_isolation import OTHER, tenants  # noqa: F401
 from .test_postgres_roles import runtime  # noqa: F401
 
@@ -78,6 +79,8 @@ class GetSpec:
     role_statuses: dict[str, int] = field(default_factory=dict)
     # True when path contains a local object ID that cross-dept/cross-org callers must not resolve.
     object_scoped: bool = False
+    # A subscription belongs to the organisation, so a sibling department may use the same evidence.
+    organisation_scoped: bool = False
     # True for installation-wide routes not scoped to one department object.
     installation_scoped: bool = False
     # The platform pages and the rollouts alone name organisations by id. Every other marker of another organisation still fails the sweep.
@@ -105,7 +108,18 @@ UNEXERCISED_GET_ROUTES: dict[str, str] = {
 }
 
 
+def quote_ids(h, prefix=""):
+    """Each organisation's own operator saves its plan, so no other audit log names it."""
+    role = prefix + "billing"
+    plan = save_plan(h, role=prefix + "operator", name=f"Synthetic trial for {role}", price_minor=0, person_price_minor=0)
+    row = choose(h, plan, trial=True, role=role)["subscription"]
+    assert plan["revision"] == row["revision"] == 1
+    return {"plan_id": plan["id"], "subscription_id": row["id"]}
+
+
 def _dynamic_params(world, template: str) -> dict[str, str]:
+    if template == s.BILLING_PLAN_QUOTE:
+        return {"subscription_id": world.ids["subscription_id"]}
     if template == "/api/workspaces/{workspace_id}/compare":
         return {"other_id": world.ids["other_workspace_id"]}
     if template in ("/api/fairness/sessions", "/api/policies/applies", "/api/requests/overtime-eligibility"):
@@ -150,6 +164,8 @@ GET_EXPECTATIONS: dict[str, GetSpec] = {
     "/api/benchmarks/{result_id}": GetSpec(TEAM, object_scoped=True),
     "/api/billing": GetSpec(BILLING),
     "/api/billing/usage": GetSpec(BILLING),
+    s.BILLING_PLAN_QUOTE: GetSpec(BILLING, params={"plan_revision": "1", "subscription_revision": "1"},
+                                 organisation_scoped=True),
     "/api/billing/account": GetSpec(BILLING),
     "/api/billing/plans": GetSpec(OPERATOR, installation_scoped=True),
     "/api/billing/settings": GetSpec(OPERATOR, installation_scoped=True),
@@ -468,6 +484,8 @@ def test_every_get_route_enforces_roles_privacy_and_tenant_boundaries(tenants, g
     assert set(enumerated_gets) == set(GET_EXPECTATIONS)
     slice_gets = [p for i, p in enumerate(enumerated_gets) if i % NUM_GET_GROUPS == group]
 
+    if s.BILLING_PLAN_QUOTE in slice_gets:
+        world.ids.update(quote_ids(h))
     org2_markers = (
         ORG2_LEAVE_REASON,
         ORG2_CONTACT,
@@ -550,7 +568,7 @@ def test_every_get_route_enforces_roles_privacy_and_tenant_boundaries(tenants, g
             for scope, foreign in (("sibling", org2_markers), ("org2", (*sibling_markers, h.seed["department_id"], h.seed["organisation_id"]))):
                 resp = neighbours[scope, role].get(path, params=params)
                 body = text_body(resp)
-                if spec.object_scoped:
+                if spec.object_scoped or (spec.organisation_scoped and scope == "org2"):
                     code = resp.json()["error"]["code"] if resp.status_code >= 400 else None
                     if (resp.status_code, code) != spec.foreign:
                         failures.append(f"{scope} OBJ GET {template} as {role}: got {resp.status_code} {code}")

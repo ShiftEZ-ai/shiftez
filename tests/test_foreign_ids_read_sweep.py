@@ -19,7 +19,7 @@ from apps.api.workspace_baselines import latest
 from packages.contracts import schemas as s
 from .api_command_cases import catalogue_rule
 from .api_security_support import END, PERIOD, START, enumerate_routes, seed_security_world, shared_test_client, text_body
-from .test_api_get_role_privacy_sweep import GET_EXPECTATIONS
+from .test_api_get_role_privacy_sweep import GET_EXPECTATIONS, quote_ids
 from .test_api_route_signed_out_sweep import PUBLIC_ROUTES
 from .test_organisation_isolation import OTHER, tenants  # noqa: F401
 from .test_postgres_roles import runtime  # noqa: F401
@@ -35,7 +35,7 @@ NO_ID = set("""action active_only archived archived_only as_of at background boo
     people people_scope phase proof q remediation_type revision search search_options section self_approved sort sort_by
     sort_direction source source_family start starts_on state status table table_key time to tool trainees_only type undo_revision unread
     upcoming version view whole_day wire within before_at choice collection history code error evidence_hash cause_id identity
-    organisation_limit organisation_search""".split())
+    organisation_limit organisation_search plan_revision subscription_revision""".split())
 
 
 def tree(field):
@@ -53,6 +53,7 @@ def run(ident, places=2):
 
 # (path, parameter) -> the kind of record it names, with how the id is written where that is not the plain id.
 QUERY = {
+    (s.BILLING_PLAN_QUOTE, "subscription_id"): "subscription_id",
     ("/api/accounting-calendars/effective", "slug"): "accounting_calendar_slug",
     ("/api/agent-calls", "grant_id"): "grant",
     ("/api/calendar", "workspace_id"): "workspace_id",
@@ -198,6 +199,7 @@ BESIDE = {
 REQUIRED = {**dict.fromkeys(("/api/calendar", "/api/timeline", "/api/people/{person_id}/timeline", "/api/people/{person_id}/availability",
                              "/api/people/{person_id}/rotations", "/api/rotation-board", "/api/schedule/days", "/api/schedule/sessions",
                              "/api/date-sets/resolved"), PERIOD),
+            s.BILLING_PLAN_QUOTE: {"plan_revision": "1", "subscription_revision": "1", "subscription_id": "{subscription_id}"},
             "/api/workspaces/{workspace_id}/parts": {**PERIOD, "part": "shifts"},
             "/api/accounting-calendars/effective": {"day": START},
             "/api/requests/overtime-eligibility": WINDOW, "/api/events": {"once": "true"},
@@ -305,6 +307,8 @@ def scopes(tenants):  # noqa: F811
                OTHER: {**records(db, other["department_id"]), **shared, **made[OTHER], "person_id": other["people"][0], "peer_id": other["people"][1],
                        "assignment": assignment(m.Shift.workspace_id == draft["id"])},
                SIBLING: {**records(db, sibling["id"]), **shared, "person_id": world.sibling_ids["person_id"]}}
+    for prefix in ("", OTHER):
+        ids[prefix].update(quote_ids(h, prefix))
     return h, ids
 
 
@@ -363,6 +367,11 @@ def test_a_foreign_id_reads_like_an_unknown_one(scopes, group):
                 path = {key: ids[prefix][value] for key, value in kinds.items() if key != name}
                 for role in sorted(roles):
                     foreign, unknown = (ask(prefix, role, template, name, path, ident, write) for ident in (ids[theirs][kind], str(uuid4())))
+                    if role == "billing" and template == s.BILLING_PLAN_QUOTE and name == "plan_id":
+                        # The plan catalogue is global. The subscription id is tested separately across organisations.
+                        if (foreign[:2], unknown[:2]) != ((200, None), (409, "PLAN_UNAVAILABLE")):
+                            problems.append(f"{where}: {foreign[:2]} for a shared plan, {unknown[:2]} for an unknown one")
+                        continue
                     if role == "operator" and GET_EXPECTATIONS[template].cross_organisation_ids:
                         # The platform pages show the operator every organisation. Any other role gets no exception.
                         if (foreign[0], unknown[0]) != (200, 404):

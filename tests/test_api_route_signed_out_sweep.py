@@ -94,6 +94,7 @@ PUBLIC_ROUTES: dict[tuple[str, str], str] = {
 
 QUERY_SAMPLES: dict[str, dict[str, str]] = {
     "/auth/oidc/departments": {"continuation": MISSING_TOKEN},
+    s.BILLING_PLAN_QUOTE: {"plan_revision": "1", "subscription_id": MISSING_ID, "subscription_revision": "1"},
     "/api/accounting-calendars/effective": {"day": START, "slug": "default"},
     "/api/time/resolve": {"local": START + "T12:00"},
     **dict.fromkeys((
@@ -154,7 +155,7 @@ def test_every_registered_route_all_methods_signed_out(h, tmp_path, monkeypatch)
         **dict.fromkeys((
             "batch_id", "blueprint_id", "closure_id", "consent_id", "content_id", "conversion_id", "credential_id", "entry_id",
             "event_id", "exception_id", "fact_id", "floor_id", "grant_id", "image_id", "import_id", "job_id", "notification_id",
-            "observation_id", "occurrence_id", "policy_id", "publication_id", "report_id", "request_id",
+            "observation_id", "occurrence_id", "plan_id", "policy_id", "publication_id", "report_id", "request_id",
             "result_id", "sequence_id", "series_id", "staged_id", "swap_id", "tag_id",
         ), MISSING_ID),
         "catalogue_id": "people_per_session",

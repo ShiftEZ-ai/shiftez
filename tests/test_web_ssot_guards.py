@@ -400,7 +400,9 @@ def test_fill_option_asks_are_reset_and_stopped_with_their_surfaces():
     planner = (SRC / 'planner_week.ts').read_text(encoding='utf-8')
     app = (SRC / 'app.ts').read_text(encoding='utf-8')
     # candidates.ts askRegistry owns the held asks: reset() stops and releases every consumer, stop(surface) one.
-    assert 'onSessionReset(()=>{ruleCache.clear();asks.reset();});' in planner
+    assert 'onSessionReset(()=>asks.reset());' in planner
+    # Session rules use the same per-account answers as Why (test_web_session_reset.py).
+    assert 'return sessionAnswer(held(),path,' in planner
     assert "stopAsking('panel')" in planner
     assert "stopAsking('fix')" in app
     # The Fix list's in-place refresh rebuilds the same surface: it keeps its held ask (same key joins), never stops it.

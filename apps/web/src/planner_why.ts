@@ -5,13 +5,14 @@
  * packages/domain/score.py); this file only words and lists them. */
 import {working} from './loading.js';
 import {bidi,el,button,note,labelOf,formatTime,formatDay,toLocal,select,emptyLine,panelSearch,segmented,plural} from './dom.js';
-import {request,onSessionReset} from './api.js';
+import {request,onSessionReset,knownRevision,ApiError} from './api.js';
 import {reasonText,findingNumbers,leavePill,leaveLabel,leaveDates,warningLines} from './findings.js';
 import {type Context} from './forms.js';
 import {peopleChoices} from './form_facts.js';
 import {COMPONENT_LABELS} from './score.js';
 import {allRows} from './issue_marker.js';
 import type {Row,WorkspaceData} from './types.js';
+import type {WhyInput} from './generated.js';
 import {leavesGap,supervisedBy} from './planner_teams.js';
 
 /** What the Why tab remembers while its panel is open. */
@@ -34,8 +35,46 @@ export interface WhyHooks{
 }
 const GROUPS=[['assigned','Assigned','on this session'],['free','Could work here','free, no rule stops them'],['rule','Blocked by a rule','a mandatory rule stops them'],
   ['unavailable','Unavailable','leave, rotation or another session'],['not_eligible','Not eligible','rank, membership or clinic']] as const;
-const cache=new Map<string,Promise<Row>>();
+
+/** Why and Rules see the same scheduling inputs. Keep all questions about the current copy (even while
+ * they are in flight), and release the whole set as soon as this rota moves on. A reply can
+ * announce its own revision, so only a strictly newer revision retires the set. */
+type Answer={promise:Promise<Row>;pendingPage?:AbortSignal};
+type Answers={revision:number;inputs:number;availability:number;byKey:Map<string,Answer>};
+const cache=new Map<string,Answers>();
 onSessionReset(()=>cache.clear());
+if(typeof window!=='undefined')window.addEventListener('rota-revision',event=>{
+  const {id,revision}=(event as CustomEvent).detail,held=cache.get(id);
+  if(held&&held.revision<revision)cache.delete(id);
+});
+const stale=()=>new ApiError('STALE_INPUTS','The rota changed. Reopen the session to check again.',409);
+export function sessionAnswer(data:WorkspaceData,key:string,load:(signal?:AbortSignal)=>Promise<Row>,page?:AbortSignal):Promise<Row>{
+  const {id,revision}=data.workspace,inputs=data.current_input_revision,availability=data.current_availability_revision;
+  let held=cache.get(id);
+  if(revision<(knownRevision(id)??0)||held&&(revision<held.revision||inputs<held.inputs||availability<held.availability))
+    return Promise.reject(stale());
+  if(!held||revision!==held.revision||inputs!==held.inputs||availability!==held.availability){
+    held={revision,inputs,availability,byKey:new Map()};
+    cache.set(id,held);
+  }
+  const previous=held.byKey.get(key);
+  // Leaving a page aborts its Rules read before the rejection reaches us. Only a pending read
+  // belongs to that page: completed rules and Why questions survive a return to the same rota.
+  if(previous&&!previous.pendingPage?.aborted)return previous.promise;
+  const promise=load(page).then(result=>{
+    if(cache.get(id)?.byKey.get(key)!==answer)throw stale();
+    answer.pendingPage=undefined;
+    return result;
+  },error=>{
+    const current=cache.get(id)?.byKey;
+    if(current?.get(key)===answer)current.delete(key);
+    throw error;
+  });
+  const answer:Answer={promise,pendingPage:page};
+  held.byKey.set(key,answer);
+  return promise;
+}
+
 export const signed=(n:number)=>(n>0?'+':n<0?'−':'±')+Math.abs(n);
 
 /** The score parts an effect names, in the score panel's order and words (score.ts); with the cap they sum to `points`.
@@ -61,12 +100,14 @@ export function runnerUpWords(u:Row|null|undefined):string{
   return `Next best: ${u.display_name}, ${by}`;
 }
 
-/** One person on one session, as the Why tab's person mode explains it: their row, or none. Its own cache key, since
- *  this request leaves out the runner-up that "A person" asks for. */
-export function whyOne(w:Row,shiftId:string,personId:string):Promise<Row|undefined>{
-  const key=[w.id,w.revision,'hover',personId,shiftId].join(':');
-  if(!cache.has(key))cache.set(key,request<Row>('/api/planner/why',{method:'POST',body:JSON.stringify({workspace_id:w.id,expected_revision:w.revision,shift_ids:[shiftId],person_id:personId})}).catch(e=>{cache.delete(key);throw e;}));
-  return cache.get(key)!.then(result=>(result.sessions as Row[])[0]?.rows?.find((r:Row)=>r.person_id===personId));
+/** Key by the question sent. This session ignores the person still in the picker, and a hover
+ * never shares the runner-up comparison requested by A person. */
+function askWhy(data:WorkspaceData,ids:string[],options:Pick<WhyInput,'person_id'|'runner_up'>={}){
+  const w=data.workspace,body=JSON.stringify({workspace_id:w.id,expected_revision:w.revision,shift_ids:ids,...options} satisfies WhyInput);
+  return sessionAnswer(data,body,()=>request<Row>('/api/planner/why',{method:'POST',question:true,body}));
+}
+export function whyOne(data:WorkspaceData,shiftId:string,personId:string):Promise<Row|undefined>{
+  return askWhy(data,[shiftId],{person_id:personId}).then(result=>(result.sessions as Row[])[0]?.rows?.find((r:Row)=>r.person_id===personId));
 }
 
 /** Why someone is or is not on a session, in a few words: the score's view of choosing them and their facts. */
@@ -101,7 +142,7 @@ function stops(r:Row,policy:WhyRules['policy']|undefined):{rule:string;words:str
 }
 
 export function whyTab(ctx:Context,data:WorkspaceData,shift:Row,range:Row[],state:WhyState,hooks:WhyHooks):HTMLElement{
-  const w=data.workspace,zone=ctx.me.organisation.timezone,people=new Map(ctx.catalogues.people.map(p=>[p.id,p]));
+  const zone=ctx.me.organisation.timezone,people=new Map(ctx.catalogues.people.map(p=>[p.id,p]));
   const mode=state.mode||'session',root=el('div',{class:'why'});
   // The one panel search (Esc clears first, then the dock) and the one segmented choice (UX › controls S6, S9).
   const search=panelSearch(mode==='person'?'Search sessions':'Search people',mode==='person'?'Find a session':'Person or code',undefined,'wk-search');search.value=state.q||'';
@@ -118,8 +159,7 @@ export function whyTab(ctx:Context,data:WorkspaceData,shift:Row,range:Row[],stat
     if(range.length>200)root.append(note(`The first 200 of ${range.length} sessions in view are explained. Narrow the range for the rest.`));
     if(!ids.length){root.append(emptyLine('No sessions in view.'));return root;}
   }
-  const key=[w.id,w.revision,mode,state.person||'',ids.join(',')].join(':');
-  if(!cache.has(key))cache.set(key,request<Row>('/api/planner/why',{method:'POST',body:JSON.stringify({workspace_id:w.id,expected_revision:w.revision,shift_ids:ids,...(mode==='person'?{person_id:state.person,runner_up:true}:{})})}).catch(e=>{cache.delete(key);throw e;}));
+  const answer=askWhy(data,ids,mode==='person'?{person_id:state.person,runner_up:true}:{});
   const chips=el('div',{class:'why-chips',role:'group','aria-label':'Show'}),list=el('div',{class:'why-list'},
     working(mode==='person'?'Checking each session…':`Checking ${plural(ctx.catalogues.people.length,'person','people')} against every active rule…`));
   // A screen reader hears a short summary of the result, not the whole list (QA-127c); the list itself is read on demand.
@@ -131,7 +171,7 @@ export function whyTab(ctx:Context,data:WorkspaceData,shift:Row,range:Row[],stat
   const sessionParts=(s:Row)=>{const d=toLocal(s.start,zone).slice(0,10);
     return [`${formatDay(d,'UTC')} · `,String(s.type_snapshot.name),` ${formatTime(s.start,zone)}–${formatTime(s.end,zone)}`] as const;},
     sessionLabel=(s:Row)=>sessionParts(s).join('');
-  cache.get(key)!.then(result=>{
+  answer.then(result=>{
     const rows:{r:Row;s:Row}[]=(result.sessions as Row[]).flatMap(x=>(x.rows as Row[]).map(r=>({r:{...r,source_fingerprint:result.source_fingerprint},s:shifts.get(x.shift_id)!}))).filter(x=>x.s);
     for(const {r,s} of rows)if(r.group==='free'&&!firstFree.has(s.id))firstFree.set(s.id,r);
     for(const x of result.sessions as Row[]){
@@ -167,7 +207,7 @@ export function whyTab(ctx:Context,data:WorkspaceData,shift:Row,range:Row[],stat
     };
     search.addEventListener('input',()=>{state.q=search.value;render();});
     requestAnimationFrame(render);
-  }).catch(error=>list.replaceChildren(note((error as Error).message,'error',error),button('Try again',()=>{cache.delete(key);hooks.redraw();},'secondary small')));
+  }).catch(error=>list.replaceChildren(note((error as Error).message,'error',error),button('Try again',()=>hooks.redraw(),'secondary small')));
 
   function row(r:Row,s:Row):HTMLElement{
     const f=(r.findings as Row[]).find(x=>x.severity==='error'&&x.rule_id);

@@ -137,7 +137,7 @@ export function sessionCard(b:LayoutBoard,given:Row,person?:string):Node[]{
     ...(p||!peopleOf(s).length?[]:[el('ul',{class:'hc-people'},...peopleOf(s).map(x=>nameLine(b,s,x,gone)))]),
     ...(lines.length?[el('ul',{class:'hc-lines'},...lines)]:[]),
     ...(issues.length?[issueList(issues,{limit:ISSUE_LIST_LIMIT,interactive:false})]:[]),
-    ...(p&&b.hooks&&!b.hooks.open&&!s.context?[whyHere(held(b).workspace,s,person!)]:[]),
+    ...(p&&b.hooks&&!b.hooks.open&&!s.context?[whyHere(held(b),s,person!)]:[]),
     ...(b.hooks&&!b.hooks.open&&!s.context?ruleSummary(target):[])];
 }
 /** The sessions one line stands for, each with who is on it and what is wrong. */

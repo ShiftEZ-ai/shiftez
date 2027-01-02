@@ -79,9 +79,17 @@ _KINDS = {
     'review_delegation': ('review delegation', 'review delegations', 'access', 'neutral', 'create revoke restore'),
     'session': ('device', 'devices', 'access', 'neutral', 'revoke logout'),
     'auth': ('device', 'devices', 'access', 'neutral', 'sign_in sign_out session_revoke'),
+    'auth.session': ('session credential', 'session credentials', 'access', 'neutral',
+                     'rotate'),
+    'auth.oidc': ('OIDC sign-in flow', 'OIDC sign-in flows', 'access', 'neutral',
+                  'start department cancel callback_failure'),
     'auth.config': ('sign-in setting', 'sign-in settings', 'access', 'neutral', 'update undo reset anonymise'),
     'calendar_feed': ('calendar link', 'calendar links', 'access', 'neutral', 'create revoke settings'),
     'agent_grant': ('agent access', 'agent access', 'access', 'neutral', 'create refresh reuse revoke replace'),
+    'agent_grant.consent': ('agent consent', 'agent consents', 'access', 'neutral',
+                            'create allow deny'),
+    'agent_grant.token': ('agent token', 'agent tokens', 'access', 'neutral',
+                          'exchange'),
     'table_view': ('saved view', 'saved views', 'system', 'neutral', 'create update delete set_default set_tabs'),
     'planner_view': ('saved view', 'saved views', 'system', 'neutral', 'create update delete'),
     'notification': ('notification', 'notifications', 'system', 'neutral', 'ack ack_all unack acknowledge policy.update policy.undo preferences.update preferences.undo'),
@@ -158,6 +166,8 @@ _VERBS = {
     'adopt': 'adopted', 'resync': 'proposed a re-sync for',
     'withdraw': 'withdrew', 'provider': 'changed', 'system': 'updated', 'subscribe': 'subscribed',
     'unsubscribe': 'unsubscribed', 'rotate': 'rotated', 'resume': 'resumed',
+    'department': 'selected a department for', 'callback_failure': 'failed',
+    'allow': 'allowed', 'deny': 'denied', 'exchange': 'exchanged',
 }
 AUDIT_ACTION_CATALOGUE = {
     f'{head}.{action}': {'noun': noun, 'plural': plural, 'group': group, 'colour': colour,
@@ -195,9 +205,17 @@ if _INVALID_AUDIT_TONES:
 NON_CHANGE_AUDIT_VERBS = frozenset({
     'signed in on', 'signed out on', 'read', 'read all', 'undid reading', 'previewed', 'tested', 'exported',
 })
-# Actions whose verb is shared with real state changes ('acknowledged' with rule.acknowledge; 'ended' with
-# membership.end) yet themselves record only a personal read acknowledgement or session revocation.
-_EXTRA_NON_CHANGE_AUDIT_ACTIONS = frozenset({'auth.session_revoke', 'notification.acknowledge'})
+# Personal credential activity must stay out of department change feeds, including
+# when its verb is also used for a change to department settings.
+CREDENTIAL_ACTIVITY = tuple(
+    action for action in AUDIT_ACTION_CATALOGUE
+    if action.startswith(("auth.session.", "auth.oidc.", "agent_grant.consent.",
+                          "agent_grant.token."))
+    or action in {"agent_grant.refresh", "agent_grant.reuse"}
+)
+_EXTRA_NON_CHANGE_AUDIT_ACTIONS = frozenset({
+    'auth.session_revoke', 'notification.acknowledge', *CREDENTIAL_ACTIVITY,
+})
 NON_CHANGE_AUDIT_ACTIONS = tuple(sorted(
     {action for action, meta in AUDIT_ACTION_CATALOGUE.items() if meta['verb'] in NON_CHANGE_AUDIT_VERBS}
     | _EXTRA_NON_CHANGE_AUDIT_ACTIONS

@@ -971,7 +971,13 @@ def test_staff_authentication_is_scoped_before_audit_filters_and_paging(h, monke
     target = str(uuid4())
     stamp = datetime(2026, 10, 3, 7, tzinfo=UTC)
     actions = ('auth.config.update', 'account.first_sign_in', 'auth.sign_in', 'auth.sign_in',
-               'auth.sign_out', 'auth.session_revoke', 'account.invite')
+               'auth.sign_out', 'auth.session_revoke', 'account.invite',
+               'auth.session.rotate', 'auth.oidc.start', 'auth.oidc.department',
+               'auth.oidc.cancel', 'auth.oidc.callback_failure',
+               'agent_grant.consent.create', 'agent_grant.consent.allow',
+               'agent_grant.consent.deny', 'agent_grant.token.exchange',
+               'agent_grant.create', 'agent_grant.replace',
+               'agent_grant.refresh', 'agent_grant.reuse')
     other_actions = {'auth.config.update', 'account.invite'}
     rows = []
     with transaction(h.app.state.engine, write=True) as db:
@@ -1610,24 +1616,32 @@ def test_home_rebuilds_the_operator_projection_on_the_first_read_after_upgrade(h
     now = freeze_clock(monkeypatch)
     fast_workspace(h)  # Department projections need a workspace for storage.
     h.client('operator')
-    own, other = str(uuid4()), str(uuid4())
+    own, other, grant = str(uuid4()), str(uuid4()), str(uuid4())
     with transaction(h.app.state.engine, write=True) as db:
+        db.add(m.AuditEvent(
+            id=grant, department_id=h.seed['department_id'], created_at=now,
+            actor_id=h.seed['identities']['staff'], action='agent_grant.create',
+            target_id=str(uuid4()), reason='Synthetic grant', detail={},
+            correlation_id=grant,
+        ))
         for ident, role in ((own, 'operator'), (other, 'staff')):
             db.add(m.AuditEvent(id=ident, department_id=h.seed['department_id'], created_at=now,
                 actor_id=h.seed['identities'][role], action='account.password_reset', target_id=str(uuid4()),
                 reason='Synthetic password reset', detail={}, correlation_id=ident))
 
     with monkeypatch.context() as before_upgrade:
-        before_upgrade.setattr(home, '_HOME_PROJECTION_VERSION', 26)
+        before_upgrade.setattr(home, '_HOME_PROJECTION_VERSION', 27)
         before_upgrade.setattr(home.audit_log, 'authentication_read_scope', lambda actor: true())
         h.get('operator', '/api/home')
     with transaction(h.app.state.engine) as db:
         stored = db.scalars(select(m.WorkspaceReadProjection).where(m.WorkspaceReadProjection.kind == 'home')).one()
-        assert {own, other} <= {row['id'] for row in stored.value['recent_changes']}
+        cached = {row['id'] for row in stored.value['recent_changes']}
+        assert {own, other, grant} <= cached
 
     recent = {row['id'] for row in h.get('operator', '/api/home')['recent_changes']}
     assert own in recent
     assert other not in recent
+    assert grant not in recent
 
 
 @pytest.mark.parametrize('role', ['operator', 'auditor'])

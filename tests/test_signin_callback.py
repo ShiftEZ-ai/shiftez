@@ -63,6 +63,18 @@ def test_callback_defers_multi_department_session_to_browser_bound_typed_redempt
     assert client.post('/auth/oidc/department', json=body).status_code == 403  # no Origin, even pre-authentication
     assert client.post('/auth/oidc/department', json={**body, 'identity_id': h.seed['identities']['admin']},
                        headers={'origin': h.settings.public_origin}).status_code == 422
+    # Failing the audit must leave the one-use choice redeemable and no live session.
+    def fail_audit(*args, **kwargs):
+        raise Problem(503, 'AUDIT_UNAVAILABLE', 'Synthetic audit outage')
+
+    with monkeypatch.context() as patch:
+        patch.setattr(main, 'login_event', fail_audit)
+        refused = client.post('/auth/oidc/department', json=body,
+                              headers={'origin': h.settings.public_origin})
+        assert refused.status_code == 503
+    with transaction(h.app.state.engine) as db:
+        issued = select(m.Session).where(m.Session.auth_method == 'oidc')
+        assert db.scalar(issued) is None
     response = client.post('/auth/oidc/department', json=body, headers={'origin': h.settings.public_origin})
     assert response.status_code == 200 and set(response.json()) == {'expires_at', 'display_name', 'return_to'}
     assert response.json()['return_to'] == '/#planner'
@@ -70,6 +82,20 @@ def test_callback_defers_multi_department_session_to_browser_bound_typed_redempt
     me = client.get('/api/me').json()
     assert me['identity_id'] == h.seed['identities']['staff'] and me['department']['id'] == selected
     assert me['roles'] == ['staff']
+    with transaction(h.app.state.engine) as db:
+        choice = db.scalars(select(m.AuditEvent).where(
+            m.AuditEvent.action == 'auth.oidc.department',
+        )).one()
+        assert choice.department_id == choice.target_id == selected
+        assert choice.actor_id == me['identity_id']
+        assert choice.organisation_id == me['organisation']['id']
+        assert choice.outcome == 'success' and choice.detail == {}
+        assert choice.correlation_id == response.headers['x-correlation-id']
+        login = db.scalars(select(m.AuthLoginEvent).where(
+            m.AuthLoginEvent.correlation_id == choice.correlation_id,
+        )).one()
+        assert login.outcome == 'OIDC_DEPARTMENT_CHOICE'
+        assert db.get(m.Session, login.session_id).department_id == selected
     assert client.post('/auth/oidc/department', json=body, headers={'origin': h.settings.public_origin}).status_code == 401
     replay = client.get('/auth/callback', params={'state': state, 'code': 'synthetic-code'}, follow_redirects=False)
     assert replay.headers['location'] == '/?signin_error=expired' and len(exchanged) == 1
@@ -98,6 +124,12 @@ def test_pending_department_choice_cancel_is_same_origin_and_does_not_reopen_pro
         flow = db.scalar(select(m.OIDCFlow).where(m.OIDCFlow.state_hash == digest(state)))
         assert flow.used and flow.verified_identity_id == h.seed['identities']['staff'] and flow.completed_session_id is None
         assert db.scalar(select(m.Session).where(m.Session.auth_method == 'oidc')) is None
+        assert db.scalars(select(m.AuthLoginEvent.outcome).where(
+            m.AuthLoginEvent.correlation_id == response.headers['x-correlation-id'],
+        )).one() == 'OIDC_FLOW_CANCEL'
+        assert not db.scalar(select(m.AuditEvent).where(
+            m.AuditEvent.action.in_(['auth.oidc.start', 'auth.oidc.cancel']),
+        ))
 
 
 def assert_failure(h, response, code, caplog):
@@ -278,6 +310,21 @@ def test_denied_callback_does_not_cancel_other_flows_or_destroy_an_existing_sess
     with transaction(h.app.state.engine) as db:
         other = db.scalar(select(m.OIDCFlow).where(m.OIDCFlow.state_hash == digest(other_state)))
         assert not other.used
+        start = db.scalars(select(m.AuditEvent).where(
+            m.AuditEvent.action == "auth.oidc.start",
+        )).one()
+        assert start.correlation_id == started.headers["x-correlation-id"]
+        assert start.detail == {"remember_me": False}
+        failure = db.scalars(select(m.AuditEvent).where(
+            m.AuditEvent.action == "auth.oidc.callback_failure",
+            m.AuditEvent.correlation_id == response.headers["x-correlation-id"],
+        )).one()
+        assert failure.actor_id == start.actor_id == h.seed["identities"]["coordinator"]
+        assert start.outcome == "success" and failure.outcome == "failure"
+        assert failure.detail == {
+            "phase": "provider_response",
+            "error_code": "OIDC_PROVIDER_DENIED",
+        }
     replay = client.get("/auth/callback", params={"state": state, "error": "access_denied"}, follow_redirects=False)
     assert replay.status_code == 303 and replay.headers["location"] == "/?signin_error=expired"
 

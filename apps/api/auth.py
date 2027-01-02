@@ -1243,18 +1243,29 @@ def password_login(engine, data, peer: str, settings, *, user_agent=None, correl
         raise
 
 
-def rotate_session(db, actor, settings, *, presented_token):
+def rotate_session(db, actor, settings, *, presented_token, correlation_id=None):
     """Replace both bearer secrets without extending the original authentication lifetime."""
-    # The presented token must still be current after waiting for a competing rotation.
-    session = db.scalar(select(Session).where(Session.id == actor.session_id,
-                                             Session.token_hash == digest(presented_token))
-                        .with_for_update().execution_options(populate_existing=True))
-    require(session is not None and session.identity_id == actor.identity_id,
-            "SESSION_EXPIRED", SESSION_EXPIRED_MESSAGE, 401)
+    # Recheck the token and the full authority under lock, including cross-organisation support.
+    session = db.scalar(
+        select(Session).join(Department, Department.id == Session.department_id).where(
+            Session.id == actor.session_id, Session.token_hash == digest(presented_token),
+            Session.identity_id == actor.identity_id, Session.department_id == actor.department_id,
+            Session.support_grant_id == actor.support_grant_id, Department.organisation_id == actor.organisation_id,
+        ).with_for_update(of=Session).execution_options(populate_existing=True)
+    )
+    require(session is not None, "SESSION_EXPIRED", SESSION_EXPIRED_MESSAGE, 401)
     state, limits = require_live_session(db, session, settings)
     token, csrf = secrets.token_urlsafe(48), secrets.token_urlsafe(32)
     session.token_hash, session.csrf_hash = digest(token), digest(csrf)
     session.revision += 1
+    from .services.audit_log import record_event
+
+    record_event(
+        db, actor, "auth.session.rotate",
+        reason="Session credentials rotated", target_id=session.id,
+        correlation_id=correlation_id,
+        detail={"session_id": session.id, "revision": session.revision},
+    )
     deadline = session_deadline(state, limits)
     cookie_deadline = deadline if session.remember_me else session_expiry(aware(session.created_at), now(), None, limits[1])
     return {"token": token, "csrf": csrf, "expires_at": deadline.isoformat() if deadline else None,

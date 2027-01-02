@@ -1,4 +1,6 @@
 """Agent grant audit and revocation shared by account and OAuth flows."""
+from types import SimpleNamespace
+
 from sqlalchemy import select, tuple_, update
 
 from apps.api import models as m
@@ -10,10 +12,15 @@ def lock_agent_identity(db, identity_id):
 
 
 def grant_audit(db, grant, action, *, acted_by=None, reason=None, correlation_id=None):
-    db.add(m.AuditEvent(department_id=grant.department_id, actor_id=acted_by or grant.identity_id,
-                       action="agent_grant." + action, target_id=grant.id, reason=reason or action,
-                       detail={"client_id": grant.client_id, "scopes": list(grant.scopes)},
-                       correlation_id=correlation_id or db.info.get("correlation_id") or "agent-grant"))
+    from .audit_log import record_event
+
+    actor = SimpleNamespace(organisation_id=grant.organisation_id, department_id=grant.department_id,
+                            identity_id=acted_by or grant.identity_id)
+    record_event(
+        db, actor, "agent_grant." + action, target_id=grant.id, reason=reason or action,
+        outcome="failure" if action == "reuse" else "success", correlation_id=correlation_id,
+        detail={"client_id": grant.client_id, "scopes": list(grant.scopes)},
+    )
 
 
 def revoke_grants(db, *filters, action="revoke", acted_by=None, reason=None, correlation_id=None):

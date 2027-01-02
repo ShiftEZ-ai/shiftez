@@ -863,7 +863,10 @@ def create_app(settings: Settings | None = None, engine=None):
 
         def rotate(db):
             actor = actor_for(request, db, write=True, support_too=True)
-            return rotate_session(db, actor, settings, presented_token=request.cookies[cookie_name])
+            return rotate_session(
+                db, actor, settings, presented_token=request.cookies[cookie_name],
+                correlation_id=request.state.correlation_id,
+            )
         values = liveness_write(engine, rotate, context={"route": "auth.refresh"})
         login = s.LoginResponse(expires_at=values["expires_at"], display_name=values["display_name"])
         response = JSONResponse(login.model_dump(mode="json"), headers={session_header: values["session_id"]})
@@ -1002,6 +1005,34 @@ def create_app(settings: Settings | None = None, engine=None):
         enforce(engine, scope, [peer_key(request)], settings.password_login_address_limit,
                 settings.password_login_window_seconds, "Too many attempts; try again later")
 
+    def audit_oidc(request, db, action, reason, result, *, session=None, phase=None,
+                   detail=None):
+        """Retain pre-auth attempts without guessing an identity or department."""
+        from .services.audit_log import record_event
+
+        key = "oidc-callback" if phase else "oidc-flow"
+        login_event(
+            db, [digest(key), login_digest("peer:" + peer(request), settings)],
+            result, request.state.correlation_id,
+            session_id=session.id if session else None,
+            window=settings.password_login_window_seconds, record_each=phase is None,
+        )
+        actor = session
+        if actor is None:
+            if not request.cookies.get(cookie_name):
+                return
+            try:
+                actor = actor_for(request, db, support_too=True)
+            except Problem:
+                return
+        record_event(
+            db, actor, action, reason=reason,
+            correlation_id=request.state.correlation_id,
+            target_id=session.department_id if session else None,
+            outcome="failure" if phase else "success",
+            detail={"phase": phase, "error_code": result} if phase else detail,
+        )
+
     @app.get("/auth/start")
     def oidc_start(request: Request, next: str = "", identifier: str = Query(default="", max_length=255), remember_me: bool = False):
         limit_oidc_peer(request, "oidc-start")
@@ -1018,9 +1049,15 @@ def create_app(settings: Settings | None = None, engine=None):
                 auth_configuration.require_institutional(latest)
                 require(latest.auth_configuration_revision == configured.auth_configuration_revision,
                         "AUTH_CONFIG_CHANGED", "Authentication settings changed; restart sign-in", 409)
-                return oidc.start_flow(db, latest, config,
-                                      force_login=request.cookies.get(oidc_reauth_cookie) == "yes",
-                                      browser=request.cookies.get(oidc_browser_cookie), remember_me=remember_me)
+                values = oidc.start_flow(
+                    db, latest, config,
+                    force_login=request.cookies.get(oidc_reauth_cookie) == "yes",
+                    browser=request.cookies.get(oidc_browser_cookie),
+                    remember_me=remember_me,
+                )
+                audit_oidc(request, db, "auth.oidc.start", "OIDC sign-in flow started",
+                           "OIDC_FLOW_START", detail={"remember_me": remember_me})
+                return values
             location, browser = liveness_write(engine, start, context={"route": "auth.oidc_start"})
         except Problem:
             raise
@@ -1091,10 +1128,13 @@ def create_app(settings: Settings | None = None, engine=None):
                         "cause_type": type(cause).__name__ if cause else None,
                         "cause_traceback": traceback.format_tb(cause.__traceback__) if cause else []})
             try:
-                liveness_write(engine, lambda db: login_event(
-                    db, [digest("oidc-callback"), login_digest("peer:" + peer(request), settings)], outcome,
-                    request.state.correlation_id, window=settings.password_login_window_seconds),
-                    context={"route": "auth.oidc_callback", "phase": "fallback_audit"})
+                liveness_write(
+                    engine, lambda db: audit_oidc(
+                        request, db, "auth.oidc.callback_failure",
+                        "OIDC callback failed", outcome, phase=phase,
+                    ),
+                    context={"route": "auth.oidc_callback", "phase": "fallback_audit"},
+                )
             except (SQLAlchemyError, DatabaseWriteTimeout, DatabaseWriterBusy):
                 log.error("login_audit_unavailable", extra={"correlation_id": request.state.correlation_id,
                           "error_code": outcome})
@@ -1123,10 +1163,19 @@ def create_app(settings: Settings | None = None, engine=None):
         def redeem(db):
             configured = auth_configuration.effective(db, settings)
             auth_configuration.require_institutional(configured)
-            return oidc.choose_department(db, configured, data.continuation, request.cookies.get(oidc_browser_cookie),
-                data.department_id, reauthenticate=request.cookies.get(oidc_reauth_cookie) == "yes",
+            values = oidc.choose_department(
+                db, configured, data.continuation,
+                request.cookies.get(oidc_browser_cookie), data.department_id,
+                reauthenticate=request.cookies.get(oidc_reauth_cookie) == "yes",
                 user_agent=request.headers.get('user-agent'), peer=peer(request),
-                correlation_id=request.state.correlation_id)
+                correlation_id=request.state.correlation_id,
+            )
+            audit_oidc(
+                request, db, "auth.oidc.department", "OIDC department selected",
+                "OIDC_DEPARTMENT_CHOICE",
+                session=db.get_one(m.Session, values["session_id"]),
+            )
+            return values
         values = liveness_write(engine, redeem, context={"route": "auth.oidc_department"})
         response = JSONResponse(s.OIDCDepartmentSession(expires_at=values['expires_at'],
             display_name=values['display_name'],
@@ -1139,8 +1188,14 @@ def create_app(settings: Settings | None = None, engine=None):
     def oidc_cancel(data: s.OIDCContinuation, request: Request):
         limit_oidc_peer(request, "oidc-cancel")
         request.state.database.write_intent = True
-        liveness_write(engine, lambda db: oidc.cancel_flow(db, request.cookies.get(oidc_browser_cookie),
-            request.state.correlation_id, continuation=data.continuation), context={"route": "auth.oidc_cancel"})
+        def cancel(db):
+            oidc.cancel_flow(
+                db, request.cookies.get(oidc_browser_cookie),
+                request.state.correlation_id, continuation=data.continuation,
+            )
+            audit_oidc(request, db, "auth.oidc.cancel", "OIDC sign-in flow cancelled",
+                       "OIDC_FLOW_CANCEL")
+        liveness_write(engine, cancel, context={"route": "auth.oidc_cancel"})
         response = JSONResponse({"cancelled": True})
         response.delete_cookie(oidc_browser_cookie, path="/", secure=secure, httponly=True, samesite="lax")
         set_oidc_return(response, "")
@@ -6287,8 +6342,9 @@ def create_app(settings: Settings | None = None, engine=None):
             query = query.where(e.created_at < datetime.combine(f["end"] + timedelta(days=1), clock(), zone).astimezone(UTC))
         if f["actor_id"]:
             query = query.where(e.actor_id == f["actor_id"], person_acted)
+        public_target = audit_log.public_target_id(e)
         if f['target_id']:
-            query = query.where(e.target_id == f['target_id'])
+            query = query.where(e.target_id == f['target_id'], public_target.is_not(None))
         if f["action"]:
             query = query.where(or_(*(e.action.startswith(a + ".", autoescape=True) for a in f["action"])))
         if f["self_approved"]:
@@ -6310,7 +6366,8 @@ def create_app(settings: Settings | None = None, engine=None):
         context = evaluation_context(db, actor, as_of=f['collection_filter'].as_of, table_key='audit',
             tokens=required_tokens(f['collection_filter'].conditions)) if f['collection_filter'].conditions else None
         columns = {'id': e.id, 'action': e.action, 'kind': collection_filters.change_kind(e.action),
-                   'actor_id': case((person_acted, e.actor_id)), 'person': display_name, 'target_id': e.target_id,
+                   'actor_id': case((person_acted, e.actor_id)), 'person': display_name,
+                   'target_id': public_target,
                    'reason': masked, 'created_at': e.created_at, 'date': e.created_at}
         query = query.where(collection_filters.predicate(f['collection_filter'].conditions, columns, context, table_key='audit'))
         query = collection_filters.order_by(query, f['collection_filter'], columns, default=(e.created_at.desc(), e.seq.desc()))
@@ -6409,7 +6466,7 @@ def create_app(settings: Settings | None = None, engine=None):
             if total > cap:
                 writer.row([f"Note: only the newest {cap} matching changes are included. Narrow the dates or filters to export the rest."])
             writer.row(["time", "person", "action", "what_changed", "reason", "self_approved", "reference", "values", "department"])
-            from .services.audit_log import name_departments, subjects, values_text
+            from .services.audit_log import export_event, name_departments, subjects, values_text
             for start in range(0, len(selected), AUDIT_EXPORT_BATCH):
                 ids = selected[start:start + AUDIT_EXPORT_BATCH]
                 position = {ident: index for index, ident in enumerate(ids)}
@@ -6419,10 +6476,10 @@ def create_app(settings: Settings | None = None, engine=None):
                     batch = sorted(db.execute(query.add_columns(reason)),
                                    key=lambda row: position[row[0].id])
                     # what_changed is the on-screen sentence (packages/contracts/audit.py), subjects resolved per batch.
-                    for (e, _name, _actor_pid, visible_reason), event in zip(batch, subjects(db, actor.department_id, name_departments(db, actor, [
-                            {'id': e.id, 'actor_id': e.actor_id, 'actor_display_name': name, 'kind': e.action.split('.', 1)[0],
-                             'action': e.action, 'detail': dict(e.detail or {}), 'target_id': e.target_id, 'department_id': e.department_id}
-                            for e, name, _, _ in batch]))):
+                    events = [export_event(e, name) for e, name, _, _ in batch]
+                    name_departments(db, actor, events)
+                    subjects(db, actor.department_id, events)
+                    for (e, _name, _actor_pid, visible_reason), event in zip(batch, events, strict=True):
                         writer.row(((e.created_at if e.created_at.tzinfo else e.created_at.replace(tzinfo=s.timezone.utc)).astimezone(zone).strftime("%Y-%m-%d %H:%M:%S"), event['actor_display_name'] or "Account not available",
                                     e.action, event['summary'], visible_reason, "yes" if (event['detail'] or {}).get("self_approved") else "no", e.correlation_id,
                                     values_text(event['detail']), event.get('department') or department))

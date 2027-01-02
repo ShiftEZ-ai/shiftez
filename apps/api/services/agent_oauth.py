@@ -19,6 +19,7 @@ from packages.contracts.agent_access import AGENT_PATH, EMPLOYEE_READ
 from . import agent_clients, agent_tokens
 from .agent_grants import lock_agent_identity
 from .people import active_people_on
+from .audit_log import record_event
 
 
 AUTHORIZE = "/oauth/authorize"
@@ -244,6 +245,12 @@ def register(app, actor_for, admit_before_writer, peer_key):
                                          department_id=actor.department_id, identity_id=actor.identity_id)
                 db.add(consent)
                 db.flush()
+                record_event(
+                    db, actor, "agent_grant.consent.create",
+                    reason="OAuth consent created", target_id=consent.id,
+                    correlation_id=request.state.correlation_id,
+                    detail={"client_id": client.id, "scopes": list(scopes)},
+                )
                 location = "/" + CONSENT_HASH + "/" + consent.id
         except Problem as problem:
             if problem.status not in {401, 403}:
@@ -292,6 +299,14 @@ def register(app, actor_for, admit_before_writer, peer_key):
             result = ({"code": agent_tokens.issue_code(db, identity, department, consent, m.now(),
                                                        correlation_id=request.state.correlation_id)}
                       if value.allow else {"error": "access_denied"})
+            decision = "allow" if value.allow else "deny"
+            record_event(
+                db, actor, f"agent_grant.consent.{decision}",
+                reason="OAuth consent " + ("allowed" if value.allow else "denied"),
+                target_id=consent.id, outcome="success" if value.allow else "denied",
+                correlation_id=request.state.correlation_id,
+                detail={"client_id": consent.client_id, "scopes": list(consent.scopes)},
+            )
             return {"redirect_to": _redirect(consent.redirect_uri, consent.state, settings, **result)}
 
     @app.post(TOKEN)

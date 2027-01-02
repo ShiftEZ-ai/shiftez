@@ -15,6 +15,7 @@ from apps.api.db import transaction
 from apps.api.errors import Problem, require
 from packages.domain.time import aware
 from .agent_grants import grant_audit, revoke_grants
+from .audit_log import record_event
 from .people import active_people_on
 
 
@@ -126,7 +127,14 @@ def exchange(db, value, kind, client_id, resource, redirect_uri, verifier, setti
         require(scope is None or set(scope.split(" ")) == set(grant.scopes), "INVALID_SCOPE",
                 "The requested scope differs from the granted scope", 400)
         grant.last_refresh_at = now
-        grant_audit(db, grant, "refresh", correlation_id=correlation_id)
+        grant_audit(db, grant, "refresh", reason="Agent token refreshed", correlation_id=correlation_id)
+    elif kind == "code":
+        record_event(
+            db, actor, "agent_grant.token.exchange",
+            reason="OAuth authorization code exchanged", correlation_id=correlation_id,
+            detail={"grant_id": grant.id, "client_id": grant.client_id,
+                    "scope": " ".join(grant.scopes), "token_kind": token.kind},
+        )
     _, maximum = grant_limits(db.get(m.Department, grant.department_id), settings)
     lifetime = timedelta(minutes=settings.agent_access_minutes)
     return {

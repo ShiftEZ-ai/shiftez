@@ -175,7 +175,37 @@ def test_a_refused_command_from_support_records_the_grant(inside, role_fields):
 
 def test_leaving_returns_to_the_operators_own_organisation(inside):
     h, organisation, admin, grant, client = inside
-    assert client.post("/auth/refresh").status_code == 200
+    refreshed = client.post("/auth/refresh")
+    assert refreshed.status_code == 200
+    with transaction(h.app.state.engine) as db:
+        bind_organisation(db, organisation)
+        rotation = db.scalars(select(m.AuditEvent).where(
+            m.AuditEvent.action == "auth.session.rotate",
+            m.AuditEvent.correlation_id == refreshed.headers["x-correlation-id"],
+        )).one()
+        assert rotation.actor_id == h.seed["identities"]["operator"]
+        target = db.get(m.SupportGrant, grant["id"])
+        assert rotation.department_id == target.department_id
+        assert rotation.organisation_id == organisation
+        assert rotation.impersonator_id == target.requested_by == rotation.actor_id
+        assert rotation.support_grant_id == grant["id"] and rotation.outcome == "success"
+        assert set(rotation.detail) == {"session_id", "revision"}
+        rotation_id = rotation.id
+    for path in ("/api/audit", "/api/audit?fold=true", f"/api/audit/{rotation_id}", "/api/audit.jsonl"):
+        response = admin.get(path)
+        assert response.status_code == 200 and rotation_id in response.text
+        assert grant["id"] not in response.text
+    assert admin.get(f"/api/audit?target_id={grant['id']}").json()["events"] == []
+    for filters in ({}, {"target_id": [grant["id"]]}):
+        history = admin.post("/api/bulk/rows", json={
+            "selection": {"collection": "history", "where": {"filters": filters}},
+            "columns": ["action", "target_id"],
+        })
+        assert history.status_code == 200 and grant["id"] not in history.text
+        if filters:
+            assert history.json()["total"] == 0
+        else:
+            assert any(row["action"] == "support.open" for row in history.json()["rows"])
     adopt(client, None)
     assert client.head("/auth/session").status_code == 204  # how an open page finds out that its renewed sign-in still works
     assert client.get("/api/me").json()["organisation"]["id"] == organisation

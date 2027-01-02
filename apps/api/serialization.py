@@ -317,8 +317,8 @@ def compact_reply(result):
 
 # Home, personal sign-in activity and bulk history share these projections. The durable
 # envelope is private unless the audit view explicitly selects a public field.
-AUDIT_ENVELOPE_FIELDS = ('organisation_id', 'impersonator_id', 'support_grant_id', 'target_type', 'outcome',
-                         'ip_address', 'user_agent', 'request_id', 'trace_id', 'schema_version',
+_PRIVATE_AUDIT_METADATA = ('impersonator_id', 'support_grant_id', 'ip_address', 'user_agent', 'request_id', 'trace_id')
+AUDIT_ENVELOPE_FIELDS = ('organisation_id', *_PRIVATE_AUDIT_METADATA, 'target_type', 'outcome', 'schema_version',
                          'before_summary', 'after_summary')
 _RECORD_EXCLUSIONS = {
     'audit_events': AUDIT_ENVELOPE_FIELDS,
@@ -424,7 +424,34 @@ def published_change_settings(display):
     return {key: value if type(value := (display or {}).get(key)) is bool else default for key, default in PUBLISHED_CHANGE_DEFAULTS.items()}
 
 
+# Older rows and caller-provided changes may repeat private envelope keys inside JSON.
+_PRIVATE_AUDIT_KEYS = frozenset(("_audit_attribution", *_PRIVATE_AUDIT_METADATA))
+SUPPORT_ACTION_PREFIX = "support."
+
+
+def public_audit_detail(value):
+    """Keep unrelated legacy fields, including nested values, without mutating immutable evidence."""
+    if isinstance(value, dict):
+        return {key: public_audit_detail(child) for key, child in value.items() if key not in _PRIVATE_AUDIT_KEYS}
+    if isinstance(value, (list, tuple)):
+        return [public_audit_detail(item) for item in value
+                if not (isinstance(item, dict) and isinstance(item.get("field"), str)
+                        and item["field"] in _PRIVATE_AUDIT_KEYS and ("before" in item or "after" in item))]
+    return value
+
+
+def public_audit_fields(value):
+    """The same projection for ordinary records, Home and both export formats."""
+    if "detail" in value:
+        value["detail"] = public_audit_detail(value["detail"])
+    if "target_id" in value and value.get("action", "").startswith(SUPPORT_ACTION_PREFIX):
+        value["target_id"] = None  # The target of a support lifecycle event is the grant itself.
+    return value
+
+
 def _finish_record(table, value, row=None):
+    if table == 'audit_events':
+        return public_audit_fields(value)
     if table == 'requests' and 'withdrawn_approval' in (value.get('details') or {}):
         value['details'] = {key: part for key, part in value['details'].items() if key != 'withdrawn_approval'}
     # Rows written while #4098 was live hold trace and timing keys that no reader uses. They stay out of every answer.

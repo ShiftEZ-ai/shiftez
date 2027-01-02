@@ -263,6 +263,13 @@ def refuse_then_accept(world, username, request, stale, send, expected):
         turned_away = {other: outcome(got) for other in sorted(expected.allowed - expected.limited)
                        if (got := send(world.client(LOCAL + other), request, True)).status_code >= 300}
         assert not turned_away, f'the reviewed table allows roles the product refuses: {turned_away}'
+        if own_scope:
+            # Each local refresh adds its own audit row before the neighbours act.
+            local = stored(world)
+            assert changed(after, local, ATTEMPT_RECORDS) == []
+            for owners in neighbours_of(world).values():
+                assert changed(after, local, owners=owners) == []
+            after = local
 
     # A request that names nothing here works in the neighbour's own scope and leaves this department alone.
     if own_scope:

@@ -24,9 +24,13 @@ from apps.api.auth import SESSION_EVENT_REASONS, can_read_rules, department_pers
 from apps.api.request_context import get_request_context
 from apps.api.data_crypto import configured_data_key
 from apps.api.errors import require
-from apps.api.serialization import bulk_result_rows, json_array_rows, json_value, record, records_many
+from apps.api.serialization import (
+    SUPPORT_ACTION_PREFIX, bulk_result_rows, json_array_rows, json_value, public_audit_detail,
+    public_audit_fields, record, records_many,
+)
 from packages.contracts.audit import (AUDIT_ACTION_CATALOGUE, AUDIT_GROUP_ACTIONS, ORGANISATION_AUDIT_GROUP,
-                                      SYSTEM_ROLE_GRANT_LABELS, audit_summary)
+                                      CREDENTIAL_ACTIVITY, SYSTEM_ROLE_GRANT_LABELS,
+                                      audit_summary)
 from packages.contracts import schemas as s
 from packages.domain.time import aware
 
@@ -262,7 +266,10 @@ def authentication_read_scope(actor):
         )
         account_scope = or_(~e.action.in_(('account.invite_accepted', 'account.password_reset',
                                            'account.password_change', 'account.reset_link',
-                                           'account.end_other_sessions', 'account.end_sessions')),
+                                           'account.end_other_sessions',
+                                           'account.end_sessions', *CREDENTIAL_ACTIVITY,
+                                           'agent_grant.create',
+                                           'agent_grant.replace')),
                           e.actor_id == actor.identity_id)
         return and_(session_scope, account_scope)
     return true()
@@ -866,6 +873,11 @@ def masked_reason(event, withdrawal=None, *, actor=None):
     reason = case((absence, literal('')), else_=event.reason)
     shown = reason if withdrawal is None else func.coalesce(withdrawal, reason)
     return shown if actor is None or actor.support_grant_id is None else case((tells_why_away(event), literal('')), else_=shown)
+
+
+def public_target_id(event):
+    """Never let a grant ID participate in general history filters, sorting or bulk reads."""
+    return case((~event.action.startswith(SUPPORT_ACTION_PREFIX, autoescape=True), event.target_id))
 
 
 def system_role_grant_source(event):
@@ -1650,6 +1662,7 @@ def _new_record_event(db, actor, action, *, reason, detail, target_id=None,
             department = db.get(m.Department, department_id)
         organisation_id = department.organisation_id if department is not None else None
     # Both direct changes and command details (including closures) use validated change_list rows.
+    detail = public_audit_detail(detail)
     change_rows = detail.get('changes')
     return m.AuditEvent(
         organisation_id=organisation_id, department_id=department_id,
@@ -1734,33 +1747,33 @@ def summary_match(db, actor, q):
         e.detail['person_id'].as_string().in_(erased),
         e.detail['identity_id'].as_string().in_(erased_identities),
     )
+    # A malformed legacy label can be an object. Searching its JSON text would match private nested values.
+    text_label = (func.json_type(e.detail, '$.target_label') == 'text' if db.bind.dialect.name == 'sqlite'
+                  else func.json_typeof(e.detail['target_label']) == 'string')
     return [e.action.in_(actions) if actions else false(),
             e.detail[('subject', 'person_id')].as_string().in_(people),
             *(e.detail[('subject', key)].as_string().in_(ids) for key, ids in items.items()),
-            and_(e.detail['target_label'].as_string().ilike(like, escape=escape), ~erased_target)]
+            and_(text_label, e.detail['target_label'].as_string().ilike(like, escape=escape), ~erased_target)]
+
+
+def export_event(event, name):
+    return public_audit_fields({
+        "id": event.id, "actor_id": event.actor_id, "actor_display_name": name,
+        "kind": event.action.split(".", 1)[0], "action": event.action, "detail": event.detail or {},
+        "target_id": event.target_id, "department_id": event.department_id,
+    })
 
 
 def siem_lines(db, actor, batch):
     """Serialize a scoped batch of audit rows as NDJSON lines matching /api/audit projections."""
     if not batch:
         return []
-    events = [
-        {
-            'id': e.id,
-            'actor_id': e.actor_id,
-            'actor_display_name': name,
-            'kind': e.action.split('.', 1)[0],
-            'action': e.action,
-            'detail': dict(e.detail or {}),
-            'target_id': e.target_id,
-        }
-        for e, name, _, _ in batch
-    ]
+    events = [export_event(e, name) for e, name, _, _ in batch]
     mask_balance_details(db, actor, events)
     mask_absence_category(db, actor, events)
     subjects(db, actor.department_id, events)
     lines = []
-    for (e, _name, _actor_pid, visible_reason), event in zip(batch, events):
+    for (e, _name, _actor_pid, visible_reason), event in zip(batch, events, strict=True):
         detail = json_value(event['detail'] or {})
         payload = {
             'schema_version': '1',
@@ -1771,7 +1784,7 @@ def siem_lines(db, actor, batch):
             'actor_display_name': event['actor_display_name'],
             'action': e.action,
             'kind': event['kind'],
-            'target_id': e.target_id,
+            'target_id': event['target_id'],
             'summary': event['summary'],
             'reason': visible_reason,
             'self_approved': bool((event['detail'] or {}).get('self_approved')),

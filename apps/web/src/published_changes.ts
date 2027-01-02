@@ -29,6 +29,8 @@ export {changeable,forgetChanges,holdsChanges} from './change_sets.js';
 
 /** What the Schedule gives: names, the published sessions it knows and a redraw (chip and grid marks). */
 export type PublishedHooks={zone:string;name:(personId:string)=>string;place:(s:Row)=>string;sessions:()=>Row[];sources:()=>{id:string;starts_on?:string}[];redraw:()=>void;
+  /** One fresh set of catalogues for the person and every destination in this opening. */
+  moveLabels:(personId:string)=>{who:string;place:(s:Row)=>string};
   /** Opens a published session's panel (a change list row's fix). */open:(s:Row)=>void};
 
 const LIVE=new Set(['draft','submitted','approved']);
@@ -566,8 +568,8 @@ export function publishedSession(dock:Dock,s:Row,pub:string,hooks:PublishedHooks
     openPicker(anchor,anchor.parentElement||document.body,{label:`Swap ${who} with`,multiple:false,selected:new Set(),choices,recent:false,onPick:v=>{const [shift,assignment]=v.split('|');
       void press({kind:'swap',shift_id:s.id,assignment_id:p.id,target_shift_id:shift,target_assignment_id:assignment,reason:`${who} swaps duties`},
         r=>{session();notify(`Swap added to the changes. It is not sent yet.`,'success',{label:'Undo',run:()=>undo(r.change.id)});});}});}
-  function move(p:Row,anchor:HTMLElement){const who=hooks.name(p.person_id);
-    const choices=others().map(x=>({value:String(x.id),label:`${x.type_snapshot.name} · ${hooks.place(x)}`,group:formatDay(x.start,zone),hint:`${formatTime(x.start,zone)}–${formatTime(x.end,zone)}`}));
+  function move(p:Row,anchor:HTMLElement){const {who,place}=hooks.moveLabels(p.person_id);
+    const choices=others().map(x=>({value:String(x.id),label:`${x.type_snapshot.name} · ${place(x)}`,group:formatDay(x.start,zone),hint:`${formatTime(x.start,zone)}–${formatTime(x.end,zone)}`}));
     if(!choices.length){notify('No other session in view to move to.','warning');return;}
     openPicker(anchor,anchor.parentElement||document.body,{label:`Move ${who} to`,multiple:false,selected:new Set(),choices,recent:false,onPick:shift=>{
       void press({kind:'move',shift_id:s.id,assignment_id:p.id,target_shift_id:shift,reason:`${who} moved`},

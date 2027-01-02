@@ -5644,7 +5644,9 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
   // Changes to a published rota (B1, B2): a coordinator changes a current publication's sessions from their panel; the
   // top bar's chip opens its change list. Only publications still running are read.
   const changing=permits(CAPABILITY.COORDINATOR)&&!!layer&&(!source||(!!source.publication.current&&!source.publication.archived));
-  const pubHooks:PublishedHooks|null=changing?{zone:zoneNow,name:id=>fullNameOf(sctx().catalogues.people.find(p=>p.id===id)),place:s=>shiftPlace(sctx(),s),
+  const publishedName=(c:Context,id:string)=>fullNameOf(c.catalogues.people.find(p=>p.id===id));
+  const pubHooks:PublishedHooks|null=changing?{zone:zoneNow,name:id=>publishedName(sctx(),id),place:s=>shiftPlace(sctx(),s),
+    moveLabels:id=>{const c=sctx();return {who:publishedName(c,id),place:s=>shiftPlace(c,s)};},
     sessions:()=>source?layer!.shifts.map(s=>({...s,publication_id:source!.publication.id})):layer!.shifts,sources:()=>layer!.sources,redraw:()=>void redraw(),open:s=>readOnly(s)}:null;
   // An archived rota with a duty still running is in the layer without a day of its own: its changes can't be sent any more.
   const changePubs=changing?layer!.sources.filter(x=>x.kind!=='draft'&&String(x.ends_on)>today&&String(x.in_force_until)>String(x.starts_on)).map(x=>String(x.id)):[];

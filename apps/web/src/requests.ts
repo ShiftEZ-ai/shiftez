@@ -11,7 +11,7 @@ import {statusLabel,footerStatus,el,icon,button,armed,badge,note,notify,plural,f
   dateUnits,formatDate,formatTime,formatDay,toLocal,statusBadge,weekdayOptions,labelOf,phoneQuery,showDialog,grants,type IconName,emptyLine,unlinkedEmpty,disabledWhy,FOCUS_CONTROLS,keepFocus,toggleClass} from './dom.js';
 import {readOutcome,get,background,command,newest,sessionKey,sessionChanged,holdUndo,onSessionReset,rotaMeta,pageReadSignal} from './api.js';
 import {dateRange,dateList,dateValue,lastDayIncluded,lastIncludedDate} from './date_picker.js';
-import {dataTable,renderMorePager,openFiltered,tableFilters,tableFiltered,tableAsOf,tableSearch,tableSearchOptions,tableSort,tableServerConditions,type RowAction} from './table_view.js';
+import {dataTable,renderMorePager,openFiltered,tableFilters,tableFiltered,untouchedTable,tableAsOf,tableSearch,tableSearchOptions,tableSort,tableServerConditions,type RowAction} from './table_view.js';
 import {dockPanel,rowMark,type Dock,type PanelPosition} from './side_panel.js';
 import {editRoles,type BulkAction} from './bulk.js';
 import {type Context} from './forms.js';
@@ -106,13 +106,22 @@ function serverQuery(ctx:Context,table:string,link:RequestLink,fixedPerson:boole
   if(conditions||so)q.set('filter',JSON.stringify({...(conditions?{conditions}:{}),...(so?{search_options:so}:{}),...(conditions&&tableAsOf(table)?{as_of:tableAsOf(table)}:{})}));
   return q.toString();
 }
+const pagePath=(q:string,n:number,offset:number)=>`/api/requests/all?${q?q+'&':''}limit=${Math.min(200,n)}&offset=${offset}`;
 async function load(n:number,q:string,start=0):Promise<Page>{
   let page:Page|null=null;
   for(let offset=start;offset<start+n;offset+=200){
-    const p=await get<Page>(`/api/requests/all?${q?q+'&':''}limit=${Math.min(200,start+n-offset)}&offset=${offset}`);
+    const p=await get<Page>(pagePath(q,start+n-offset,offset));
     page=page?{...p,items:[...page.items,...p.items]}:p;if(!p.has_more)break;
   }
   return page!;
+}
+
+// Whoever decides requests opens on Waiting for you (the first built-in view).
+const defaults=(ctx:Context,profile=false):Record<string,string[]>=>!profile&&grants(ctx.me.roles,'request.decide')?{[FOR_ME]:['1']}:{};
+/** Bare Requests only. A Person filter, in particular, needs the catalogue before it can name IDs. */
+export function firstRequestsPath(ctx:Context){
+  if(unlinkedCollectionBlocked(ctx.me)||wantedNow()||pageState.shown!==SIZE||!untouchedTable(TABLE))return;
+  return pagePath(serverQuery(ctx,TABLE,{type:[],status:[],person:''},false,defaults(ctx)),SIZE,0);
 }
 
 /** A fixed profile scope uses the same paged collection, detail panel and decisions as Requests. */
@@ -145,8 +154,7 @@ export async function requestsPage(ctx:Context,target:HTMLElement,hooks:RequestH
     setQuery(q=>{q.delete('new');q.delete('type');q.delete('duty');});}
   const listed=(key:string,known:Record<string,string>)=>(query.get(key)||'').split(',').filter(k=>k in known);
   let link:RequestLink={type:creating===null?listed('type',REQUEST_TYPES):[],status:listed('status',STAGES),person:scope};
-  // maintenance: whoever decides requests opens on Waiting for you (the first built-in view, the list's default).
-  const decides=!person&&grants(me.roles,'request.decide'),forMe:Record<string,string[]>=decides?{[FOR_ME]:['1']}:{};
+  const forMe=defaults(ctx,!!person),decides=!!forMe[FOR_ME];
   // A link names what to show (Home's Show, an older address): it opens on the whole list, not inside Waiting for you.
   if(decides&&(link.type.length||link.status.length||link.person)){const f=tableFiltered(key)?tableFilters(key):forMe;
     if(f[FOR_ME]){const rest={...f};delete rest[FOR_ME];openFiltered(key,rest,tableSearch(key));}}

@@ -2777,6 +2777,8 @@ async function boot(card?:HTMLElement|null,shown?:HTMLElement|null){
   // 401 cannot report the session as ended (api.ts drops an aborted read's answer before the session-expired event).
   // Nothing held down keeps the page before it, and a redraw that waited for that press is overtaken.
   const mine=++bootAttempt,stale=()=>mine!==bootAttempt;booting=true;endPresses(true);readAfresh();if(mine>1)endEarlyReads();bootRead?.abort();const own=bootRead=new AbortController();let framed=false;
+  const bareRequests=()=>location.hash==='#requests'&&location.pathname==='/'&&!location.search;
+  const requests=bareRequests()?requestsCode.started:null;
   try{if(!card)await rotateIfDue();else clearOfflineDuties();
     // SW3-C-P01: after /api/me confirms the viewer may read leave types, start that read beside the catalogues. An
     // inactive staff account gets no forbidden background request; the account response is the permission boundary.
@@ -2814,9 +2816,21 @@ async function boot(card?:HTMLElement|null,shown?:HTMLElement|null){
     if(onDesk())preload('rota-schedule');  // what a coordinator opens next: its code comes while this page waits for its reads
     // The new Schedule's or Rules' own part loads beside the lists, not after them (a part that fails is asked for again by the page).
     lookOf(view,routeQuery)?.ahead().catch(()=>{});
-    const baseline=billingAccount(account)?Promise.resolve(null):background<Row>('/api/pulse').then(p=>{if(stale())return;seenActivity=p.activity;seenAt=String(p.as_of||'');noticeNewVersion(p.build);lastPoll=Date.now();if(typeof p.unread==='number'){setUnreadBaseline(p.unread);showUnread(p.unread);}},()=>{});
+    const baseline=billingAccount(account)?Promise.resolve(null):background<Row>('/api/pulse').then(p=>{if(stale())return;seenActivity=p.activity;seenAt=String(p.as_of||'');noticeNewVersion(p.build);lastPoll=Date.now();if(typeof p.unread==='number'){setUnreadBaseline(p.unread);showUnread(p.unread);}return p;},()=>{});
     // After the baseline, so nothing it misses can be missing from them: startup.ts has usually had it answered by now.
     void baseline.then(()=>{if(!stale())pageReadsAhead();});
+    // start() already asked for the module. Once the lists settle, the draw owns this read even if the code arrives last.
+    if(requests&&address==='#requests'){
+      const session=sessionKey(),query=routeQuery,cookies=document.cookie;
+      let pending=true;const settled=()=>{pending=false;};void lists.then(settled,settled);
+      void Promise.all([requests,baseline]).then(([code,p])=>{
+        if(!pending||stale()||me!==account||session!==sessionKey()||signingOutNow()||sessionInDoubt()||cookies!==document.cookie
+          ||!p||p.__account_refresh||p.department_id!==account.department.id||!Array.isArray(p.roles)
+          ||p.roles.length!==account.roles.length||!account.roles.every(role=>p.roles.includes(role))
+          ||view!=='requests'||query!==routeQuery||!bareRequests()||!pageAllowed()(view))return;
+        const path=code.firstRequestsPath(ctx());if(path)readPageAhead([path]);
+      },()=>{/* The page retries a missing module. */});
+    }
     await Promise.all([lists,baseline]);
     // Live updates from the pulse just read, not from the first 10 s fallback tick: a change committed meanwhile that only
     // the stream announces (a worker's check completing) was missed, the stream's baseline being taken after it.

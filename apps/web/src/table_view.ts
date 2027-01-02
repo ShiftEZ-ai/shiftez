@@ -1212,7 +1212,8 @@ export function collectionToolbar(spec:ToolbarSpec):{root:HTMLElement;strip:HTML
 }
 
 let tableAccount='';
-const stored=(id:string):Partial<View>=>{try{return tableAccount?JSON.parse(localStorage.getItem('rota.table.'+tableAccount+id)||'{}'):{};}catch{return {};/* private mode: defaults */}};
+const storedView=(id:string)=>localStorage.getItem('rota.table.'+tableAccount+id);
+const stored=(id:string):Partial<View>=>{try{return tableAccount?JSON.parse(storedView(id)||'{}'):{};}catch{return {};/* private mode: defaults */}};
 function load(id:string,d:TableSpec<unknown>['defaults']):View{
   if(views.has(id))return views.get(id)!;
   const saved=stored(id);
@@ -1288,6 +1289,11 @@ export function openAsOf(id:string,day:string){pendingAsOf.set(id,day);}
 export const tableFilters=(id:string):Record<string,string[]>=>pendingFilters.get(id)||views.get(id)?.filters||stored(id).filters||{};
 /** Whether a list has filters of its own yet (a visit, a saved state or a preset): an empty set then means none, not its defaults. */
 export const tableFiltered=(id:string):boolean=>pendingFilters.has(id)||views.has(id)||!!stored(id).filters;
+/** Only an untouched list can ask for its built-in defaults before its page opens. */
+export function untouchedTable(id:string){
+  if(!tableAccount||views.has(id)||pendingFilters.has(id)||pendingAsOf.has(id)||pendingColumns.has(id)||viewCache.has(id))return false;
+  try{return storedView(id)===null&&!datedDefault(id);}catch{return false;}  // storage unavailable: wait for the page
+}
 export const tableSearch=(id:string):string=>pendingSearch.get(id)??views.get(id)?.q??'';
 /** A list's search options as its server read sends them (`search_options`); undefined for none (the older plain search). */
 export const tableSearchOptions=(id:string):SearchOptions|undefined=>pendingSearch.has(id)?undefined:normalSearch(views.get(id)?.search_options);

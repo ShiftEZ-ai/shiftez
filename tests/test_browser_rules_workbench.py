@@ -1239,7 +1239,10 @@ def test_the_tabs_are_fitted_when_their_font_arrives_and_never_while_typing(brow
     workload(h)
     context, page, errors = opened(browser, live_server, 'coordinator', 'rules/workload_limit')
     font = re.compile(r'\.woff2')
-    reads = lambda: page.evaluate('() => window.__tabRects')
+
+    def reads():
+        return page.evaluate('() => window.__tabRects')
+
     try:
         with holding(page) as held:
             held.hold(font)

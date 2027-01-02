@@ -30,7 +30,7 @@ from apps.api.db import make_engine
 from migrations import safety
 from scripts import manage
 from .conftest import disposable_postgres_url, postgres_database
-from .test_postgres_roles import apply_grants
+from .postgres_grants_support import apply_grants
 
 pytestmark = [
     pytest.mark.integration,

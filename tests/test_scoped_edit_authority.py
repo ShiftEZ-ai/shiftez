@@ -117,6 +117,24 @@ def test_retained_authority_never_admits_a_different_edit(monkeypatch, change, c
     assert workspace.id not in db.info['_planning_group_authority_contexts']
 
 
+@pytest.mark.parametrize(('fixed', 'original', 'changed', 'code'), [
+    (False, None, 'Approved exception', 'GROUP_EDIT_AUTHORITY'),
+    (False, 'Approved exception', None, 'GROUP_EDIT_AUTHORITY'),
+    (True, 'Approved exception', 'Another exception', 'SESSION_DEFINITION_AUTHORITY'),
+])
+def test_retained_edit_cannot_grant_undo_or_replace_a_reason_outside_its_scope(
+        monkeypatch, fixed, original, changed, code):
+    db, actor, workspace, before, after = _edit(monkeypatch, 2)
+    for content in (before, after, db.saved):
+        content['shifts'][0]['participants'][0].update(fixed=fixed, override_reason=original)
+    groups.require_change_authority(db, actor, workspace, before, after=after)
+    db.saved['shifts'][0]['participants'][0]['override_reason'] = changed
+    with pytest.raises(Problem) as denied:
+        groups.guard_changes(db, actor, workspace, before)
+    assert denied.value.code == code
+    assert workspace.id not in db.info['_planning_group_authority_contexts']
+
+
 def test_revision_change_rechecks_membership_even_on_identical_rows(monkeypatch):
     db, actor, workspace, before, _ = _edit(monkeypatch, 2)
     groups.require_change_authority(db, actor, workspace, before, after=before)

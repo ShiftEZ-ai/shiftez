@@ -9,6 +9,7 @@ from apps.api.errors import require
 from apps.api.serialization import json_value, record
 from apps.api.snapshots import fingerprint, snapshot_hash, workspace_content
 from packages.contracts import schemas as s
+from packages.domain.assignment_override import has_override_reason
 from packages.domain.generation import MANIFEST as GENERATION_LIMITS
 from packages.domain.rota_summary import normalized_check
 from packages.domain.time import aware
@@ -193,7 +194,7 @@ def identical_stored_shift(left, right):
     return True
 
 
-def normalise_shift(shift):
+def normalise_shift(shift, *, reason_changes=()):
     result = {key: copy.deepcopy(shift[key]) for key in _REQUIRED_SHIFT_FIELDS}
     result.update({"series_revision": shift.get("series_revision"), "occurrence_on": shift.get("occurrence_on"),
                    "series_snapshot": copy.deepcopy(shift.get('series_snapshot')),
@@ -204,19 +205,34 @@ def normalise_shift(shift):
     result["participants"] = sorted([{
         **{key: copy.deepcopy(person[key]) if key in person else field.get_default(call_default_factory=True)
            for key, field in s.ParticipantInput.model_fields.items()},
+        **({"has_override_reason": has_override_reason(person)} if person["person_id"] in reason_changes else {}),
         "start": aware(person["start"]).isoformat(), "end": aware(person["end"]).isoformat(), "segments": [
             {key: aware(part[key]).isoformat() for key in ("start", "end")}
             for part in person.get("segments", [])]} for person in shift["participants"]], key=snapshot_hash)
     return result
 
 
-def difference(before, after):
+def difference(before, after, preview=False):
     """Exact content multiset + unambiguous anchors; never invent moved-duty lineage."""
     # A session whose stored row is identical on both sides is unchanged; only the others need normalising.
     later = {shift["id"]: shift for shift in after}
     same = {shift["id"] for shift in before if later.get(shift["id"]) == shift}
-    left = [{"id": shift["id"], "value": normalise_shift(shift)} for shift in before if shift["id"] not in same]
-    right = [{"id": shift["id"], "value": normalise_shift(shift)} for shift in after if shift["id"] not in same]
+    # Preview a grant or its Undo on a retained booking without disclosing any reason text or unrelated exceptions.
+    reason_changes = {}
+    if preview:
+        for shift in before:
+            sid = shift["id"]
+            if sid in same or sid not in later:
+                continue
+            old = {p["person_id"]: has_override_reason(p) for p in shift["participants"]}
+            reason_changes[sid] = {p["person_id"] for p in later[sid]["participants"]
+                                   if p["person_id"] in old and old[p["person_id"]] != has_override_reason(p)}
+
+    def entry_for(shift):
+        return {"id": shift["id"], "value": normalise_shift(shift, reason_changes=reason_changes.get(shift["id"], ()))}
+
+    left = [entry_for(shift) for shift in before if shift["id"] not in same]
+    right = [entry_for(shift) for shift in after if shift["id"] not in same]
     unchanged = len(same)
     # Preserve actual lineage first when comparing a mutation of this workspace.
     right_by_id = {other["id"]: other for other in right}
@@ -456,13 +472,16 @@ def trial_stands(db, actor, workspace, trial):
             and all(prepared_event_currency_matches(db, events) for events in trial.events))
 
 
+PREVIEW_DETAILS = ("left_out", "repeated_times", "override_applied", "override_notice")
+
+
 def preview_reply(source_fingerprint, before, after, validation, counts, result):
     return json_value({"preview": True, "committed": False, "source_revision": before["workspace"]["revision"],
         "source_fingerprint": source_fingerprint, "validation": validation,
-        "impact": difference(before["shifts"], after), "counts": counts,
+        "impact": difference(before["shifts"], after, True), "counts": counts,
         # What would not be added or copied (planning.series_left_out, copy_left_out): said before the save, not only after it.
         # And which start or end is the first of a time that comes twice (planning.session_repeats).
-        **{key: result[key] for key in ("left_out", "repeated_times") if result.get(key) is not None},
+        **{key: result[key] for key in PREVIEW_DETAILS if result.get(key) is not None},
         "message": "Nothing has been saved. Apply with the same revision and source fingerprint to revalidate atomically."},
         copy_containers=False)
 
@@ -533,7 +552,7 @@ def preview(db, actor, command, plan=None, *, replay=False):
         counts = {k: v for k, v in result.items() if k.endswith("_count")}
         if trial is not None and trial.before is not None and trial.conclusions:
             trial.reply = {'source_fingerprint': source_fingerprint, 'counts': counts,
-                           **{key: result.get(key) for key in ('left_out', 'repeated_times', 'shifts', 'removed_shift_ids')}}
+                           **{key: result.get(key) for key in (*PREVIEW_DETAILS, 'shifts', 'removed_shift_ids')}}
             plan['trial'] = trial
             *pending, last = db.info['_planning_preparation']['pending_checks']
             raise planning_preparation.ComputePreparation(*last, final=True, pending=pending)

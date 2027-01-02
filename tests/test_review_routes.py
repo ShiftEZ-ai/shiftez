@@ -1,6 +1,5 @@
 from .clock_support import freeze_clock
 from datetime import UTC, datetime, timedelta
-import copy
 from types import SimpleNamespace
 import uuid
 import pytest

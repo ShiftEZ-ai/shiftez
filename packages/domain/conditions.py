@@ -9,7 +9,6 @@ from calendar import month_abbr, month_name, monthrange
 from copy import copy
 from .time import week_start_of
 
-shallow_copy = copy
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 import json
@@ -17,6 +16,7 @@ import math
 import re
 from functools import lru_cache
 from itertools import combinations, product, tee
+from typing import NamedTuple
 from urllib.parse import quote, unquote
 from weakref import ref
 
@@ -29,6 +29,7 @@ from packages.contracts.schemas import (ALWAYS_MANDATORY_KINDS, CONDITION_FIELD_
 from .time import aware, local_midnight, parse_date, zone_info
 
 
+shallow_copy = copy
 _ALL_WEEKDAYS = frozenset(range(7))
 _KNOWN_SCOPE_KEYS = frozenset({
     'rotation_type_id', 'person_id', 'person_ids', 'category_id', 'category_ids',
@@ -46,11 +47,11 @@ _SNAPSHOT_FACT_KEYS = (
 _FACT_KEY_SET = frozenset(_SNAPSHOT_FACT_KEYS)
 
 
-def _fact_token(data):
+def _fact_token(data, keys=_SNAPSHOT_FACT_KEYS):
     """Identity-and-size token of immutable snapshot facts; invalidates when any fact is replaced or resized."""
     return tuple(
         (id(v), len(v)) if isinstance(v, (list, dict, set, tuple)) else id(v)
-        for v in (data.get(k) for k in _SNAPSHOT_FACT_KEYS)
+        for v in (data.get(k) for k in keys)
     )
 
 
@@ -60,7 +61,7 @@ class EvaluationSnapshot(dict):
     __slots__ = ('fact_token', 'has_current_safety', 'session_selectors', 'scope_answers', 'session_kinds',
                  'safety_view', 'location_ancestors', 'scope_person_answers', 'universal_scopes', 'interval_meta',
                  'person_change_points', 'session_match_meta', 'session_sigs', 'clock_boundaries', 'clock_matches',
-                 'policy_meta', 'avail_people', 'away_rot_people')
+                 'policy_meta', 'avail_people', 'away_rot_people', 'availability_intervals')
 
     def __init__(self, facts, *, fact_token=None):
         super().__init__(facts)
@@ -77,6 +78,7 @@ class EvaluationSnapshot(dict):
         self.universal_scopes, self.interval_meta, self.person_change_points = {}, {}, {}
         self.session_match_meta, self.session_sigs = {}, {}
         self.clock_boundaries, self.clock_matches, self.policy_meta = {}, {}, {}
+        self.availability_intervals = {}
         self.safety_view = None
 
     def __reduce_ex__(self, protocol):
@@ -124,16 +126,18 @@ def snapshot_with_token(snapshot_cls, facts, fact_token):
     return snapshot_cls(facts)
 
 
-def bound_fact_cache(cache, data):
+def bound_fact_cache(cache, data, *, extra=()):
     """Return *cache* only when bound to *data*'s immutable facts; never reuse across modified copies."""
     if cache is None:
         return None
     tok = data.fact_token if type(data) is EvaluationSnapshot else _fact_token(data)
+    if extra:
+        tok = tok, extra, _fact_token(data, extra)
     owner = cache.get('__fact_owner__')
     if owner is None:
         if not cache:
             # Keep every fact container alive with its address so a later copy cannot reuse a dead object's id.
-            cache['__fact_owner__'] = (tok, tuple(data.get(k) for k in _SNAPSHOT_FACT_KEYS))
+            cache['__fact_owner__'] = (tok, tuple(data.get(k) for k in _SNAPSHOT_FACT_KEYS + extra))
             return cache
         return None
     return cache if owner[0] == tok else None
@@ -444,8 +448,9 @@ SAFETY_SCOPE_DEFINITIONS = {
 FLAT_ONE = {'programme_ids': 'programme_id', 'rotation_type_ids': 'rotation_type_id',
             'assignment_type_ids': 'assignment_type_id', 'location_ids': 'location_id'}
 _LEGACY_SAFETY_SCOPE_FIELDS = {single: many for many, single in FLAT_ONE.items()} | {
+    'relief_date_set_id': 'date_set_ids',
     'category_id': 'category_ids', 'trainee_category_ids': 'category_ids', 'overflow_category_ids': 'category_ids',
-    'from_location_id': 'location_ids', 'to_location_id': 'location_ids'}
+    'from_location_id': 'location_ids', 'to_location_id': 'location_ids', 'date_set_id': 'date_set_ids'}
 
 
 def safety_scope_uses_changes(definition, changes, *, tag_views=()):
@@ -1466,10 +1471,7 @@ def rule_holds(data, person_id, shift, a, b, *, rotation_at=None, at_start=NOTHI
             line_start = bool(at_start & LINES)
             result = set()
             for key, c, level in (*by_person.get(person_id, ()), *others):
-                rule = c.get('definition', {}).get('rule') or {}
-                if (c.get('exclude_fixed_schedule') or
-                        (rule.get('kind') == 'block_quota' and
-                         rule.get('exclude_fixed_schedule'))):
+                if _excludes_fixed_schedule(c):
                     if fixed_people is None:
                         from .recurrence import fixed_schedule_people
                         fixed_people = fixed_schedule_people(data)
@@ -2311,7 +2313,7 @@ def _changes_on_a_date(context):
 
     def first(lines):
         """One line for each pair of dates, those near the work first: most lines find their answer at once. None where no date is near."""
-        lines = list({(when, freeze_key([line['definition']['rule'].get(key) for key in ('window_days', 'window_alignment', 'repeat', 'starts_on', 'ends_on')])): (line, who, when)
+        lines = list({(when, freeze_key([line['definition']['rule'].get(key) for key in ('window_days', 'window_alignment', 'date_set_id', 'independent_minimum', 'repeat', 'starts_on', 'ends_on')])): (line, who, when)
                       for line, who, when in lines}.values())
         if work() is None or len(lines) < 2:
             return lines
@@ -3108,10 +3110,14 @@ def setup_excludes(data, policy, shift):
     at any time and for anyone. False also means unknown, so callers still ask the complete question."""
     if type(data) is not EvaluationSnapshot or ('_date_projection' in shift and shift['_date_projection']):
         return False
+    # External commitments have no duty setup. Leave them to the full policy's department check.
+    duty_type = shift.get('assignment_type_id')
+    if duty_type is None:
+        return False
     v = _val()
     scope = v.policy_session_scope(data, policy)  # Without the people it names, who would each need their own answer.
     type_id = scope.get('assignment_type_id')
-    if type_id and type_id != shift['assignment_type_id']:
+    if type_id and type_id != duty_type:
         return True
     if ('service_ids' in scope or 'service_id' in scope) and not v.service_scope_matches(scope, shift):
         return True
@@ -3505,6 +3511,47 @@ def scope_segments(data, scope, person_id, shift, a, b, *, rotation_at=None, at_
     yield from ((lo, hi, matches(lo, hi)) for lo, hi in zip(points, points[1:] + [b]))
 
 
+class _HoursScope(NamedTuple):
+    plain: dict
+    rest: dict
+    clock: dict | None
+    replacements: tuple
+    together: bool
+    exact: bool
+    people: set | None
+    whole_selector: bool
+
+
+def _own_hours_meta(data, policy):
+    """Cache static per-policy metadata for own_hours on the evaluation's _line_index_cache."""
+    cache = data.get('_line_index_cache')
+    policies = data.get('policies', ())
+    if cache is not None:
+        known = cache.setdefault('own_hours_meta', {})
+        entry = known.get(id(policy))
+        if entry is not None and entry[0] is policy and entry[1] is policies and entry[2] == len(policies):
+            return entry[3]
+    v = _val()
+    scope = policy['definition']['scope']
+    plain = unreplaced(scope)
+    rest = {key: value for key, value in plain.items() if key not in _CLOCK_KEYS}
+    clock = {key: scope[key] for key in _CLOCK_KEYS if scope.get(key) is not None}
+    if v.every_day_all_day(clock):
+        clock = None
+    by = replacing_rules(data, scope)
+    together = bool(policy.get('_lines_together'))
+    default_exact = not together and '_counted_scope' in policy and work_of(policy['_counted_scope']) != work_of(plain)
+    named = v.named_people(rest)
+    # For linked limits, a change of rank, programme or skill can switch the
+    # applicable number mid-duty. Inherited strength still reads the whole duty.
+    tree = scope_tree(rest)
+    whole_selector = _asks_a_strength(tree) if together else has_session_lines(tree, {INHERITED_LEVEL, OUTRANKED})
+    meta = _HoursScope(plain, rest, clock, tuple(by), together, default_exact, named, whole_selector)
+    if cache is not None and len(known) < _SCOPE_CACHE_LIMIT:
+        known[id(policy)] = (policy, policies, len(policies), meta)
+    return meta
+
+
 def own_hours(data, policy, person_id, shift, a, b, *, rotation_at=None, exact=None, whole=False):
     """The hours [(from, to)] of a duty at which a limit gives the number, where one rule replaces another: those it names,
     without those of a rule that replaces it. Whose department or rota the duty belongs to makes no difference.
@@ -3512,18 +3559,22 @@ def own_hours(data, policy, person_id, shift, a, b, *, rotation_at=None, exact=N
     A date, a weekday, a time of day and what a person is begin and end at their own moment, also inside a night. Only a
     limit that is replaced and replaces none (not `exact`) reads a duty as it does alone: whole, once it holds for some of it.
     `whole`: some of these hours stand for the duty, on its side of a midnight at which a rule begins or ends."""
-    v, scope = _val(), policy['definition']['scope']
-    rest, clock = _any_time(data, scope)
-    by = replacing_rules(data, scope)
-    together = policy.get('_lines_together')  # beside another line of the same rule each holds for its own hours only
+    v = _val()
+    meta = _own_hours_meta(data, policy)
+    clock, together = meta.clock, meta.together
+    if meta.people is not None and person_id is not None and person_id not in meta.people:
+        return []
+    if rotation_at is None and shift is not None and not shift.get('_date_projection') and not v.session_matches(data, meta.rest, shift):
+        return []
     if exact is None:
-        exact = not together and '_counted_scope' in policy and work_of(policy['_counted_scope']) != work_of(unreplaced(scope))
+        exact = meta.exact
     named = sorted(v.scope_intervals(data, clock, person_id, a, b)) if exact and clock else [(a, b)]
     if not named:
         return []
     # One week's part of a duty: a limit that reads it whole asks for the whole duty and answers for the part.
     first, last = shift[COUNTED][1:] if not exact and not together and COUNTED in shift else (a, b)
-    parts = _in_force(data, policy, rest, person_id, shift, first, last, rotation_at) if exact or together or rotation_at is None else []
+    parts = (_in_force(data, policy, meta, person_id, shift, first, last, rotation_at)
+             if exact or together or rotation_at is None else [])
     if exact:
         hours = [(max(lo, x), min(hi, y)) for lo, hi in parts for x, y in named if x < hi and lo < y]
     elif together:
@@ -3531,9 +3582,9 @@ def own_hours(data, policy, person_id, shift, a, b, *, rotation_at=None, exact=N
     elif rotation_at is None:
         hours = named if any(not clock or v.scope_intervals(data, clock, person_id, lo, hi) for lo, hi in parts) else []
     else:  # a maximum of a period, as `quota_contribution` reads it
-        hours = named if any(scope_matches_throughout(data, unreplaced(scope), person_id, shift, a, b, rotation_at=rotation_at, at_start=reading)
+        hours = named if any(scope_matches_throughout(data, meta.plain, person_id, shift, a, b, rotation_at=rotation_at, at_start=reading)
                              for reading in ((NOTHING,) if policy.get('_throughout') else (PERSON, NOTHING))) else []
-    for other in by:
+    for other in meta.replacements:
         if not hours:
             break
         for lo, hi in own_hours(data, other, person_id, shift, a, b, rotation_at=rotation_at, exact=True):
@@ -3542,65 +3593,69 @@ def own_hours(data, policy, person_id, shift, a, b, *, rotation_at=None, exact=N
         edges, rules = {a, b}, [policy]
         while rules:
             rule = rules.pop()
-            scope = rule['definition']['scope']
-            edges.update(edge for part in _in_force(data, rule, _any_time(data, scope)[0], person_id, shift, a, b, rotation_at) for edge in part)
-            rules.extend(replacing_rules(data, scope))
+            current = _own_hours_meta(data, rule)
+            edges.update(edge for part in _in_force(data, rule, current, person_id, shift, a, b, rotation_at) for edge in part)
+            rules.extend(current.replacements)
         points = sorted(edges)
         return [(lo, hi) for lo, hi in zip(points, points[1:], strict=False) if any(x < hi and lo < y for x, y in hours)]
     return hours
 
 
-def _any_time(data, scope):
-    """(the scope without the rules that replace it and without its days and hours, those days and hours or None)."""
-    cache = data.get('_line_index_cache')
-    known = cache.setdefault('own_hours', {}) if cache is not None else {}
-    entry = known.get(id(scope))
-    if entry is None or entry[0] is not scope:
-        clock = {key: scope[key] for key in _CLOCK_KEYS if scope.get(key) is not None}
-        entry = scope, {key: value for key, value in unreplaced(scope).items() if key not in _CLOCK_KEYS}, None if _val().every_day_all_day(clock) else clock
-        if len(known) < _SCOPE_CACHE_LIMIT:
-            known[id(scope)] = entry
-    return entry[1:]
-
-
-def _in_force(data, policy, scope, person_id, shift, a, b, rotation_at):
-    """The parts [from, to) of a duty in which this limit is in force for the person, whatever its days and hours (`_any_time`).
+def _in_force(data, policy, meta, person_id, shift, a, b, rotation_at):
+    """The parts [from, to) of a duty in which this limit is in force for the person, whatever its days and hours (`_own_hours_meta`).
     A duty is cut only where that begins or ends: a change of the person that the limit does not ask for is no edge."""
+    scope = meta.rest
     data = safety_scope_inputs(data, scope)
-    zone, parts, kept = data['organisation']['timezone'], [], _kept_answers(data, policy, scope, person_id, shift)
+    zone, parts = data['organisation']['timezone'], []
+    # A whole-duty answer can depend on facts outside the part's cache interval.
+    duty_scope_bounds = shift[COUNTED][1:] if meta.whole_selector and shift and COUNTED in shift else None
+    kept = _kept_answers(data, policy, scope, person_id, shift) if rotation_at is None and duty_scope_bounds is None else None
     if kept is not None:
-        of_person, of_duty, edges, answers, asked = kept
+        of_person, of_duty, edges, answers, fact_answers, asked = kept
         changes = _all_change_points(data, person_id) if of_person else ()
-        inside = {*changes[bisect_right(changes, a):bisect_left(changes, b)], *edges[bisect_right(edges, a):bisect_left(edges, b)]}
-        points = [a, *sorted(inside)] if inside else [a]
-        who = person_id if of_person else None, (
-            shift['assignment_type_id'], tuple(shift['service_ids']), shift.get('location_id'),
-            shift.get(COUNTED, (None,))[0]) if of_duty else None
+        c_lo = bisect_right(changes, a) if changes else 0
+        c_hi = bisect_left(changes, b) if changes else 0
+        e_lo = bisect_right(edges, a) if edges else 0
+        e_hi = bisect_left(edges, b) if edges else 0
+        if c_lo < c_hi or e_lo < e_hi:
+            inside = {*changes[c_lo:c_hi], *edges[e_lo:e_hi]}
+            points = [a, *sorted(inside)]
+        else:
+            points = [a]
+        duty_key = None
+        if of_duty:
+            kind = data.session_kinds.get(id(shift)) if type(data) is EvaluationSnapshot else None
+            setup = kind[1] if kind is not None else (
+                shift['assignment_type_id'], tuple(shift['service_ids']), shift.get('location_id'))
+            duty_key = (setup, shift[COUNTED][0] if COUNTED in shift else None)
+        who = person_id if of_person else None
     else:
         points = sorted({*_condition_points(data, scope.get('conditions'), person_id, a, b),
                          *(day for field in ('starts_on', 'ends_on') if policy.get(field) and a < (day := local_midnight(str(policy[field]), zone)) < b)})
-    # A split overnight part is counted in its own period, while person/rank
-    # selectors are authored for the complete duty. Keep the selector answer
-    # stable across the split so a rank acquired during the duty governs every
-    # counted part of that duty.
-    duty_scope_bounds = shift.get(COUNTED, (None, a, b))[1:] if shift and COUNTED in shift else None
-    whole_person_scope = duty_scope_bounds is not None and has_session_lines(scope_tree(scope), {INHERITED_LEVEL, OUTRANKED})
-    for lo, hi in zip(points, [*points[1:], b], strict=False):
-        key = (*who, bisect_right(changes, lo), bisect_right(edges, lo)) if kept is not None else None
-        holds = answers.get(key) if kept is not None else None
-        if holds is None and kept is not None and asked:
-            # Two people of whom the same is recorded, as far as the limit asks, have one answer.
-            held = *(PERSON_FACTS[line['field']](data, person_id, line, lo, hi) for line in asked), *key[1:2], key[3]
-            holds = answers[key] = answers.get(held)
-        if holds is None:
-            scope_a, scope_b = duty_scope_bounds if whole_person_scope else (lo, hi)
-            holds = _val().within_dates(policy, lo, hi, zone) and (
-                scope_applies(data, scope, person_id, shift, scope_a, scope_b) if rotation_at is None
-                else scope_matches_throughout(data, scope, person_id, shift, lo, hi, rotation_at=rotation_at))
-            if kept is not None:
+    within_dates = _val().within_dates
+    for i, lo in enumerate(points):
+        hi = points[i + 1] if i + 1 < len(points) else b
+        if kept is not None:
+            c_idx = bisect_right(changes, lo) if i else c_lo
+            e_idx = bisect_right(edges, lo) if i else e_lo
+            key = (who, duty_key, c_idx, e_idx)
+            holds = answers.get(key)
+            if holds is None and asked:
+                # Two people of whom the same is recorded, as far as the limit asks, have one answer.
+                held = (*(PERSON_FACTS[line['field']](data, person_id, line, lo, hi) for line in asked), duty_key, e_idx)
+                holds = fact_answers.get(held)
+                if holds is not None:
+                    answers[key] = holds
+            if holds is None:
+                holds = within_dates(policy, lo, hi, zone) and scope_applies(data, scope, person_id, shift, lo, hi)
                 answers[key] = holds
                 if asked:
-                    answers[held] = holds
+                    fact_answers[held] = holds
+        else:
+            scope_a, scope_b = duty_scope_bounds or (lo, hi)
+            holds = within_dates(policy, lo, hi, zone) and (
+                scope_applies(data, scope, person_id, shift, scope_a, scope_b) if rotation_at is None
+                else scope_matches_throughout(data, scope, person_id, shift, lo, hi, rotation_at=rotation_at))
         if holds:
             if parts and parts[-1][1] == lo:
                 lo = parts.pop()[0]
@@ -3609,10 +3664,12 @@ def _in_force(data, policy, scope, person_id, shift, a, b, rotation_at):
 
 
 def _kept_answers(data, policy, scope, person_id, shift):
-    """(whether the limit asks who somebody is, whether it asks the kind of duty, the dates of its rules, the answers kept, its
-    conditions on people), or None. Such a limit has one answer between two changes of the person and two of those dates (`_in_force`)."""
+    """(whether the limit asks who somebody is, whether it asks the kind of duty, the dates of its rules, the answers kept,
+    the fact-keyed answers kept, its conditions on people), or None. Such a limit has one answer between two changes of
+    the person and two of those dates (`_in_force`)."""
     cache = data.get('_line_index_cache')
-    if cache is None or person_id is None or shift is None or shift.get('_date_projection') or data.get('_person_dates_cache') is None:
+    if (cache is None or person_id is None or shift is None or shift.get('_date_projection')
+            or shift.get('_outrank_window') or data.get('_person_dates_cache') is None):
         return None
     known, policies = cache.setdefault('in_force', {}), data.get('policies', [])
     entry = known.get(id(policy))
@@ -3620,8 +3677,9 @@ def _kept_answers(data, policy, scope, person_id, shift):
         asks = asks_only(data, scope)
         if asks is not None:
             zone, rules = data['organisation']['timezone'], [policy, *selector_sources(policies, scope.get('conditions'), cache)]
-            asks = *asks, sorted({local_midnight(str(rule[field]), zone) for rule in rules for field in ('starts_on', 'ends_on') if rule.get(field)}), {}, (
-                asked_of_people(data, {'definition': {'scope': scope}}) if asks[0] else None)
+            edges = tuple(sorted({local_midnight(str(rule[field]), zone) for rule in rules for field in ('starts_on', 'ends_on') if rule.get(field)}))
+            asks = (*asks, edges, {}, {},
+                    asked_of_people(data, {'definition': {'scope': scope}}) if asks[0] else None)
         entry = known[id(policy)] = policy, policies, scope, asks
     return entry[3]
 
@@ -3629,7 +3687,7 @@ def _kept_answers(data, policy, scope, person_id, shift):
 def asks_only(data, scope):
     """(whether a scope reads who somebody is, whether it reads the kind of duty), also in the lines that go before it.
     None: it reads something else too, such as a skill, a clock or the strength of another line."""
-    if scope.get('_current_safety_scope') or not _val().every_day_all_day({key: value for key, value in scope.items() if value is not None}):
+    if scope.get('_current_safety_scope') or not _clock_all_day({key: scope[key] for key in _CLOCK_KEYS if scope.get(key) is not None}):
         return None
     fields, lines = set(), _requirements(scope)
     while lines:
@@ -3639,35 +3697,48 @@ def asks_only(data, scope):
                 return None
             lines.extend(line['conditions'])
         elif line['field'] == OUTRANKED:
-            values = absolute_values(line) or ()
-            by_person, others = _winners(data, values)
-            before = [asks_only(data, copy['definition']['scope']) for _, copy, _ in (*others, *(row for rows in by_person.values() for row in rows))]
-            if None in before or any('#' in value for value in values):
+            winners = _shareable_winners(data, line)
+            if winners is None:
                 return None
-            fields.update({'person_ids'} if by_person or any(who for who, _ in before) else (), {'service_ids'} if any(duty for _, duty in before) else ())
-        elif line['field'] in PERSON_FACTS or line['field'] in SESSION_SETUP_FIELDS and not _has_relative(line.get('value')):
+            before = [asks_only(data, winner['definition']['scope']) for winner in winners]
+            if None in before:
+                return None
+            if any(who for who, _ in before):
+                fields.add('person_ids')
+            if any(duty for _, duty in before):
+                fields.add('service_ids')
+        elif (line['field'] in PERSON_FACTS or line['field'] in SESSION_SETUP_FIELDS) and not _has_relative(line.get('value')):
             fields.add(line['field'])
         else:
             return None
     return bool(fields - SESSION_SETUP_FIELDS), bool(fields & SESSION_SETUP_FIELDS)
 
 
+_LISTED_FACT_OPS = frozenset({'any', 'all', 'none', 'is', 'is_not'})
+
+
 def _asked_for(line, held, fold=str):
     """What of the values held can answer this condition: those it lists, or all of them for any other question (`_line_values`)."""
     held = frozenset(map(fold, held))
-    return held.intersection(map(fold, absolute_values(line))) if line.get('op', 'any') in {'any', 'all', 'none', 'is', 'is_not'} else held
+    if line.get('op', 'any') not in _LISTED_FACT_OPS:
+        return held
+    values = absolute_values(line)
+    return held & values if fold is str and isinstance(values, frozenset) else held.intersection(map(fold, values))
 
 
-def _held(name, key):
-    return lambda data, person_id, line, a, b: _asked_for(line, (
-        r.get(key) for r in _val().person_rows(data, name, person_id) if _val().valid_dates(r, a, b, data['organisation']['timezone'])))
+def _dated_fact(data, person_id, line, a, b):
+    # Use the same dated definitions, cohort and programme parents as the evaluator.
+    return _asked_for(line, rule_holds(data, person_id, None, a, b)(line['field']))
 
 
 # All that `rule_holds` reads of a person for a condition on this field, for [a, b) in which nothing of the person changes
 # (`unchanged_stretch`). A field that is not here is asked person by person.
 PERSON_FACTS = {
-    'category_ids': _held('memberships', 'category_id'),
-    'programme_ids': _held('programme_memberships', 'programme_id'),
+    'category_ids': lambda data, person_id, line, a, b: _asked_for(line, _val().categories_for(data, person_id, a, b)),
+    'programme_ids': _dated_fact,
+    'rotation_type_ids': _dated_fact,
+    'cohort_ids': _dated_fact,
+    'eligible_service_ids': _dated_fact,
     'tags': lambda data, person_id, line, a, b: _asked_for(
         line, person_tag_values(data, person_id), lambda tag: str(tag).lower()),
     'person_ids': lambda data, person_id, line, a, b: _asked_for(line, (person_id,)),
@@ -3678,9 +3749,27 @@ PERSON_FACTS = {
 }
 
 
+def _excludes_fixed_schedule(copy):
+    if copy.get('exclude_fixed_schedule'):
+        return True
+    rule = (copy.get('definition') or {}).get('rule') or {}
+    return rule.get('kind') == 'block_quota' and bool(rule.get('exclude_fixed_schedule'))
+
+
+def _shareable_winners(data, line):
+    """A strength or a fixed schedule needs more than the dated facts in a shared answer."""
+    values = absolute_values(line)
+    if values is None or any('#' in value for value in values):
+        return None
+    by_person, others = _winners(data, values)
+    winners = {id(row): row for _, row, _ in others}
+    winners.update((id(row), row) for rows in by_person.values() for _, row, _ in rows)
+    return None if any(map(_excludes_fixed_schedule, winners.values())) else winners.values()
+
+
 def asked_of_people(data, policy):
     """The conditions on people that `own_hours` reads for this limit and those that replace it. None: one has no `PERSON_FACTS`."""
-    asked, seen, copies = [], set(), [policy]
+    asked, named, seen, copies = {}, set(), set(), [policy]
     while copies:
         copy = copies.pop()
         scope = copy['definition']['scope']
@@ -3693,14 +3782,29 @@ def asked_of_people(data, policy):
         while lines:
             line = lines.pop()
             if 'conditions' in line:
+                if line.get('count') == 'each':
+                    return None
                 lines.extend(line['conditions'])
             elif line['field'] == OVERRIDDEN:
                 copies.extend(other for _, other in replacers(data, absolute_values(line) or ()))
-            elif line['field'] in PERSON_FACTS and absolute_values(line) is not None:
-                asked.append(line)
+            elif line['field'] == OUTRANKED:
+                winners = _shareable_winners(data, line)
+                if winners is None:
+                    return None
+                copies.extend(winners)
+            elif line['field'] in PERSON_FACTS and (values := absolute_values(line)) is not None:
+                op = line.get('op', 'any')
+                if line['field'] == 'person_ids' and op in _LISTED_FACT_OPS:
+                    # One identity test distinguishes all named people, even for hundreds of own lines.
+                    named.update(map(str, values))
+                else:
+                    asked[line['field'], op, tuple(values)] = line
             elif line['field'] not in SESSION_FIELDS:
                 return None
-    return asked
+    result = list(asked.values())
+    if named:
+        result.append({'field': 'person_ids', 'op': 'any', 'values': frozenset(named)})
+    return result
 
 
 def unreplaced(scope):
@@ -3731,6 +3835,10 @@ def change_points(data, person_id, a, b):
 
 def unchanged_stretch(data, person_id, a, b):
     """The number of the stretch between two changes of this person in which [a, b) lies, or None when something changes inside."""
+    if person_id is None:
+        # A session-only quota question treats unknown person facts as possible.
+        # It must never reuse the answer for someone with no matching records.
+        return None
     points = _all_change_points(data, person_id)
     n = bisect_right(points, a)
     return n if bisect_left(points, b) <= n else None

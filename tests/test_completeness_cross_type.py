@@ -119,6 +119,21 @@ def test_distinct_qualification_inputs_and_fallbacks(monkeypatch, difference):
     assert data == original
 
 
+@pytest.mark.parametrize('recorded', ['any', 'overtime'])
+def test_booking_modes_share_an_answer_only_while_no_record_names_one(monkeypatch, recorded):
+    data = rota()
+    data['shifts'][1]['overtime'] = True
+    data['eligibilities'][0]['duty_mode'] = recorded
+    calls = calls_for_scan(monkeypatch)
+    for duties in (data['shifts'], data['shifts'][::-1]):
+        expected = validation.record_completeness_issues(data, duties, population_filter=everyone)
+        calls.clear()
+        assert validation.record_completeness_issues(data, duties) == expected
+        assert len(calls) == (1 if recorded == 'any' else 2) * len(data['people'])
+        assert {row['assignment_type_id']: row['people'] for row in expected} == {
+            uid('day'): 1 if recorded == 'any' else 2, uid('late'): 1}
+
+
 def test_shared_composite_grant_stops_at_the_exclusive_end(monkeypatch):
     data = rota(days=2)
     for duty in data['shifts']:

@@ -1,5 +1,7 @@
 import { command, request, ApiError } from '../../core/api/client'
-import type { BoardData, BulkPreview, BulkSelection, InsightPoint, Person, Programme, SheetRow, TimelinePerson } from './types'
+import type { RotationBoard } from '../../contracts/types'
+import { boardGrid } from './rotationBoard'
+import type { BulkPreview, BulkSelection, InsightPoint, Person, Programme, SheetRow, TimelinePerson } from './types'
 
 export const lane3Paths = {
   people: '/api/directory',
@@ -8,7 +10,6 @@ export const lane3Paths = {
   board: '/api/rotation-board',
   fairness: '/api/fairness/distribution',
   workload: '/api/fairness/distribution?metric=hours',
-  exports: '/api/exports',
   bulkRows: '/api/bulk/rows',
   bulkPreview: '/api/commands/preview',
   staged: '/api/bulk/staged',
@@ -29,17 +30,10 @@ export async function readProgrammes(signal?: AbortSignal) {
   const candidates = [data.programmes, data.catalogues?.programmes, data.rows]
   return candidates.find(Array.isArray) ?? []
 }
-export async function readRotationBoard(start?: string, end?: string, signal?: AbortSignal) {
-  const query = new URLSearchParams()
-  if (start) query.set('start', start)
-  if (end) query.set('end', end)
-  const suffix = query.size ? `?${query}` : ''
-  const data = await request<Partial<BoardData>>(`${lane3Paths.board}${suffix}`, { signal })
-  const blocks = Array.isArray(data.blocks) ? data.blocks : []
-  const rows = Array.isArray(data.rows)
-    ? data.rows.map(row => ({ ...row, cells: row.cells && typeof row.cells === 'object' ? row.cells : {} }))
-    : []
-  return { blocks, rows }
+export async function readRotationBoard(start: string, end: string, signal?: AbortSignal) {
+  const query = new URLSearchParams({ start, end })
+  const board = await request<RotationBoard>(`${lane3Paths.board}?${query}`, { signal })
+  return boardGrid(board, start, end)
 }
 function pointsFromResponse(data: unknown): InsightPoint[] {
   if (!data || typeof data !== 'object') return []

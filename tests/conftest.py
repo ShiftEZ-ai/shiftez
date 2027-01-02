@@ -727,6 +727,45 @@ def scale_harness(tmp_path_factory, database_template, request):
     return create
 
 
+_held_collections = None  # while a browser test runs: whether garbage collection was on before it
+
+
+def hold_collections():
+    """Cyclic garbage is not collected again until pytest has let go of the running test."""
+    import gc
+    global _held_collections
+    if _held_collections is None:
+        _held_collections = gc.isenabled()
+        gc.disable()
+
+
+@pytest.hookimpl(wrapper=True, tryfirst=True)
+def pytest_runtest_protocol(item, nextitem):
+    """After a browser test, collect on this thread, which is Playwright's own, and only now: until here pytest holds the
+    test's fixtures, and a collection would walk its whole app to free nothing of it. Once the module's fixtures have ended
+    too, what is left is meant to stay, such as loaded modules and shared caches, and later collections need not walk it
+    either. Set aside earlier, a module's own server would never be freed. tryfirst: outside every other plugin, so that no
+    time limit of a test counts the collection."""
+    import gc
+    global _held_collections
+    try:
+        return (yield)
+    finally:
+        if _held_collections is not None:
+            was_enabled, _held_collections = _held_collections, None
+            try:
+                gc.collect()
+                module_ended = nextitem is None or nextitem.getparent(pytest.Module) is not item.getparent(pytest.Module)
+                # A failed test's app is still held, by the exception pytest leaves in `sys` until the next test's call.
+                # Set aside now, it would never be freed: a later collection frees it.
+                failed = any(getattr(sys, name, None) is not None for name in ('last_exc', 'last_value'))
+                if module_ended and not failed:
+                    gc.freeze()
+            finally:
+                if was_enabled:
+                    gc.enable()
+
+
 @pytest.hookimpl(wrapper=True)
 def pytest_runtest_makereport(item, call):
     """Keep phase reports on the item and retain captured subprocess output in JUnit."""
@@ -811,7 +850,6 @@ class BrowserSession:
         self._start,self._launch,self.playwright,self.browser=start,launch,None,None
         self.whole=False  # whether the whole desktop browser is open, for a test marked full_browser
         self.last_test=None  # the test that last took the browser: named when the next one finds it dead
-        self.settled=False  # whether the objects that live as long as the worker are out of the collector's way
 
     def alive(self):
         # shortcut: Playwright has no public probe for a dead driver connection (playwright 1.64.1 sync API: its dispatcher

@@ -1906,13 +1906,18 @@ export type DateSetAdjustmentInput = {
   "reason": string;
   "entry_id": string;
   "year": number;
-  "override": DateSetOverride | null;
+  "override": DateSetOverride | DateSetCancellation | null;
 };
 
 export type DateSetCalendarRule = {
   "date_set_id": string;
   "entry_names"?: Array<string>;
   "windows"?: Array<OpeningWindow>;
+};
+
+export type DateSetCancellation = {
+  "year": number;
+  "cancelled": true;
 };
 
 export type DateSetCopyInput = {
@@ -1934,7 +1939,7 @@ export type DateSetEntry = {
   "last_day_of_month"?: boolean;
   "start_year"?: number | null;
   "fixed_duration"?: boolean;
-  "overrides"?: Array<DateSetOverride>;
+  "overrides"?: Array<DateSetOverride | DateSetCancellation>;
 };
 
 export type DateSetEntryDeleteInput = {
@@ -4366,6 +4371,11 @@ export type NamedInput = {
   "description"?: string;
 };
 
+export type NewOrganisationTimezone = {
+  "value": string;
+  "locked": boolean;
+};
+
 export type NotificationAudienceGroup = {
   "reason": "on_rota" | "coordinator" | "approver" | "has_wish";
   "count": number;
@@ -5515,7 +5525,7 @@ export type PlatformOrganisationChanged = {
 export type PlatformOrganisationCreate = {
   "id": string;
   "name": string;
-  "timezone": string;
+  "timezone"?: string;
   "week_start": number;
   "department_name": string;
   "first_admin": PlatformFirstAdmin;
@@ -5539,6 +5549,7 @@ export type PlatformOrganisationEvent = {
 
 export type PlatformOrganisationList = {
   "organisations": Array<PlatformOrganisation>;
+  "creation_timezone": NewOrganisationTimezone;
   "total": number;
   "next_cursor"?: string | null;
 };
@@ -7490,7 +7501,7 @@ export type ScheduleLook = {
   "group"?: "type" | "service" | "location" | "time" | "person" | "rank" | "programme" | "tag" | "team" | "part" | "status" | "date" | "duty" | "none" | null;
   "then"?: "type" | "service" | "location" | "time" | "person" | "rank" | "programme" | "tag" | "team" | "part" | "status" | "date" | "duty" | "none" | null;
   "cells"?: "names" | "codes" | "counts" | null;
-  "status"?: Array<"breaks" | "open" | "improve" | "away" | "overtime" | "locked" | "staffed"> | null;
+  "status"?: Array<"breaks" | "open" | "improve" | "away" | "overtime" | "lead" | "locked" | "staffed"> | null;
   "statusMatch"?: "any" | "all" | null;
   "sort"?: Array<LookSort> | null;
   "groupOrder"?: "own" | "az" | "trouble" | "most" | null;
@@ -7516,6 +7527,8 @@ export type ScheduleLook = {
   "monthShow"?: "names" | "diff" | "marks" | "rows" | null;
   "teamRows"?: number | null;
   "yearShow"?: "fix" | "fill" | "away" | null;
+  "totalForm"?: "both" | "bar" | "number" | null;
+  "totalNumber"?: "of" | "total" | "left" | null;
 };
 
 export type ScheduleParticipant = {
@@ -10074,7 +10087,7 @@ export const PRINT_COVERAGE_KEYS = ["type", "service", "location"] as const;
 export const PRINT_TEAM_KEYS = ["rank", "programme", "tag"] as const;
 export const PRINT_SORT_LABELS = {"time": "Time", "name": "Name A\u2013Z", "name_desc": "Name Z\u2013A", "hours_desc": "Most hours first", "hours_asc": "Fewest hours first"} as const;
 export const PRINT_PAGE_PARTS = {"people": "People", "time": "Times", "hours": "Hours", "duty": "Duty", "code": "Short codes", "service": "Service", "location": "Location", "rank": "Rank", "programme": "Programme", "tags": "Tags", "lead": "Team lead", "overtime": "Overtime", "supervisor": "Supervision teams", "open": "Open places", "places": "Places filled", "away": "Leave days", "rotations": "Rotations", "targets": "Hours target"} as const;
-export const PRINT_PAGE_ASKED = ["programme", "tags", "overtime", "away", "rotations", "targets"] as const;
+export const PRINT_PAGE_ASKED = ["programme", "tags", "away", "rotations", "targets"] as const;
 export const PRINT_MIN_SCALE_DEFAULT = 0.8 as const;
 export const PRINT_MIN_SCALE_LIMITS = {"minimum": 0.6, "maximum": 1.0} as const;
 export const OFFLINE_DUTIES_TTL_HOURS_DEFAULT = 24 as const;

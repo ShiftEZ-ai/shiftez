@@ -78,7 +78,7 @@ def test_a_rule_waiting_for_approval_says_why_and_offers_open_it():
     assert "const add:HTMLButtonElement|null=editable?button('+ New line'" in CATALOGUE
     assert ":blocked?disabledWhy(button('+ New line'" not in CATALOGUE
     # The Rules list: Propose says why; the rule page keeps the DEV omission for "+ New line" while waiting.
-    assert "syncPropose(proposeBtn,n,n?bench?.held():'');" in TREE and "syncPropose(proposeBtn,n,blocked||refusal(),openIt());" in CATALOGUE
+    assert "syncPropose(proposeBtn,n,held);" in TREE and "syncPropose(proposeBtn,n,blocked||refusal(),openIt());" in CATALOGUE
     assert "`${e.name} already has a change waiting for approval`" in TREE and "button('Open it',()=>proposalPanel(" in TREE
 
 

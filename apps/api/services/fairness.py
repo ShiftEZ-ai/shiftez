@@ -222,7 +222,7 @@ def _goals_scope(actor):
 
 def _goals_tag(actor, workspace_id, who, first, last, inputs):
     from .conditional_reads import revision_etag
-    return revision_etag("fairness-goals-v6", actor.department_id, *_goals_scope(actor),
+    return revision_etag("fairness-goals-v6", f.VERSION, actor.department_id, *_goals_scope(actor),
                          workspace_id, who, first, last, *inputs)
 
 
@@ -237,7 +237,7 @@ def distribution_etag(db, actor, metric='duties', who=None, type_ids=None, servi
                       starts_on=None, ends_on=None, group_by=None, location_ids=None, within=True,
                       workspace_id=None, goal_id=None):
     first, last = period(starts_on, ends_on)
-    return _dashboard_etag(db, actor, "fairness-distribution-v2", metric, who, type_ids, service_ids,
+    return _dashboard_etag(db, actor, "fairness-distribution-v2", f.VERSION, metric, who, type_ids, service_ids,
                            first, last, group_by, location_ids, within, workspace_id, goal_id,
                            workspace_id=workspace_id, with_offers=metric not in f.WISH_METRICS)
 
@@ -643,7 +643,7 @@ def history(db, data, policies, alternations=None):
 
     prepare_history_window(db, data)
     data = {**data, '_line_index_cache': {}, '_person_dates_cache': {}, '_person_rows': index_person_rows(data),
-            '_fair_share_eligibility': {}}
+            '_fair_share_eligibility': {}, '_eligibility_rule_cache': {}}
     department = data['workspace']['department_id']
     groups = f.goal_groups(data, policies, ranked=None)
     goals = {f.goal_identity(p): p for group in groups for p in group}
@@ -693,7 +693,7 @@ def history(db, data, policies, alternations=None):
             **published_places(data, issued_places(snapshot)),
             'organisation': {**data['organisation'], 'timezone': snapshot.get('timezone') or data['organisation']['timezone']},
             '_line_index_cache': {}, '_person_dates_cache': {}, '_policy_applies_cache': {},
-            '_scope_interval_cache': {}, '_bucket_keys_cache': {}, '_fair_share_eligibility': {},
+            '_scope_interval_cache': {}, '_bucket_keys_cache': {}, '_fair_share_eligibility': {}, '_eligibility_rule_cache': {},
             '_policy_applies_people': True}
         context['_person_rows'] = index_person_rows(context)
         context['_fair_share_history_shifts'] = snapshot['shifts']
@@ -1064,6 +1064,7 @@ def department_data(db, actor, first, last, *, include_offers=False, workspace_i
 
 def _department_data(db, department_id, first, last, include_offers, workspace_id, include_period_facts,
                      *, organisation_id=None, timezone=None):
+    from .accounting_calendars import visible_clause as visible_accounting_calendars
     if organisation_id is None or (include_offers and timezone is None):
         D, O = m.Department, m.Organisation
         organisation_id, timezone = db.execute(
@@ -1075,7 +1076,8 @@ def _department_data(db, department_id, first, last, include_offers, workspace_i
                **{name: (cls, cls.department_id == department_id) for name, cls in DEPARTMENT_CATALOGUES.items()},
                'tags': (m.Tag, m.Tag.department_id == department_id),
                'tag_members': (m.TagMember, m.TagMember.department_id == department_id),
-               'date_sets': (m.DateSet, m.DateSet.department_id == department_id)}
+               'date_sets': (m.DateSet, m.DateSet.department_id == department_id),
+               'accounting_calendars': (m.AccountingCalendar, visible_accounting_calendars(organisation_id, department_id))}
     if include_period_facts:
         sources.update(period_sources(department_id, first, last))
     if include_offers:
@@ -1103,6 +1105,7 @@ def _department_data(db, department_id, first, last, include_offers, workspace_i
             data[name] = acquired[name]
     data['tags'] = tag_data(db, [department_id], acquired=acquired)
     data['date_sets'] = date_set_data(db, [department_id], acquired=acquired['date_sets'])
+    data['accounting_calendars'] = {r['id']: r for r in acquired['accounting_calendars']}
     if include_offers:
         data['location_types'] = {r['id']: r for r in acquired['location_types']}
         has_overtime = _has_overtime_sources(acquired['policies'], acquired['scheduling_facts'])

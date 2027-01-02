@@ -340,6 +340,17 @@ def _(h, kind):
     return Change('admin', {'reason': REASON, **DATE_SET_CHANGES[kind](entry)}, row)
 
 
+@case('accounting_calendar.create', 'accounting_calendar.update')
+def _(h, kind):
+    base = {'department_id': h.seed['department_id'], 'slug': f'period-{uuid.uuid4().hex[:8]}',
+            'label': 'Synthetic period', 'kind': 'calendar_month', 'timezone': 'UTC', 'week_start': 0,
+            'planning_cadence': 'calendar_month', 'effective_from': '2026-01-01'}
+    if kind == 'accounting_calendar.create':
+        return Change('admin', base)
+    created = h.command('admin', 'accounting_calendar.create', base)['record']
+    return Change('admin', {**base, 'label': 'Synthetic updated period'}, created)
+
+
 @case('planning_group.create', 'planning_group.update', 'planning_group.rollback')
 def _(h, kind):
     from .test_planning_groups_drafts import group, settings, tree
@@ -1705,7 +1716,7 @@ def _(h, kind):
     from apps.api.services import github_integrations
     from .test_github_integrations import KEY, OTHER_TOKEN, REPO, TOKEN
     object.__setattr__(h.settings, DATA_KEY_ATTR, KEY)
-    accepted = (github_integrations, 'check_repository', lambda repo, token: (True, None))  # never the real host
+    accepted = (github_integrations, 'check_repository', lambda repo, token, *, deadline: (True, None))  # never the real host
     if kind.endswith('connect') and not kind.endswith('disconnect'):
         return Change('operator', {'repo': REPO, 'token': OTHER_TOKEN}, patches=(accepted,), stale={'expected_revision': 7})
     from unittest.mock import patch

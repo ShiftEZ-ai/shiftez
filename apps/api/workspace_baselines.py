@@ -83,7 +83,7 @@ FULL_CAPTURE_V2_STORED = {
                      "rotation_type_service_grants", "rotations", "scheduling_facts", "type_lead_ownership"), list),
 }
 # Families the registry gained after the format was fixed: a new capture must hold them, an older one may not.
-FULL_CAPTURE_V2_LATER = {"catalogue_conversions": list}
+FULL_CAPTURE_V2_LATER = {"catalogue_conversions": list, "accounting_calendars": dict}
 LIVE_SAFETY_KINDS = frozenset(s.NEVER_OVERRIDDEN)
 ZERO_LIMIT_KINDS = frozenset({"max_duties", "max_hours", "max_consecutive_days", "max_consecutive_weekends", "block_quota"})
 LIVE_DRIFT_KEYS = frozenset(key for key, spec in SNAPSHOT_INPUT_BASELINE.items() if spec.classification == "live")
@@ -1081,6 +1081,8 @@ def binds_on_todays_lists(definition):
 def sized_by_working_days(policy, moved):
     """Whether a mandatory quota is made smaller in a part of its period, by days that moved: every least number, and
     whichever the rule asks for. The clinics' calendars count only where the rule counts by rotation."""
+    from packages.domain.rule_lines import _quota_block
+
     def sized(settings, sides):
         bounds = settings.get("proration_bounds")
         return ("minimum" in sides if bounds is None else bool(sides) if bounds == "both" else bounds in sides) and (
@@ -1092,14 +1094,17 @@ def sized_by_working_days(policy, moved):
     if rule["kind"] != "catalogue":
         return sized(rule, {"minimum", "maximum"} if rule["comparison"] == "range" else {rule["comparison"]})
     sides = {"min": "minimum", "max": "maximum"}
-    def block_quota_settings(line):
-        settings = line.get("settings") if isinstance(line, dict) else None
-        block = settings.get("block_quota") if isinstance(settings, dict) else None
-        return block if isinstance(block, dict) else {}
-
-    return any(sized(block_quota_settings(line),
-                     {sides[key] for key in (line.get("numbers") if isinstance(line.get("numbers"), dict) else ()) if key in sides})
-               for line in (rule.get("lines") if isinstance(rule.get("lines"), list) else ()) if isinstance(line, dict))
+    for line in rule.get("lines") or ():
+        if not isinstance(line, dict) or not isinstance(line.get("numbers"), dict):
+            continue
+        try:
+            settings = _quota_block(rule, line)
+        except ValidationError:
+            # Recheck damaged settings instead of certifying that the calendar change is irrelevant.
+            return True
+        if sized(settings, {sides[key] for key in line["numbers"] if key in sides}):
+            return True
+    return False
 
 
 def _needs_todays_lists(policy, memberships, changes, tag_views):
@@ -1182,9 +1187,17 @@ def prospective_safety_policies(frozen, current, overrides):
     return prospective, set(selected) | explicit.keys()
 
 
+def _default_group_hash(group):
+    # Omitted groups store only a digest. Preserve the historical encoding when no accounting
+    # calendars are visible. Captured groups still need the empty key to prove coverage.
+    if group.get("accounting_calendars") == {}:
+        group = {key: value for key, value in group.items() if key != "accounting_calendars"}
+    return snapshot_hash(group)
+
+
 def _drift_group_hash(payload, source, department_id=None, *, workspace_id=None):
     """Hash only refreshable baseline inputs; live person data is never a refresh conflict."""
-    return snapshot_hash(_drift_group(payload, source, department_id, workspace_id=workspace_id))
+    return _default_group_hash(_drift_group(payload, source, department_id, workspace_id=workspace_id))
 
 
 def _workspace_rule(row, department_id, workspace_id):
@@ -1200,6 +1213,9 @@ def _drift_group(payload, source, department_id=None, *, tag_owners=None, worksp
         def belongs(row):
             return row.get("department_id", (tag_owners or {}).get(row.get("id"))) == department_id
 
+        if "accounting_calendars" in value:
+            value["accounting_calendars"] = {ident: row for ident, row in value["accounting_calendars"].items()
+                                             if row["department_id"] in (None, department_id)}
         if source == "rules" and workspace_id is not None:
             for key in {"policies", "source_bindings"} & value.keys():
                 value[key] = [row for row in value[key] if _workspace_rule(row, department_id, workspace_id)]
@@ -2060,12 +2076,16 @@ def capture_draft_baseline(db, workspace, actor_id, scope=None, *, payload=None,
     row = capture(db, workspace, actor_id, scope, payload=payload,
                   workspace_revision=workspace_revision, reason=reason, schema_version=schema_version,
                   prepared=prepared, prepared_out=prepared_out)
-    saved = latest(db, workspace.id)
-    require(saved is not None and saved.id == row.id, "BASELINE_CAPTURE_FAILED",
+    # Both capture paths flush the immutable row. Check which write won in the database
+    # without transferring the entire payload back into the same ORM identity.
+    saved = latest_metadata(db, workspace.id)
+    require(saved is not None and saved.id == row.id and saved.workspace_id == row.workspace_id
+            and saved.workspace_revision == row.workspace_revision and saved.payload_hash == row.payload_hash,
+            "BASELINE_CAPTURE_FAILED",
             "The draft baseline could not be saved; scheduling is unavailable", 409)
-    verify_in_transaction(db, saved)
-    baseline_rows(db)[(workspace.id, workspace.revision)] = saved
-    return saved
+    verify_in_transaction(db, row)
+    baseline_rows(db)[(workspace.id, workspace.revision)] = row
+    return row
 
 
 def _latest_ordering():
@@ -2096,6 +2116,7 @@ def _refresh_drift_inputs(db, workspace, organisation_id):
     `rotation_type_service_grants`, and `people` tag members) that `_drift_group` discards.
     """
     from .serialization import records_many
+    from .services.accounting_calendars import visible_clause as visible_accounting_calendars
     from .services.date_sets import data as date_set_data
     from .services.org_floors import projected_rows
     from .snapshots import (ORG_FLOOR_ORDER, POLICY_ORDER, SCHEDULING_ORDER, SNAPSHOT_INPUT_SOURCE_SPECS,
@@ -2118,6 +2139,7 @@ def _refresh_drift_inputs(db, workspace, organisation_id):
             or spec.key in _REFRESH_DRIFT_SCHEDULING
         )
     }
+    sources['accounting_calendars'] = (m.AccountingCalendar, visible_accounting_calendars(org.id, dep_id))
     sources['tag_members'] = (
         m.TagMember,
         (m.TagMember.department_id == dep_id) & (m.TagMember.kind != 'people'),
@@ -2863,7 +2885,7 @@ def _diff(row, workspace, current, *, people_labels=None, tag_labels=None,
 
     for source in SOURCE_NAMES:
         current_group = _drift_group(current, source, department_id, tag_owners=owners, workspace_id=workspace.id)
-        department_hashes[source] = snapshot_hash(current_group)
+        department_hashes[source] = snapshot_hash(current_group) if source in included else _default_group_hash(current_group)
         cur_shape = _group_shape_key(current_group) if (cached_base_digests is not None or new_base_digests is not None) else None
 
         base_group = None

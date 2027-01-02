@@ -57,29 +57,67 @@ def with_leave(item, value):
 
 
 def sanitize_leave_details(body, mode, can_disclose, *, opaque_fields=()):
-    """Apply the leave disclosure shape to leave-bearing nodes and their details."""
-    fields = {'type', 'starts_on', 'ends_on'} | ({'note'} if mode == 'details' else set())
-
-    # A department's check holds several plain values for each object or list: only the latter are visited.
-    def walk(node, detail=False):
-        if isinstance(node, list):
-            for child in node:
-                if isinstance(child, (dict, list)):
-                    walk(child, detail)
-        elif isinstance(node, dict):
-            leave_node = detail or node.get('code') in LEAVE_CODES or 'availability_id' in node
-            if leave_node and 'leave' in node:
-                shown = node['leave']
-                if not can_disclose or not isinstance(shown, dict):
-                    with_leave(node, None)
-                else:
-                    with_leave(node, {key: shown[key] for key in fields if key in shown} or None)
-            for key, child in node.items():
-                if isinstance(child, (dict, list)) and key not in opaque_fields:
-                    walk(child, leave_node and key == 'detail')
-
-    walk(body)
+    """Apply the leave disclosure shape to leave-bearing nodes and their details in place."""
+    _walk_leave(body, mode, can_disclose, opaque_fields, in_place=True)
     return body
+
+
+def _walk_leave(body, mode, can_disclose, opaque_fields, *, in_place, team=False, own_person=None, category_only=False):
+    """Sanitize every visible branch and collect writable targets for the batched leave lookup."""
+    fields = {'type', 'starts_on', 'ends_on'} | ({'note'} if mode == 'details' else set())
+    items = []
+
+    def walk(node, person=None, start=None, end=None, detail=False, collect=False):
+        result = node
+        if isinstance(node, list):
+            for index, child in enumerate(node):
+                if isinstance(child, (dict, list)):
+                    value = walk(child, person, start, end, detail, collect)
+                    if value is not child:
+                        if result is node:
+                            result = node.copy()
+                        result[index] = value
+            return result
+        if not isinstance(node, dict):
+            return node
+
+        code = node.get('code')
+        leave_node = detail or code in LEAVE_CODES or 'availability_id' in node
+        clean = leave_node and 'leave' in node
+        strip_ids = collect and category_only and '_availability_ids' in node
+        evidence = node['_availability_ids'] if strip_ids else None
+        target = False
+        if collect:
+            person, start, end = node.get('person_id') or person, node.get('start') or start, node.get('end') or end
+            target = (code == 'UNAVAILABLE' and person and start and end
+                      and (team or person == own_person) and (not category_only or evidence))
+
+        # The same finding may occur under different people or inside an opaque branch.
+        if not in_place and (clean or strip_ids or target):
+            result = node.copy()
+        if clean:
+            shown = node['leave']
+            if not can_disclose or not isinstance(shown, dict):
+                with_leave(result, None)
+            else:
+                with_leave(result, {key: shown[key] for key in fields if key in shown} or None)
+        if strip_ids:
+            del result['_availability_ids']
+        if target:
+            items.append((result, person, aware(start), aware(end), evidence))
+            if 'other_shift_id' in node:
+                collect = False  # Clash metadata still needs sanitizing.
+
+        for key, child in result.items():
+            if isinstance(child, (dict, list)) and key not in opaque_fields:
+                value = walk(child, person, start, end, leave_node and key == 'detail', collect)
+                if value is not child:
+                    if result is node:
+                        result = node.copy()
+                    result[key] = value
+        return result
+
+    return walk(body, collect=bool(category_only or team or own_person)), items
 
 
 def leave_setting(department, actor):
@@ -145,15 +183,16 @@ def with_leave_wording(db, actor, body):
 
 
 def disclose_leave(db, actor, body, *, category_only=False, own_only=False, opaque_fields=()):
-    """`body` in this reader's leave wording, with `leave` on every UNAVAILABLE item. Use the returned value."""
+    """Return this reader's leave wording and findings without changing the source."""
     department = current_request_parent(db, m.Department, actor.department_id)  # Held here, so it is read once.
     if general_leave_wording(department, actor):
         body = _neutral(body)
-    return _add_leave(db, actor, body, category_only=category_only, own_only=own_only, opaque_fields=opaque_fields)
+    return _add_leave(db, actor, body, category_only=category_only, own_only=own_only,
+                      opaque_fields=opaque_fields, in_place=False)
 
 
-def _add_leave(db, actor, body, *, category_only=False, own_only=False, opaque_fields=()):
-    """Adds `leave` to every UNAVAILABLE item in `body` (in place; returns it). An item's person and time come from
+def _add_leave(db, actor, body, *, category_only=False, own_only=False, opaque_fields=(), in_place=True):
+    """Adds `leave` to every UNAVAILABLE item in `body` (in place for overlap flags). An item's person and time come from
     itself or the nearest enclosing object (a Why row's person, an open place's session).
     Category-only reads use the item's covering records and disclose a label only if they all agree.
     Own-only mode supplies the linked person's leave type for published-duty labels."""
@@ -166,30 +205,8 @@ def _add_leave(db, actor, body, *, category_only=False, own_only=False, opaque_f
     if (not own_only and not team and not category_only and actor is not None
             and actor.permits(*TEAM_READER_ROLES) and getattr(actor, 'person_id', None)):
         own_person = actor.person_id
-    sanitize_leave_details(body, mode, bool(team and mode != 'none'), opaque_fields=opaque_fields)
-    if not category_only and not team and not own_person:
-        return body
-    items = []
-
-    def walk(node, person, start, end):
-        if isinstance(node, list):
-            for child in node:
-                if isinstance(child, (dict, list)):
-                    walk(child, person, start, end)
-            return
-        if not isinstance(node, dict):
-            return
-        person, start, end = node.get('person_id') or person, node.get('start') or start, node.get('end') or end
-        evidence = node.pop('_availability_ids', ()) if category_only else None
-        if (node.get('code') == 'UNAVAILABLE' and person and start and end
-                and (team or person == own_person) and (not category_only or evidence)):
-            items.append((node, person, aware(start), aware(end), evidence))
-            if 'other_shift_id' in node:
-                return  # Clash metadata and cancel commands contain no nested findings.
-        for key, child in node.items():
-            if key not in opaque_fields and isinstance(child, (dict, list)):
-                walk(child, person, start, end)
-    walk(body, None, None, None)
+    body, items = _walk_leave(body, mode, bool(team and mode != 'none'), opaque_fields, in_place=in_place,
+                              team=team, own_person=own_person, category_only=category_only)
     if not items or category_only and (mode == 'none' or not team):
         return body
     from .planning import chunks

@@ -183,9 +183,15 @@ def test_forced_row_security_requires_matching_organisation(pg, runtime):
 @pytest.mark.postgres
 def test_concurrent_calendar_writes_serialize_only_for_the_same_scope(pg):
     engine = pg.app.state.engine
-    with transaction(engine, write=True, serialize=False) as first:
-        first.add(calendar(pg.seed))
-        first.flush()
+    # Hold only the migration's range lock. An ORM flush also locks the organisation's
+    # shared snapshot revision, which would mask whether the trigger scopes its lock.
+    with engine.begin() as first:
+        row = calendar(pg.seed)
+        first.execute(m.AccountingCalendar.__table__.insert().values(
+            {column.key: getattr(row, column.key) for column in m.AccountingCalendar.__table__.columns
+             if getattr(row, column.key) is not None}))
+        revision = select(m.Organisation.input_revision).where(m.Organisation.id == pg.seed["organisation_id"])
+        before = first.scalar(revision)
         with transaction(engine, write=True, serialize=False) as second:
             second.execute(text("SET LOCAL lock_timeout = '100ms'"))
             second.add(calendar(pg.seed, department_id=pg.seed["department_id"]))
@@ -194,6 +200,7 @@ def test_concurrent_calendar_writes_serialize_only_for_the_same_scope(pg):
                 second.add(calendar(pg.seed, effective_from=BOUNDARY))
                 second.flush()
             assert blocked.value.orig.sqlstate == "55P03"
+        assert first.scalar(revision) == before + 1
     with pytest.raises(IntegrityError, match="overlapping accounting calendars"), transaction(engine, write=True) as db:
         db.add(calendar(pg.seed, effective_from=BOUNDARY))
         db.flush()

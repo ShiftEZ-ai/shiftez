@@ -8,11 +8,13 @@ import hashlib
 from itertools import chain
 import json
 
+from pydantic import TypeAdapter, ValidationError
+
 from .conditions import (COUNT_BUCKET, _bucket_descriptor, absolute_values, active_rules, multiple_versions,
                          obligation_slot, selector_dependencies, selector_scopes)
 from .serialization import json_default
-from .time import aware, local_midnight
-from packages.contracts.schemas import GENERATION_RUNTIME_OPTIONS, GenerationOptions, safety_rule
+from .time import aware, for_the_whole_duty, local_midnight
+from packages.contracts.schemas import GENERATION_RUNTIME_OPTIONS, GenerationOptions, Sha256, safety_rule
 
 FORMAT = 3
 QUOTA_ADVICE_VERSION = 2  # Includes live qualifications for projected recurring duties.
@@ -35,7 +37,7 @@ FIELDS = {
                     'assignment_type_ids', 'service_ids', 'strength'),
     'availability': ('id', 'person_id', 'kind', 'start', 'end', 'counts_as_unavailable', 'retracted', 'source_kind',
                      'import_batch_id', 'import_row_no', 'category', 'effective_from', 'effective_until',
-                     'status', 'unresolved'),
+                     'status', 'unresolved', 'verified_leave_request'),
     'rotation_leave_availability': ('id', 'person_id', 'kind', 'start', 'end', 'counts_as_unavailable', 'leave_type_id',
                                    'retracted', 'source_kind', 'import_batch_id', 'import_row_no',
                                    'category', 'effective_from', 'effective_until', 'status', 'unresolved'),
@@ -322,7 +324,31 @@ def toolchain(quota_policy_limit):
             'fairness': FAIRNESS_VERSION, 'quota': QUOTA_VERSION, 'quota_policy_limit': quota_policy_limit}
 
 
+_CHECK_COMPONENTS = ('content', 'mandatory_inputs', 'objective_inputs', 'toolchain')
+_DIGEST = TypeAdapter(Sha256)
 FEASIBILITY_COMPONENTS = ('content', 'mandatory_inputs', 'toolchain')
+
+
+def is_digest(value):
+    try:
+        _DIGEST.validate_python(value, strict=True)
+    except ValidationError:
+        return False
+    return True
+
+
+def _check_token(components):
+    return digest({'format': FORMAT, **components})
+
+
+def matches_check_manifest(value, fingerprint):
+    """A stored whole-check token must be reproducible from all its component digests."""
+    if not isinstance(value, dict) or type(value.get('format')) is not int or value['format'] != FORMAT:
+        return False
+    components = value.get('components')
+    return (isinstance(components, dict) and len(components) == len(_CHECK_COMPONENTS)
+            and all(is_digest(components.get(key)) for key in _CHECK_COMPONENTS)
+            and value.get('token') == fingerprint == _check_token(components))
 
 
 def feasibility_token(data):
@@ -335,8 +361,12 @@ def feasibility_digest(version, components):
 
 
 def advice_cache_hint(status):
-    """An old full-token cache cannot tell us whether a minimum applies."""
-    return {'quota_advice': QUOTA_ADVICE_VERSION} if status in ('draft', 'submitted', 'approved') and QUOTA_ADVICE_VERSION else {}
+    """A saved fingerprint cannot prove which quota windows were loaded under different bounds."""
+    from .quotas import snapshot_limits
+
+    if status not in ('draft', 'submitted', 'approved') or not QUOTA_ADVICE_VERSION:
+        return {}
+    return {'quota_advice': [QUOTA_ADVICE_VERSION, *snapshot_limits()]}
 
 
 def live_safety_scope_inputs(data, *, departments=None, people=None):
@@ -450,33 +480,78 @@ def skill_dependencies(inputs, granted):
     if not granted:
         return granted
     named = set()
+    seen = {}
 
-    def uses_any(node):
-        if isinstance(node, list):
-            return any(uses_any(item) for item in node)
-        if not isinstance(node, dict):
-            return False
-        if node.get('field') == 'capability_ids':
-            values = absolute_values(node)
-            if values is None or node.get('op') in {'empty', 'not_empty'}:
-                return True
-            named.update(values)
-        if node.get('field') == COUNT_BUCKET:
-            return any(uses_any(_bucket_descriptor(value)[0]) for value in absolute_values(node) or ())
-        named.update(node.get('capability_ids') or ())
-        if skill := node.get('capability_id'):
-            named.add(skill)
-        return any(uses_any(value) for value in node.values())
+    for root in inputs:
+        stack = [root]
+        while stack:
+            node = stack.pop()
+            if not isinstance(node, (dict, list)) or id(node) in seen:
+                continue
+            # Keep the object alive even when it came from a generator or an evicted bucket.
+            seen[id(node)] = node
+            if isinstance(node, list):
+                stack.extend(node)
+                continue
+            field = node.get('field')
+            if field == 'capability_ids':
+                values = absolute_values(node)
+                if values is None or node.get('op') in {'empty', 'not_empty'}:
+                    return granted
+                named.update(values)
+            elif field == COUNT_BUCKET:
+                stack.extend(_bucket_descriptor(value)[0] for value in absolute_values(node) or ())
+                continue
+            if ids := node.get('capability_ids'):
+                named.update(ids)
+            if skill := node.get('capability_id'):
+                named.add(skill)
+            stack.extend(node.values())
+    return named & granted
 
-    return granted if any(uses_any(value) for value in inputs) else named & granted
+
+def _effective_type_definitions(data, shifts):
+    """Resolve shared duty snapshots within one scan, keeping each shift's own programme selectors."""
+    from .validation import (_effective_type_definition_parts, _effective_type_definition_view,
+                             _stored_type_definition_view, on_its_date)
+
+    if data.get('_line_index_cache') is not None:
+        data = {**data, '_line_index_cache': None}
+    # Separately decoded records can all have their own snapshot. Avoid retaining a
+    # resolved definition per duty when there cannot be a hit.
+    if isinstance(shifts, (list, tuple)) and len({id(s.get('type_snapshot')) for s in shifts}) == len(shifts):
+        for shift in shifts:
+            yield shift, _effective_type_definition_view(data, shift)
+        return
+    cache = {}
+    for shift in shifts:
+        snapshot = shift['type_snapshot']
+        issued, current, operational, published, prepared = _effective_type_definition_parts(data, shift)
+        key = (shift['assignment_type_id'], shift.get('type_revision'), id(snapshot), id(issued), id(current),
+               operational, published, prepared)
+        entry = cache.get(key)
+        if entry is None:
+            stored = _stored_type_definition_view(data, shift)
+            # Inspect stored rows before a clock change can remove a partial row. Hold all
+            # identity keys alive so even a generator of temporary snapshots cannot alias them.
+            dated = None if for_the_whole_duty(stored.get('requirements') or ()) else {}
+            cache[key] = snapshot, issued, current, stored, dated
+        else:
+            _, _, _, stored, dated = entry
+        if dated is None:
+            yield shift, stored
+        else:
+            # The two folds of a repeated local hour compare equal until converted to UTC.
+            period = aware(shift['start']), aware(shift['end'])
+            if period not in dated:
+                dated[period] = on_its_date(data, shift, stored)
+            yield shift, dated[period]
 
 
 def duty_definitions(data, shifts):
     """The effective definitions of these duties, read-only, once per distinct definition of a duty type."""
-    from .validation import _effective_type_definition_view
     seen = {}
-    for shift in shifts:
-        definition = _effective_type_definition_view(data, shift)
+    for shift, definition in _effective_type_definitions(data, shifts):
         # A month repeats a few definitions over thousands of duties, each decoded from its own record.
         distinct = seen.setdefault(shift['assignment_type_id'], [])
         if definition not in distinct:
@@ -486,20 +561,22 @@ def duty_definitions(data, shifts):
 
 def required_programmes(data, shifts, people=None):
     """The programmes that decide who can work these duties: those their duty types ask for, of the people who hold them."""
-    from .validation import _effective_type_definition_view
     if not (held := {row['programme_id'] for row in data.get('programme_memberships', ()) if people is None or row['person_id'] in people}):
         return set()
     named, department = set(), data.get('department') or {}
     wide = any((department.get(key) or {}).get('programme_required_category_ids') for key in ('generation_defaults', 'display_settings'))
     if wide or department.get('programme_required_category_ids'):
         return held
-    for shift in shifts:
-        definition = _effective_type_definition_view(data, shift)
-        ids = [*(definition.get('required_programme_ids') or ()), *(shift.get('required_programme_ids') or ())]
-        if not ids and (definition.get('programme_required') or shift.get('programme_required')
-                        or (definition.get('supervision') or {}).get('programme_required')):
+    for shift, definition in _effective_type_definitions(data, shifts):
+        ids = definition.get('required_programme_ids')
+        own = shift.get('required_programme_ids')
+        if not ids and not own and (definition.get('programme_required') or shift.get('programme_required')
+                                    or (definition.get('supervision') or {}).get('programme_required')):
             return held
-        named.update(ids)
+        if ids:
+            named.update(ids)
+        if own:
+            named.update(own)
     return held & named
 
 
@@ -617,7 +694,7 @@ def manifest(data, *, content_revision=None, include_sources=True, include_revie
         '_duty_capabilities': skill_ids,
         '_duty_programmes': required_programmes(data, active_shifts, people),
     }
-    sources, components = {}, {'content': {}, 'mandatory_inputs': {}, 'objective_inputs': {}, 'toolchain': {}}
+    sources, components = {}, {key: {} for key in _CHECK_COMPONENTS}
     def add(group, kind, key, value, source=None):
         source_key = kind + ':' + str(key)
         token = digest(value)
@@ -739,6 +816,10 @@ def manifest(data, *, content_revision=None, include_sources=True, include_revie
         if advisory_skills:
             add('objective_inputs', 'live_advisory_skills', period['department_id'], {'digest': digest(advisory_skills)})
         add('mandatory_inputs', 'live_safety_scope', period['department_id'], {'digest': digest(scope_inputs)})
+    for key, row in data.get('accounting_calendars', {}).items():
+        if row.get('department_id') is None or row['department_id'] in departments:
+            from .accounting_calendars import calendar_values
+            add('mandatory_inputs', 'accounting_calendars', key, calendar_values(row), row)
     for key, row in data.get('date_sets', {}).items():
         if row.get('department_id') in departments:
             add('mandatory_inputs', 'date_sets', key, project(row, ('id', 'department_id', 'active', 'entries')), row)
@@ -767,7 +848,7 @@ def manifest(data, *, content_revision=None, include_sources=True, include_revie
         dirty_hint['department_revisions'] = sorted(
             [row.get('id'), row.get('revision'), row.get('catalogue_revision')]
             for row in data['_live_safety_departments'])
-    base = {'format': FORMAT, 'components': hashes, 'token': digest({'format': FORMAT, **hashes}),
+    base = {'format': FORMAT, 'components': hashes, 'token': _check_token(hashes),
             'dirty_hint': dirty_hint,
             'sources': sources, 'selection': {'workspace_id': period['id'], 'start': lo.isoformat(), 'end': hi.isoformat(),
                                             'department_ids': sorted(departments), 'person_ids': sorted(people)}}

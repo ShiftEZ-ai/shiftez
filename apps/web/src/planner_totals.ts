@@ -139,6 +139,12 @@ const stricter=(a:QuotaRow,b:QuotaRow)=>a.policy_id===b.policy_id&&a.comparison=
 export const quotaOver=(r:QuotaRow|undefined,n?:number)=>!!r&&(n===undefined||settled(r)
   ?r.status==='above_maximum'||r.status==='above_target'
   :(r.comparison==='maximum'||r.comparison==='target')&&n-r.amount>1e-9);
+/** How a count over the days shown stands to what it is matched with. `same`: the quota is proven to be of the same work, for it is of
+ *  those days and of every duty, and the check counted what was drawn (`drawn`); only then is the count its number and judged by it.
+ *  Any other keeps the check's own pair (`row.actual` of `row.amount`) and its warning. */
+export function quotaPair(m:QuotaMatch|undefined,n:number,drawn=n):{same:boolean;over:boolean}{
+  const row=m?.row,same=!!row&&!m!.period&&countsEvery(row)&&Math.abs(row.actual-drawn)<1e-6;
+  return {same,over:!!m?.over||quotaOver(row,same?n:undefined)};}
 /** A total's cell words: "12 h", "12 / 40 h", "3", "3 / 4". */
 export const totalText=(key:string,n:number,target?:number)=>
   `${key==='hours'?Math.round(n):Math.round(n*100)/100}${target===undefined?'':' / '+target}${key==='hours'?' h':''}`;

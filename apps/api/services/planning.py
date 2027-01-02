@@ -1175,7 +1175,7 @@ def changed(db, actor, workspace, before, reason, *, content_changed=True, undoa
             external_snapshot=None, shared_inputs=None, prepared=None, defer_assignments=False, review_rejection=False,
             staffed_creation=False, generation_apply=False, allow_large_reply_delta=False, edit_action=None,
             edit_sources=None, session_count=None, known_own_shifts=None, projected_shifts_out=None,
-            defer_full_validation=False, shift_update=None):
+            defer_full_validation=False, shift_update=None, issues_before=None):
     """Every draft edit: one ChangeSet (one Undo) and an admission check. The reply says what changed, the same for a forward
     edit, an undo and a Resolve issues batch: the rota and its health summary, the sessions changed or removed, and the
     issues that came and went, so the open page patches it in place instead of reading the rota again."""
@@ -1189,7 +1189,9 @@ def changed(db, actor, workspace, before, reason, *, content_changed=True, undoa
         # across preparation and replay; canonical inputs and revision still gate the write.
         previous = preparation['validation_baselines'].setdefault(workspace.id, previous)
     incremental = (before, previous) if INTERNAL_CHECK_KEYS <= previous.keys() else None
-    issues_before = {issue_key(f) for f in (workspace.validation or {}).get('findings', [])}
+    # Resolve issues compares the normalized keys the planner saw, which can group historical findings.
+    if issues_before is None:
+        issues_before = {issue_key(f) for f in previous_validation.get('findings', [])}
     if any(before['workspace'][key] != getattr(workspace, key).isoformat() for key in ('starts_on', 'ends_on')):
         from .workspace_access import access_record
         if access_record(db, workspace)['purpose'] != 'sandbox':
@@ -4883,17 +4885,17 @@ def put_back(db, actor, workspace, snapshot, current):
             # Retained edit history may still refer to an earlier draft deleted after unlinking.
             context_id = None
     workspace.context_draft_id = context_id
-    restored = record(workspace)
+    # Compare only restored content, in the same JSON form as the snapshot. Validation can span the whole rota.
+    content_changed = (len(same) != len(before_shifts) or len(same) != len(current['shifts']) or any(
+        current['workspace'][key] != json_value(getattr(workspace, key))
+        for key in ('target_overrides', 'rule_adjustments', 'starts_on', 'replaces_publication_id', 'context_draft_id')))
     copy_snapshot_into(db, actor, workspace, {'shifts': [r for i, r in before_shifts.items() if i not in same]}, preserve_ids=True)
     if closures:
         db.flush()
         db.execute(insert(closure), closures)
     entries_after = [row for row in workspace.input_entries or () if row['action'] in VALUE_ACTIONS]
-    return (len(same) != len(before_shifts) or len(same) != len(current['shifts']) or any(
-        current['workspace'][key] != restored[key]
-        for key in ('target_overrides', 'rule_adjustments', 'starts_on', 'replaces_publication_id', 'context_draft_id'))
-        or current['workspace'].get('series_selection') != workspace.series_selection
-        or entries_before != entries_after or restored_baseline is not None)
+    return (content_changed or current['workspace'].get('series_selection') != workspace.series_selection
+            or entries_before != entries_after or restored_baseline is not None)
 
 
 def undo(db, actor, command):

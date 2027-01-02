@@ -173,6 +173,7 @@ def _commitment_base_key(copy, cache):
         rule.get('window_alignment', 'rolling'),
         rule.get('window_days'),
         rule.get('window_anchor_on'),
+        freeze_key(rule.get('paired_windows')),
         bool(rule.get('prorate_partial_windows')),
         bool(rule.get('prorate_department_days')),
         rule.get('proration_basis'),

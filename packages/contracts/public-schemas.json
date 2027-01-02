@@ -5244,6 +5244,17 @@
             "title": "Independent Minimum",
             "type": "boolean"
           },
+          "paired_windows": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/PairedWindows"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
           "window_anchor_on": {
             "anyOf": [
               {
@@ -7153,6 +7164,28 @@
           "minimum"
         ],
         "title": "MinimumCover",
+        "type": "object"
+      },
+      "PairedWindows": {
+        "additionalProperties": false,
+        "description": "The two occurrences in this block and the request type that designates the one off.",
+        "properties": {
+          "date_set_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Date Set Id",
+            "type": "string"
+          },
+          "leave_type_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Leave Type Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "date_set_id",
+          "leave_type_id"
+        ],
+        "title": "PairedWindows",
         "type": "object"
       },
       "PersonAmount": {
@@ -23848,6 +23881,17 @@
             "title": "Independent Minimum",
             "type": "boolean"
           },
+          "paired_windows": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/PairedWindows"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
           "window_anchor_on": {
             "anyOf": [
               {
@@ -25503,6 +25547,28 @@
           "minimum"
         ],
         "title": "MinimumCover",
+        "type": "object"
+      },
+      "PairedWindows": {
+        "additionalProperties": false,
+        "description": "The two occurrences in this block and the request type that designates the one off.",
+        "properties": {
+          "date_set_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Date Set Id",
+            "type": "string"
+          },
+          "leave_type_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Leave Type Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "date_set_id",
+          "leave_type_id"
+        ],
+        "title": "PairedWindows",
         "type": "object"
       },
       "PersonAmount": {
@@ -41829,7 +41895,7 @@
           "physical",
           "virtual"
         ],
-        "title": "Mode",
+        "title": "Consultation mode",
         "type": "string"
       },
       "calendar_id": {
@@ -60886,6 +60952,97 @@
     "title": "ConsoleOverview",
     "type": "object"
   },
+  "LeaveReturnLine": {
+    "additionalProperties": false,
+    "description": "A whole-day spreadsheet correction. Both last days are inclusive.",
+    "properties": {
+      "row": {
+        "minimum": 1,
+        "title": "Row",
+        "type": "integer"
+      },
+      "staff_number": {
+        "maxLength": 80,
+        "minLength": 1,
+        "title": "Staff Number",
+        "type": "string"
+      },
+      "leave_type": {
+        "maxLength": 80,
+        "minLength": 1,
+        "title": "Leave Type",
+        "type": "string"
+      },
+      "first": {
+        "format": "date",
+        "title": "First",
+        "type": "string"
+      },
+      "last": {
+        "format": "date",
+        "title": "Last",
+        "type": "string"
+      },
+      "action": {
+        "enum": [
+          "amend",
+          "withdraw"
+        ],
+        "title": "Action",
+        "type": "string"
+      },
+      "new_first": {
+        "anyOf": [
+          {
+            "format": "date",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "New First"
+      },
+      "new_last": {
+        "anyOf": [
+          {
+            "format": "date",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "New Last"
+      },
+      "new_type": {
+        "anyOf": [
+          {
+            "maxLength": 80,
+            "minLength": 1,
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "New Type"
+      }
+    },
+    "required": [
+      "row",
+      "staff_number",
+      "leave_type",
+      "first",
+      "last",
+      "action"
+    ],
+    "title": "LeaveReturnLine",
+    "type": "object"
+  },
   "AvailabilityUpdate": {
     "additionalProperties": false,
     "properties": {
@@ -62605,6 +62762,20 @@
         "description": "Reviewed request file sources, one per explicitly selected creation, in item order.",
         "title": "Request Import"
       },
+      "leave_return": {
+        "anyOf": [
+          {
+            "const": true,
+            "type": "boolean"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "Preview required. Only amend or explicitly retract independent recorded leave.",
+        "title": "Leave Return"
+      },
       "leave_import_retractions": {
         "anyOf": [
           {
@@ -62937,6 +63108,20 @@
             "default": null,
             "description": "Reviewed request file sources, one per explicitly selected creation, in item order.",
             "title": "Request Import"
+          },
+          "leave_return": {
+            "anyOf": [
+              {
+                "const": true,
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Preview required. Only amend or explicitly retract independent recorded leave.",
+            "title": "Leave Return"
           },
           "leave_import_retractions": {
             "anyOf": [
@@ -69658,6 +69843,20 @@
             "description": "Reviewed request file sources, one per explicitly selected creation, in item order.",
             "title": "Request Import"
           },
+          "leave_return": {
+            "anyOf": [
+              {
+                "const": true,
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Preview required. Only amend or explicitly retract independent recorded leave.",
+            "title": "Leave Return"
+          },
           "leave_import_retractions": {
             "anyOf": [
               {
@@ -71121,6 +71320,20 @@
             "default": null,
             "description": "Reviewed request file sources, one per explicitly selected creation, in item order.",
             "title": "Request Import"
+          },
+          "leave_return": {
+            "anyOf": [
+              {
+                "const": true,
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Preview required. Only amend or explicitly retract independent recorded leave.",
+            "title": "Leave Return"
           },
           "leave_import_retractions": {
             "anyOf": [
@@ -72652,6 +72865,20 @@
             "default": null,
             "description": "Reviewed request file sources, one per explicitly selected creation, in item order.",
             "title": "Request Import"
+          },
+          "leave_return": {
+            "anyOf": [
+              {
+                "const": true,
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Preview required. Only amend or explicitly retract independent recorded leave.",
+            "title": "Leave Return"
           },
           "leave_import_retractions": {
             "anyOf": [

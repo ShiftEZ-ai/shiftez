@@ -1,9 +1,9 @@
 /** The Schedule page's own parts: views over one continuous timeline (period by anchor day), the published layer merged
  *  with the editable draft, Year/Month day dots, the Day timeline and the overlap choice. Week, People, Coverage and List
  *  reuse the planner renderers unchanged. */
-import {type Legend,announce,el,icon,legend,LEGEND_ORDER,legendMark,markOrder,markTag,button,badge,empty,unlinkedEmpty,withIcon,formatDate,formatTime,formatDay,timeZoneLabel,toLocal,labelOf,plural,hoverCard,typeColour,statusLabel} from './dom.js';
+import {type Legend,alive,untilLeft,announce,el,icon,legend,LEGEND_ORDER,legendMark,markOrder,markTag,button,badge,empty,unlinkedEmpty,withIcon,formatDate,formatTime,formatDay,timeZoneLabel,toLocal,labelOf,plural,hoverCard,typeColour,statusLabel} from './dom.js';
 import {displayName,distinctNames,fullNameOf,paperLabels} from './person_label.js';
-import {get,serverNow} from './api.js';
+import {get,onSessionChange,pageReadSignal,serverNow,sessionKey} from './api.js';
 import {addDays,touchesDay,isWeekend,rangeWords,awayOn,findingsNow,outOfDate,checkOver,checkWords,waitingWords,waitsForCheck} from './planner_logic.js';
 import {dateMarks,dateMarkWords} from './date_sets.js';
 import type {DateSetMarker} from './types.js';
@@ -131,8 +131,21 @@ export function scheduleEmpty(unit:string,o:EmptyOptions):HTMLElement{
   switch(w.kind){
     case 'filtered':return empty(w.title,w.line,h?.onShowAll?button('Show all',h.onShowAll,'secondary'):null,'filter');
     case 'mine':{const node=empty(w.title,w.line,h?.onShowEveryone?button('Show everyone',h.onShowEveryone,'secondary'):null,'calendar');
-      // The next personal duty is still useful when the reader can browse this period.
-      void h?.nextDuty?.().then(n=>{if(n)node.append(button(n.label,n.go,'secondary'));},()=>undefined);
+      // A refusal can arrive before the link, or after it was drawn. Guard a retained click too.
+      if(h?.nextDuty){
+        const page=pageReadSignal(),session=sessionKey();
+        let link:HTMLButtonElement|undefined,withdrawn=false;
+        const withdraw=()=>{withdrawn=true;link?.remove();};
+        const current=()=>!withdrawn&&!page.aborted&&session===sessionKey()&&alive(node);
+        void h.nextDuty(withdraw).then(n=>{
+          if(!n||!current())return;
+          link=button(n.label,()=>{if(current())n.go();},'secondary');
+          node.append(link);
+          const off=onSessionChange(withdraw);
+          page.addEventListener('abort',withdraw,{once:true});
+          untilLeft(node,()=>{off();page.removeEventListener('abort',withdraw);});
+        },()=>undefined);
+      }
       return node;}
     case 'create':{const node=empty(w.title,w.line,h?.onCreate?withIcon(button(h.create!,h.onCreate,'primary'),'plus'):null,'plus');
       if(h?.onAddRecurring)node.append(withIcon(button('Add recurring sessions',h.onAddRecurring,'secondary'),'calendar'));

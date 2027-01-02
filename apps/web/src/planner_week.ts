@@ -137,7 +137,7 @@ export interface WeekHooks {
   /** The day a link names: a phone's day list opens there (dayAgenda). Without one it opens at today. */
   linkedDay?:string;
   /** The reader's next duty (label and where it opens): an empty view of your own duties offers it (L18). */
-  nextDuty?:()=>Promise<{label:string;go:()=>void}|null>;
+  nextDuty?:(withdraw:()=>void)=>Promise<{label:string;go:()=>void}|null>;
   /** Places filled / needed per day and group (planners). Staff's own duties are partial data: no tallies (S-19). */
   tallies?:boolean;
   /** false: planner check findings are withheld from this reader (e.g. staff published duties). */

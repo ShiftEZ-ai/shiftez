@@ -215,6 +215,31 @@ def test_override_is_allowed_only_for_a_narrower_limit_or_between_advisory_rules
     assert propose(h, {'kind': 'allocation_preference', 'priority': 5}, {}, 'advisory', overrides=[preference['id']])['status'] == 'proposed'
 
 
+def test_mandatory_quota_refusals_explain_how_to_continue_without_changing_the_limit(h):
+    person = h.seed['people'][0]
+    quota = {'kind': 'block_quota', 'starts_on': '2026-10-04', 'ends_on': '2026-10-11',
+             'metric': 'duties', 'comparison': 'range', 'amount': 3, 'maximum_amount': 3}
+    original = h.policy(quota)
+    rota = h.workspace()
+    definition = {'rule': {**quota, 'amount': 2, 'maximum_amount': 2}, 'severity': 'mandatory',
+                  'scope': {'person_id': person}, 'overrides': [original['id']]}
+    preview = h.client('coordinator').post('/api/policies/check', json={'definition': definition, 'reply': 'compact'})
+    assert preview.status_code == 422
+    error = preview.json()['error']
+    assert error['code'] == 'OVERRIDE_NOT_ALLOWED'
+    assert error['message'] == (f'“{original["name"]}” cannot be replaced by this rule. '
+                                'Deselect it under “Replaces these rules” and check again. Mandatory limits still apply.')
+
+    refused = h.command('coordinator', 'workspace.target_override', {
+        'policy_id': original['id'], 'person_id': person, 'amount': 2, 'reason': 'Check protected workload'},
+        rota['id'], rota['revision'], status=422)['error']
+    assert refused['code'] == 'TARGET_ONLY'
+    assert refused['message'] == ('Only calculated rota targets can be adjusted. Mandatory limits still apply. '
+                                  'Review the limits in Rules and plan duties within them.')
+    current = h.detail(rota)['workspace']
+    assert current['revision'] == rota['revision'] and not current['target_overrides']
+
+
 def test_which_rule_applies_says_that_a_replaced_limit_still_counts_the_work(h):
     """A rule for Sundays takes only a week of Sunday work from the limit; a rule for a person takes the person."""
     a, b, _ = h.seed['people']

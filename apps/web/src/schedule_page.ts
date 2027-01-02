@@ -1,10 +1,13 @@
 /** The interactive schedule page: the program inside the exported file. It reads the one object beside it (page_data.ts)
  *  and draws it, with no other source: nothing is fetched, and every name is put in as text. The build bundles this
- *  module with csv_text.ts and wb_icons.ts into the one script the file carries, so it imports values from those two alone. What is not in the object is
+ *  module with csv_text.ts, icons.ts, marks.ts, ready_views.ts and load_bar.ts into the one script the file carries, so it imports values from those alone. What is not in the object is
  *  not offered: no people, no Staff; no places counted, no Coverage. */
 import type {PageData,PageSession,PageSeat,PageSpan} from './page_data.js';
 import {csvText} from './csv_text.js';
-import {wbIcon,type WbIcon} from './wb_icons.js';
+import {wbIcon,type WbIcon} from './icons.js';
+import {PAGE_FIXED_MARKS,UNCOUNTED,UNCOUNTED_KEY} from './marks.js';
+import {markOf,plainWords,readyViews} from './ready_views.js';
+import {LOAD_FORMS,LOAD_NUMBERS,loadBar,loadCard,loadNumber,loadText,loadWords,undivided,type LoadForm,type LoadNumber,type LoadPart,type PersonLoad} from './load_bar.js';
 
 type Kid=Node|string|number|null|undefined|false|Kid[];
 type View='grid'|'staff'|'cover';
@@ -14,15 +17,16 @@ interface Rule{by:string;desc?:boolean}
 interface Paint{p:string;v:string[];h:string}
 /** `sorts`: none for a view is an order by hand. `on`: the values a property is narrowed to; `not`: those where it is any but these. `hues`, `hidden`,
  *  `mine`: by one-way marks, never names. `tab`: the view chosen, one that comes with the page or the reader's own. `pair`, `first`: two kinds of
- *  duty told apart, by name, and the duties of the first (null: those its name is in). `side`, `sum`: the last column and the figures of the bar. */
+ *  duty told apart, by name, and the duties of the first (null: those its name is in). `side`, `bar`, `num`: what
+ *  the last column counts and how it says it. `sum`: the figures of the bar. */
 interface State{view:View;span:'week'|'month';group:string;gthen:string;people:string;then:string;gsort:string;sorts:Record<View,Rule[]>;on:Record<string,string[]>;not:string[];hidden:string[];
   colour:string;hues:Record<string,string>;paints:Paint[];names:'full'|'short'|'last';max:number;two:'half'|'stack';clock:'off'|'on';cells:'full'|'medium'|'compact';wrap:'wrap'|'line';phone:'list'|'table';rows:'roomy'|'dense';hide:string[];
-  side:string;sum:string[];pair:[string,string];first:string[]|null;mine:Record<string,string[]>;tab:string;q:string}
+  side:string;bar:LoadForm;num:LoadNumber;sum:string[];pair:[string,string];first:string[]|null;mine:Record<string,string[]>;tab:string;q:string}
 
 /** The whole program: its page is asked for only when it runs, so the module loads without one (not indented, one function is the file). */
 function page():void{
 const D=JSON.parse(document.getElementById('page-data')!.textContent!) as PageData;
-const root=document.documentElement,SVG='http://www.w3.org/2000/svg';
+const root=document.documentElement;
 const $=<T extends HTMLElement=HTMLElement>(s:string)=>document.querySelector<T>(s)!;
 function el(tag:string,attrs:Record<string,unknown>={},...kids:Kid[]):HTMLElement{
   const n=document.createElement(tag);
@@ -32,11 +36,11 @@ function el(tag:string,attrs:Record<string,unknown>={},...kids:Kid[]):HTMLElemen
     else n.setAttribute(k,v===true&&!k.startsWith('aria-')?'':String(v));}
   const add=(x:Kid):void=>{if(Array.isArray(x))x.forEach(add);else if(x!==null&&x!==undefined&&x!==false&&x!=='')n.append(x instanceof Node?x:String(x));};
   add(kids);return n;}
-/** The Schedule's own icons (wb_icons.ts), by what they stand for here. */
+/** The Schedule's own icons (icons.ts), by what they stand for here. */
 const ICONS={grid:'layout-grid',staff:'users',cover:'chart-no-axes-column',week:'calendar-range',month:'calendar-days',left:'chevron-left',right:'chevron-right',find:'search',filter:'filter',view:'sliders-horizontal',key:'circle-question-mark',
   close:'x',fold:'chevron-down',shut:'fold-vertical',spread:'unfold-vertical',reset:'rotate-ccw',leave:'palmtree',grip:'grip-vertical',up:'chevron-up',down:'chevron-down',all:'ellipsis',star:'star',bin:'trash-2',first:'panel-top',last:'panel-bottom',save:'file-spreadsheet',print:'printer',theme:'moon',warn:'triangle-alert',
   sort:'arrow-up-down',group:'rows-3',colour:'palette',show:'eye',hide:'eye-off',figures:'gauge',layout:'columns-3',go:'chevron-right',plus:'plus',tick:'check',with:'corner-down-right',
-  service:'service',duty:'briefcase',place:'map-pin',rank:'award',programme:'graduation-cap',tag:'hash',team:'network',part:'sun',status:'circle-alert',day:'calendar',pair:'columns-2',rot:'repeat',name:'type',time:'clock',hours:'hourglass'} as const satisfies Record<string,WbIcon>;
+  service:'service',role:'user-check',duty:'briefcase',place:'map-pin',rank:'award',programme:'graduation-cap',tag:'hash',team:'network',part:'sun',status:'circle-alert',day:'calendar',pair:'columns-2',rot:'repeat',name:'type',time:'clock',hours:'hourglass'} as const satisfies Record<string,WbIcon>;
 const icon=(k:keyof typeof ICONS)=>wbIcon(ICONS[k]);
 /** What this browser remembers for its reader; the page works the same without it (a private window, a blocked store).
  *  Every page opened from disk may share one store, so views are kept under their own department's mark, or not at all. */
@@ -61,13 +65,13 @@ const spansOf=(s:PageSession,w?:PageSeat):PageSpan[]=>w?.v||(s.a?[s as PageSpan]
 const time=(s:PageSession,w?:PageSeat)=>spansOf(s,w).map(x=>`${x.a}–${x.b}${x.z?` +${plural((x.e||0)-(x.f||0),'day')}`:''}`).join(', ');
 /** The date so many after a day of the page; the last day somebody is still on a duty (one that ends at midnight is over). */
 const dateOf=(d:number,on=0)=>new Date(Date.parse(D.days[d]+'T12:00:00Z')+on*864e5).toISOString().slice(0,10),lastDay=({s,w}:Duty)=>s.d+Math.max(0,...spansOf(s,w).map(x=>(x.e||0)-(x.b==='00:00'?1:0)));
-/** The department's own marks as the app draws them, with what only this page has to say. */
-const MARKS:Record<string,[string,string]>={...D.marks,A:['absent','Absent on this duty'],N:['NC','Not counted: does not fill a place']};
-const folds=new Map<string,string>(),fold=(s:string)=>{let f=folds.get(s);if(f===undefined)folds.set(s,f=s.normalize('NFKD').replace(/\p{M}/gu,'').toLowerCase());return f;};
+/** The department's own marks as the app draws them, with the shared page-level marks (marks.ts). */
+const MARKS:Record<string,readonly [string,string,string?]>={...D.marks,...PAGE_FIXED_MARKS};
+const folds=new Map<string,string>(),fold=(s:string)=>{let f=folds.get(s);if(f===undefined)folds.set(s,f=plainWords(s));return f;};
 /** Assigned and not there: marked wherever they stand, and not counted as working. */
 const gone=(w:PageSeat)=>!!w.m?.includes('A'),goneFrom=(s:PageSession,p:number)=>!!s.w?.some(w=>w.p===p&&gone(w)),working=(s:PageSession)=>(s.w||[]).filter(w=>!gone(w)).length;
 /** Who is on a session, in words: as a tip, for a screen reader and in the CSV. */
-const whoWords=(s:PageSession,of:(w:PageSeat)=>string,between:string)=>[...(s.w||[]).map(of),s.more?`+${plural(s.more,'other')}`:'',s.u?`${s.u} not counted`:'',s.kept?NOT_SHOWN:''].filter(Boolean).join(between);
+const whoWords=(s:PageSession,of:(w:PageSeat)=>string,between:string)=>[...(s.w||[]).map(of),s.more?`+${plural(s.more,'other')}`:'',s.u?`${s.u} ${UNCOUNTED}`:'',s.kept?NOT_SHOWN:''].filter(Boolean).join(between);
 /** Everyone needed is there, and still a team lead or a skill is missing: never drawn as full, and counted in words. */
 const GAPS=[...new Set(D.sessions.map(s=>s.g||'').filter(Boolean))].sort(),lacks=(s:PageSession)=>!!s.o||!!s.g;
 const gapWords=(xs:PageSession[])=>GAPS.flatMap(g=>{const n=xs.filter(s=>s.g===g).length;return n?[`${n} ${(n===1?g:g.replace('Needs','Need')).toLowerCase()}`]:[];});
@@ -79,14 +83,14 @@ const awayOf=new Map<number,[number,number][]>(),rotOf=new Map<number,NonNullabl
 for(const [p,a,b] of D.away||[])awayOf.set(p,[...(awayOf.get(p)||[]),[a,b]]);
 for(const r of D.rot||[])rotOf.set(r[0],[...(rotOf.get(r[0])||[]),r]);
 const collated=(a:string,b:string)=>collate.compare(a,b);
-/** What is remembered of a name is a short one-way mark of it: a browser's store names no one. */
-const markOf=(words:string)=>{let h=2166136261;for(const c of words){h^=c.codePointAt(0)!;h=Math.imul(h,16777619);}return (h>>>0).toString(36);};
 /** The team somebody is in on one session: the supervisor recorded for them there, themselves when they supervise there, else none. Never inferred. */
 const headOf=(s:PageSession,w:PageSeat)=>w.s!==undefined?w.s:s.w?.some(x=>x.s===w.p)?w.p:undefined;
 const roleOf=(s:PageSession,w:PageSeat):''|'sup'|'tr'=>w.s!==undefined||w.m?.includes('T')?'tr':w.m?.includes('S')||headOf(s,w)===w.p?'sup':'';
 /** Everything a session, or somebody on it, can be grouped, sorted, narrowed and coloured by: one table, in the app's own words and icons
  *  (wb_dim_defs.ts). `who`: said of a person; `fixed`: the same on all their duties. Only what the object has is offered. */
 interface Prop{key:string;label:string;icon:keyof typeof ICONS;who?:boolean;fixed?:boolean;/** What is said of whatever has none. */none:string;of:(s:PageSession,w:PageSeat)=>(string|undefined)[];order?:readonly string[];hue?:(v:string)=>string|undefined;values:string[]}
+/** What somebody is on one duty, by the department's own marks: overtime, team lead, supervisor, trainee, external. */
+const ROLES=['O','L','S','T','E'].filter(m=>D.marks?.[m]);
 const HUES=['teal','sky','violet','magenta','amber','coral','green','indigo','pink','brown','slate'];
 const [MORNING,AFTERNOON,NIGHT]=['Morning','Afternoon','Night'],[OPEN,FILLED,CLOSED]=['Open places','Filled','Closed'],[WORKDAY,WEEKEND]=['Weekdays','Weekend'];
 const PROPS:Prop[]=([
@@ -99,17 +103,18 @@ const PROPS:Prop[]=([
   {key:'rank',label:'Rank',icon:'rank',who:true,fixed:true,none:'No rank',of:(_,w)=>[D.people[w.p].r],order:D.ranks},
   {key:'programme',label:'Programme',icon:'programme',who:true,fixed:true,none:'No programme',of:(_,w)=>[D.people[w.p].g]},
   {key:'tag',label:'Tag',icon:'tag',who:true,fixed:true,none:'No tag',of:(_,w)=>(D.people[w.p].t||[]).map(t=>t[0]),hue:v=>D.people.flatMap(p=>p.t||[]).find(t=>t[0]===v)?.[1]},
+  {key:'role',label:'Role',icon:'role',who:true,none:'No role',of:(_,w)=>ROLES.filter(m=>w.m?.includes(m)).map(m=>MARKS[m][1]),order:ROLES.map(m=>MARKS[m][1]),hue:v=>ROLES.map(m=>MARKS[m]).find(m=>m[1]===v)?.[2]},
   {key:'team',label:'Supervision team',icon:'team',who:true,none:'No team',of:(s,w)=>{const h=headOf(s,w);return [h===undefined?'':D.people[h].n];}}] as Omit<Prop,'values'>[])
   .map(p=>{const vs=new Set<string>(),at=(v:string)=>{const i=(p.order||[]).indexOf(v.split(' + ')[0]);return i<0?1e6:i;};
     for(const s of D.sessions)for(const w of p.who?s.w||[]:[{p:-1}])for(const v of valsOf(p,s,w))vs.add(v);
     return {...p,values:[...vs].sort((a,b)=>Number(!a)-Number(!b)||at(a)-at(b)||collated(a,b))};}).filter(p=>p.values.some(Boolean));
 function valsOf(p:Pick<Prop,'of'>,s:PageSession,w:PageSeat):string[]{const v=p.of(s,w).filter((x):x is string=>!!x);return v.length?v:[''];}
 const propOf=(key:string)=>PROPS.find(p=>p.key===key),splits=(p?:Prop)=>!!p&&p.values.length>1,SIFT=PROPS.filter(splits);
-/** A value as a choice holds it: a person by a mark, everything else by its words. */
+/** A value as a choice holds it: a person by a mark (a browser's store names no one), everything else by its words. */
 const idOf=(p:Prop,v:string)=>p.key==='team'&&v?markOf(v):v,saysOf=(p:Prop,v:string)=>v||p.none;
 // ---- What the reader chose ----
 const FIRST:State={view:'grid',span:D.days.length>14?'month':'week',group:D.services.length?'service':'none',gthen:'none',people:has.rank?'rank':'none',then:'none',gsort:'set',sorts:{grid:[{by:'time'}],staff:[{by:'name'}],cover:[{by:'name'}]},on:{},not:[],hidden:[],colour:D.services.length?'service':'duty',hues:{},paints:[],
-  names:'full',max:4,two:'half',clock:'off',cells:'full',wrap:'wrap',phone:'list',rows:'roomy',hide:['rank','programme','tag'],side:has.hours?'hours':'duties',sum:['services','one','two','covered'],pair:['Clinics','Shifts'],first:null,mine:{},tab:'grid',q:''};
+  names:'full',max:4,two:'half',clock:'off',cells:'full',wrap:'wrap',phone:'list',rows:'roomy',hide:['rank','programme','tag'],side:has.hours?'hours':'duties',bar:'both',num:'of',sum:['services','one','two','covered'],pair:['Clinics','Shifts'],first:null,mine:{},tab:'grid',q:''};
 const views:View[]=['grid',...(has.people?['staff' as const]:[]),...(has.cover?['cover' as const]:[])];
 /** What a reader may leave out of the view; what is open or missing always stays. */
 const PARTS=([['time','Times',has.time],['place','Location',D.places.length>0],['team','Supervision teams',!!propOf('team')],['marks','Roles',D.sessions.some(s=>s.w?.some(w=>/[LOE]/.test(w.m||'')))],['rank','Rank',has.rank],['programme','Programme',has.programme],['tag','Tags',has.tags],['away','Away',!!D.away],['rot','Rotations',!!D.rot]] as [string,string,boolean][]).filter(p=>p[2]);
@@ -135,7 +140,7 @@ const FIGURES:{key:string;label:()=>string;ok:boolean;of:(xs:PageSession[])=>[nu
 const one=<T>(v:unknown,of:readonly T[],or:T):T=>of.includes(v as T)?v as T:or;
 /** Every choice a reader has over how it is drawn, in one table: the View window offers it, Reset restores it, and what a
  *  browser kept is checked against it. A row is offered while it changes something in the view shown (`when`). */
-interface Setting{key:'span'|'phone'|'cells'|'wrap'|'group'|'gthen'|'people'|'then'|'gsort'|'two'|'clock'|'side'|'names'|'max'|'colour'|'rows';label:string;options:[string|number,string][];part:'layout'|'show'|'group'|'colour'|'figures';when:()=>boolean}
+interface Setting{key:'span'|'phone'|'cells'|'wrap'|'group'|'gthen'|'people'|'then'|'gsort'|'two'|'clock'|'side'|'bar'|'num'|'names'|'max'|'colour'|'rows';label:string;options:[string|number,string][];part:'layout'|'show'|'group'|'colour'|'last';when:()=>boolean}
 const NONE:[string,string]=['none','None'],asked=(who:boolean,...keys:string[])=>PROPS.filter(p=>!!p.who===who&&(!keys.length||keys.includes(p.key))).map((p):[string,string]=>[p.key,p.label]);
 const GROUPS:[string,string][]=[...asked(false,'service','place','duty','part'),...(D.kinds.length>1?[['pair',PAIR] as [string,string]]:[]),NONE],TEAMS:[string,string][]=[...asked(true),...(D.services.length?[['service','Main service'] as [string,string]]:[]),NONE];
 const SETTINGS:Setting[]=[
@@ -152,7 +157,9 @@ const SETTINGS:Setting[]=[
   {key:'people',part:'group',label:'Group by',options:TEAMS,when:()=>U.view==='staff'},{key:'then',part:'group',label:'Then by',options:TEAMS,when:()=>U.view==='staff'&&U.people!=='none'},
   {key:'gsort',part:'group',label:'Order',options:[['set','Default'],['za','Z–A'],['size','Largest'],['own','My order']],when:()=>grouped()!=='none'},
   {key:'colour',part:'colour',label:'Colour by',options:[...PROPS.map((p):[string,string]=>[p.key,p.label]),NONE],when:()=>true},
-  {key:'side',part:'figures',label:'Last column',options:has.people?SIDES.filter(x=>x.ok).map(x=>[x.key,x.label]):[],when:()=>U.view==='staff'}];
+  {key:'side',part:'last',label:'Count',options:has.people?SIDES.filter(x=>x.ok).map(x=>[x.key,x.label]):[],when:()=>U.view==='staff'},
+  {key:'bar',part:'last',label:'Show as',options:LOAD_FORMS,when:()=>U.view==='staff'&&U.side!=='none'},
+  {key:'num',part:'last',label:'Number',options:D.goal?LOAD_NUMBERS:[],when:()=>U.view==='staff'&&U.side==='hours'&&U.bar!=='bar'}];
 /** What each view can be sorted by. */
 const SORTS:Record<View,[string,string,keyof typeof ICONS][]>={grid:[['time','Time','time'],['duty','Duty','duty'],...(D.places.length?[['place','Location','place'] as [string,string,'place']]:[]),...(has.open||has.gap?[['open','Open places','status'] as [string,string,'status']]:[])],
   staff:[['name','Name','name'],...PROPS.filter(p=>p.key==='rank'||p.key==='programme').map((p):[string,string,keyof typeof ICONS]=>[p.key,p.label,p.icon]),...(has.hours?[['hours','Hours','hours'] as [string,string,'hours']]:[]),['duties','Duties','duty'],['side','Last column','figures'],...(has.time?[['first','First on duty','time'] as [string,string,'time']]:[])],
@@ -198,8 +205,10 @@ let ofSession:Prop[]=[],ofPerson:Prop[]=[];
 const meets=(p:Prop,s:PageSession,w:PageSeat)=>valsOf(p,s,w).some(v=>U.on[p.key].includes(idOf(p,v)))!==U.not.includes(p.key),NOBODY:PageSeat={p:-1};
 const fits=(s:PageSession)=>ofSession.every(p=>meets(p,s,NOBODY)),fitsOn=(s:PageSession,w:PageSeat)=>ofPerson.every(p=>meets(p,s,w)),narrowed=()=>ofSession.length+ofPerson.length>0;
 const grouped=()=>U.view==='staff'?U.people:U.group,hiddenMark=(kind:string,name_:string)=>markOf(kind+'\n'+name_),hidden=(kind:string,name_:string)=>U.hidden.length>0&&U.hidden.includes(hiddenMark(kind,name_));
+/** A day's head counts what the view is narrowed to; words searched for and a folded group leave it as it is. */
+const inView=(s:PageSession)=>fits(s)&&(!ofPerson.length||(s.w||[]).some(w=>fitsOn(s,w)));
 function passes(s:PageSession,aside=false):boolean{const q=fold(U.q.trim());
-  return fits(s)&&(!ofPerson.length||(s.w||[]).some(w=>fitsOn(s,w)))&&(aside||U.view==='staff'||U.group==='none'||!hidden(U.group,groupKey(s)[0]))&&(!q||finds(s,q)||(s.w||[]).some(w=>hit(w.p,q)));}
+  return inView(s)&&(aside||U.view==='staff'||U.group==='none'||!hidden(U.group,groupKey(s)[0]))&&(!q||finds(s,q)||(s.w||[]).some(w=>hit(w.p,q)));}
 /** Somebody is in the view with a duty of these days that fits, or, where only what is always true of them is asked, by that alone. */
 const passesOne=(p:number,ds:Set<number>)=>{const {s,w}=byPerson[p][0];return ofPerson.every(x=>!x.fixed||meets(x,s,w))&&(!ofSession.length&&ofPerson.every(x=>x.fixed)||byPerson[p].some(x=>ds.has(x.s.d)&&fits(x.s)&&fitsOn(x.s,x.w)));};
 
@@ -227,20 +236,25 @@ const teamsOf=(kind:string,p:number,ds:Set<number>):string[]=>{if(kind==='none')
   const {s,w}=byPerson[p][0];return [valsOf(x,s,w).map(v=>saysOf(x,v)).join(' + ')];};
 /** By each step of the sort in turn; alike in all of them, by name. */
 const inTurn=<T>(rules:Rule[],ways:Record<string,(a:T,b:T)=>number>,last:(a:T,b:T)=>number)=>(a:T,b:T)=>{for(const r of rules){const n=ways[r.by]?.(a,b)||0;if(n)return r.desc?-n:n;}return last(a,b);};
-/** A row of Staff: somebody, and the team whose duties alone it has, if it stands in one. */
-interface Who{p:number;t?:string}
-const dutiesOf=({p,t}:Who)=>t===undefined?byPerson[p]:byPerson[p].filter(({s,w})=>saysOf(propOf('team')!,valsOf(propOf('team')!,s,w)[0])===t);
+/** A row of Staff: somebody, and the team or role whose duties alone it has, if it stands in one. */
+interface Who{p:number;t?:string;/** The role whose duties alone it has. */r?:string}
+const dutiesOf=({p,t,r}:Who)=>t===undefined&&r===undefined?byPerson[p]:byPerson[p].filter(({s,w})=>([['team',t],['role',r]] as const).every(([k,v])=>v===undefined||valsOf(propOf(k)!,s,w).some(x=>saysOf(propOf(k)!,x)===v)));
 /** People in the order chosen, over the days shown. */
-function byPeople(ds:Set<number>):(a:Who,b:Who)=>number{const loads=new Map<Who,Load>(),of=(x:Who)=>{let l=loads.get(x);if(!l)loads.set(x,l=loadOf(x,ds));return l;},hours=(x:Who)=>{const l=of(x);return l.goal?l.goal[1]:l.h;},n=(x:Who)=>D.people[x.p];
+function byPeople(ds:Set<number>):(a:Who,b:Who)=>number{const loads=new Map<Who,PersonLoad>(),of=(x:Who)=>{let l=loads.get(x);if(!l)loads.set(x,l=loadOf(x,ds));return l;},n=(x:Who)=>D.people[x.p];
   const first=(x:Who)=>{const y=dutiesOf(x).find(z=>ds.has(z.s.d)&&!gone(z.w));return y?y.s.d*1e4+Number((spansOf(y.s,y.w)[0]?.a||'0').replace(':','')):1e9;},named=(a:Who,b:Who)=>collated(label(a.p),label(b.p));
   if(byHand())return (a,b)=>placeOf('people',n(a).n)-placeOf('people',n(b).n)||named(a,b);
-  return inTurn(U.sorts.staff,{name:named,rank:(a,b)=>rankAt(n(a).r||'')-rankAt(n(b).r||'')||collated(n(a).r||'\uffff',n(b).r||'\uffff'),programme:(a,b)=>collated(n(a).g||'\uffff',n(b).g||'\uffff'),hours:(a,b)=>hours(a)-hours(b),duties:(a,b)=>of(a).n-of(b).n,side:(a,b)=>sideOf(a,ds).sort-sideOf(b,ds).sort,first:(a,b)=>first(a)-first(b)},named);}
+  return inTurn(U.sorts.staff,{name:named,rank:(a,b)=>rankAt(n(a).r||'')-rankAt(n(b).r||'')||collated(n(a).r||'\uffff',n(b).r||'\uffff'),programme:(a,b)=>collated(n(a).g||'\uffff',n(b).g||'\uffff'),hours:(a,b)=>of(a).have-of(b).have,duties:(a,b)=>timesOf(of(a))-timesOf(of(b)),side:(a,b)=>sideOf(a,ds).have-sideOf(b,ds).have||twinOf(sideOf(a,ds))-twinOf(sideOf(b,ds)),first:(a,b)=>first(a)-first(b)},named);}
 const lineOf=(s:PageSession,kinds:string[])=>[s.a||'',duty(s),time(s),place(s),kinds.includes('service')?'':service(s)].join('|');
 // ---- Drawing ----
 const main=el('main',{class:'wrap',tabindex:-1}),pills=el('div',{class:'pills',hidden:true}),strip=el('div',{class:'week'}),keyRow=el('div',{class:'key'}),sum=el('div',{class:'sum'}),sumPlace=el('div',{class:'at'}),keyBox=el('aside',{class:'keybox',id:'key','aria-label':'Key',hidden:true}),
   keyButton=el('button',{type:'button',class:'ib','aria-label':'Key','data-tip':'Key','aria-expanded':false,'aria-controls':'key',on:{click:()=>{hideTip();showKey(keyBox.hidden);}}},icon('key'));
 let title='';
-const marks=(w:PageSeat)=>[...[...(w.m||'')].filter(m=>MARKS[m]&&!'ST'.includes(m)&&(shows('marks')||'AN'.includes(m))).map(m=>el('em',{class:m==='A'?'gone':undefined,'data-tip':MARKS[m][1]},MARKS[m][0])),w.n?el('em',{class:'gone'},w.n):null];
+const marks=(w:PageSeat)=>[...[...(w.m||'')].filter(m=>MARKS[m]&&'AN'.includes(m)).map(m=>el('em',{class:m==='A'?'gone':undefined,'data-tip':MARKS[m][1]},MARKS[m][0])),w.n?el('em',{class:'gone'},w.n):null];
+/** Overtime, team lead and external stand small and raised at the end of a name, each in its own colour. Who supervises is seen from the pill. */
+const RAISED=ROLES.filter(m=>!'ST'.includes(m)),raised=(m:string,tip_=MARKS[m][1])=>el('sup',{class:'mk '+(MARKS[m][2]||'slate'),'data-tip':tip_},MARKS[m][0]);
+const marksOf=(w:PageSeat)=>shows('marks')?RAISED.filter(m=>w.m?.includes(m)):[];
+/** Beside a person: what they are on any of these duties, and on how many. */
+const marksOver=(xs:Duty[])=>{const n=new Map<string,number>();for(const {w} of xs)if(!gone(w))for(const m of marksOf(w))n.set(m,(n.get(m)||0)+1);return [...n].map(([m,x])=>raised(m,`${MARKS[m][1]} · ${plural(x,'duty','duties')}`));};
 /** What a reader asked to see of somebody beside their name, less what their group says already. */
 const about=(p:number)=>{const x=D.people[p],in_=U.view==='staff'?[U.people,U.then]:[];return [shows('rank')&&!in_.includes('rank')?x.r:'',shows('programme')&&!in_.includes('programme')?x.g:'',...(shows('tag')&&!in_.includes('tag')?(x.t||[]).map(y=>'#'+y[0]):[])].filter(Boolean).join(' · ');};
 /** Each person on a session is one pill, as in the app: a supervisor in bold, and beneath them, one step in on a line, the trainees recorded as theirs. */
@@ -248,9 +262,9 @@ function names(s:PageSession,max:number):Kid[]{const q=fold(U.q.trim()),own=!!q&
   // Found people come first, with their team, so a match is never behind "+2".
   const found=(w:PageSeat)=>{const h=headOf(s,w);return Number(all.some(x=>(x===w||h!==undefined&&headOf(s,x)===h)&&lit(x)));},list=own||ofPerson.length?[...all].sort((a,b)=>found(b)-found(a)):all;
   return [...list.slice(0,max).map((w,i)=>{const team=shows('team'),role=team?roleOf(s,w):'',under=team&&w.s!==undefined&&list.slice(0,i).some(x=>x.p===w.s),said=about(w.p);
-      return el('span',{class:'p '+tone(s,w)+(role?' '+role:'')+(under?' in':'')+(!lit(w)?' dim':'')+(gone(w)?' gone':''),'data-tip':role==='tr'&&w.s!==undefined?`${label(w.p)}, with ${label(w.s)}`:undefined},name(w.p),said?[' ',el('small',{},said)]:null,w.v?[' ',el('small',{},time(s,w))]:null,marks(w));}),
+      return el('span',{class:'p '+tone(s,w)+(role?' '+role:'')+(under?' in':'')+(!lit(w)?' dim':'')+(gone(w)?' gone':''),'data-tip':role==='tr'&&w.s!==undefined?`${label(w.p)}, with ${label(w.s)}`:undefined},name(w.p),marksOf(w).map(m=>raised(m)),said?[' ',el('small',{},said)]:null,w.v?[' ',el('small',{},time(s,w))]:null,marks(w));}),
     all.length+(s.more||0)>Math.min(max,all.length)?el('span',{class:'more'},'+'+(all.length+(s.more||0)-Math.min(max,all.length))):null,
-    s.kept?el('span',{class:'more'},NOT_SHOWN):s.x==='none'&&!s.o?el('span',{class:'more'},'No one'):s.x==='closed'?el('span',{class:'more'},'Closed'):s.x==='published'?el('span',{class:'more'},'Published'):null,s.o?el('b',{class:'open'},`${s.o} open`):s.g&&!s.gs?el('b',{class:'open'},s.g):null,s.u?el('span',{class:'more','data-tip':'On duty without filling a place'},`${s.u} not counted`):null];}
+    s.kept?el('span',{class:'more'},NOT_SHOWN):s.x==='none'&&!s.o?el('span',{class:'more'},'No one'):s.x==='closed'?el('span',{class:'more'},'Closed'):s.x==='published'?el('span',{class:'more'},'Published'):null,s.o?el('b',{class:'open'},`${s.o} open`):s.g&&!s.gs?el('b',{class:'open'},s.g):null,s.u?el('span',{class:'more','data-tip':UNCOUNTED_KEY},`${s.u} ${UNCOUNTED}`):null];}
 const tone=(s:PageSession,w?:PageSeat)=>s.x==='closed'?'slate off':hue(s,w);
 /** Without anyone to name, a block says its duty. */
 const says=(s:PageSession,max:number):Kid[]=>{const n=names(s,max);return n.flat(9).some(Boolean)?n:[el('span',{class:'p '+tone(s)},duty(s))];};
@@ -260,9 +274,9 @@ const movable=(scope:string,words:string,within='')=>({'data-own':scope,'data-ke
 const grip=()=>el('span',{class:'grip','data-tip':'Drag to move, press for more'},icon('grip'));
 function band(k:string,text:string,note:string,h='',o:{sub?:boolean;kind?:string;within?:string}={}):HTMLElement{const open=!folded.has(U.view+k);
   return el('div',{class:'band '+h+(o.sub?' under':''),'data-band':k,...(o.kind?movable('by:'+o.kind,text,o.within):{})},el('button',{type:'button','aria-expanded':open,on:{click:()=>{if(open)folded.add(U.view+k);else folded.delete(U.view+k);draw();$<HTMLButtonElement>(`[data-band="${CSS.escape(k)}"] button`)?.focus();}}},o.kind?grip():null,icon('fold'),o.kind&&propOf(o.kind)?icon(propOf(o.kind)!.icon):null,el('bdi',{class:h?'tag':undefined},text),el('small',{},note)));}
-function heading(d:number,count:boolean):HTMLElement{const mo=tight(),xs=count?D.sessions.filter(s=>s.d===d&&s.q):[],need=xs.reduce((a,s)=>a+s.q![1],0),open=D.sessions.reduce((a,s)=>a+(s.d===d?s.o||0:0),0),gaps=count?gapWords(D.sessions.filter(s=>s.d===d)):[];
+function heading(d:number,count:boolean):HTMLElement{const mo=tight(),on=D.sessions.filter(s=>s.d===d&&inView(s)),xs=count?on.filter(s=>s.q):[],need=xs.reduce((a,s)=>a+s.q![1],0),open=on.reduce((a,s)=>a+(s.o||0),0),gaps=count?gapWords(on):[];
   return el('div',{class:'h'+(weekend(d)?' we':'')+(mo?' mo':'')+(d===today?' now':''),'data-day':d,role:'columnheader','aria-label':[fmt(d,{weekday:'long',day:'numeric',month:'long'}),...gaps].join(', '),'data-tip':gaps.join(' · ')||undefined},
-    el('span',{class:'d'},el('b',{},fmt(d,{day:'numeric'})),fmt(d,{weekday:mo?'narrow':'short'}),!mo&&count&&open?el('span',{class:'lack'},String(open),el('span',{class:'said-open'},' open'),gaps.length?' !':''):!mo&&gaps.length?el('span',{class:'lack'},'!'):null),count&&need?el('div',{class:'fill'+(open?' short':gaps.length?' gap':''),vars:{'--p':Math.max(0,100-open/need*100)+'%'}}):null);}
+    el('span',{class:'d'},el('b',{},fmt(d,{day:'numeric'})),fmt(d,{weekday:mo?'narrow':'short'}),!mo&&count&&open?el('span',{class:'lack'},String(open),el('span',{class:'said-open'},' open'),gaps.length?' !':''):!mo&&gaps.length?el('span',{class:'lack'},'!'):null),count&&need?el('div',{class:'fill'+(open?' short':gaps.length?' gap':''),vars:{'--p':Math.max(0,100-open/need*100)+'%'}}):count&&has.cover?el('div',{class:'fill nil'}):null);}
 const firstCol=()=>phone.matches?116:212;
 /** As many whole days as there is room for: no column stands cut at the edge. */
 const whole=(least:number,rest:number)=>{const room=main.clientWidth-rest;return room<least?least:Math.floor(room/Math.max(1,Math.floor(room/least))*100)/100;};
@@ -271,10 +285,12 @@ const frame=(cls:string,first:number,least:number,last:number,corner:Kid,ds:numb
 function groupKey(s:PageSession,kind=U.group):[string,string]{if(kind==='pair')return [U.pair[isFirst(s)?0:1],''];const p=propOf(kind);if(!p)return ['',''];const v=valsOf(p,s,NOBODY)[0];return [saysOf(p,v),v?hueOf(p,v):''];}
 
 /** Rows drawn since the last choice, by what is in them: a search moves those that stay the same and draws only the others. */
+/** What a tip draws where words are not enough. */
+const CARDS=new WeakMap<Element,()=>HTMLElement>();
 let rows=new Map<string,HTMLElement[]>(),rowsOf='';const numberOf=new Map(D.sessions.map((s,i)=>[s,i]));
 const row=(id:string,make:()=>HTMLElement[]):HTMLElement[]=>{let r=rows.get(id);if(!r){if(rows.size>3000)rows.clear();rows.set(id,r=make());}return r;};
 /** A month's square: how many work on it, or its code where nothing is said of people. */
-const square=(s:PageSession,d:number):HTMLElement=>{const n=working(s),off=(s.w||[]).some(gone),who=s.x==='closed'?'Closed':whoWords(s,w=>label(w.p)+[w.v?` (${time(s,w)})`:'',gone(w)?' (absent)':'',w.m?.includes('N')?' (not counted)':'',w.n?` (${w.n})`:''].join(''),', ')||'No one',open=s.o?`${s.o} open`:s.g&&!s.gs?s.g:'';
+const square=(s:PageSession,d:number):HTMLElement=>{const n=working(s),off=(s.w||[]).some(gone),who=s.x==='closed'?'Closed':whoWords(s,w=>label(w.p)+[w.v?` (${time(s,w)})`:'',gone(w)?` (${MARKS.A[0]})`:'',w.m?.includes('N')?` (${UNCOUNTED})`:'',w.n?` (${w.n})`:''].join(''),', ')||'No one',open=s.o?`${s.o} open`:s.g&&!s.gs?s.g:'';
   return el('button',{type:'button',class:`k ${tone(s)}${kindOf(s)?.night?' night':''}${lacks(s)?' lacks':''}${off?' part':''}`,'data-of':d,'data-tip':[duty(s),has.who?who:'',open].filter(Boolean).join(' · '),
     'aria-label':`${duty(s)}, ${fmt(d,{day:'numeric',month:'long'})}`+(has.who?`: ${who}`:'')+(open?`, ${open}`:''),on:{click:()=>sessionWindow(s)}},!has.who?code(s):s.kept||s.more?(n||'')+'+':n||(s.o||off?'0':'–'));};
 /** Who is away, a line above the duties: names by day, never why. With a filter it would say who is away of whom, so it is not there. */
@@ -303,32 +319,39 @@ function grid(ds=shownDays()):HTMLElement{
     for(const [k2,x] of parted(list,then)){const at=k+'\n'+k2;g.append(band(at,k2,plural(x.list.length,'session'),x.h,{sub:true,kind:then,within:k}));if(!folded.has(U.view+at))lines(x.list,at);}}
   return all.length?g:nothing();}
 
-interface Load{h:number;n:number;parts:{k:string;h:string;hours:number;n:number;note:string}[];goal?:NonNullable<PageData['goal']>[number]}
-/** Of the days asked for; a target is set for the whole rota, so beside one the hours are of all of it. */
-function loadOf(x_:Who,ds?:Set<number>):Load{const {p}=x_;const m=new Map<string,Load['parts'][number]>();let h=0,n=0;for(const {s,w} of dutiesOf(x_)){if(s.x==='closed'||gone(w)||ds&&!D.goal&&!ds.has(s.d))continue;n++;h+=hoursOf(s,w);const k=duty(s)+'|'+service(s),x=m.get(k)||{k:duty(s),h:hue(s,w),hours:0,n:0,note:service(s)};x.hours+=hoursOf(s,w);x.n++;m.set(k,x);}
-  return {h,n,parts:[...m.values()].sort((a,b)=>b.hours-a.hours||b.n-a.n),goal:goalOf.get(p)};}
-const loadSum=(l:Load)=>l.parts.reduce((a,x)=>a+(has.hours?x.hours:x.n),0);
-/** `most`: the longest bar beside it, so that two bars can be compared. */
-function mix(l:Load,most=0):HTMLElement{const sum=loadSum(l)||1,have=l.goal?l.goal[1]:sum,top=l.goal?Math.max(have,l.goal[2])*1.04||1:Math.max(most,have);
-  // Beside others a bar has one piece for each colour; a person's own window lists every duty.
-  const pieces=new Map<string,number>();l.parts.forEach((x,i)=>{const k=most?x.h:x.h+' '+i;pieces.set(k,(pieces.get(k)||0)+(has.hours?x.hours:x.n));});
-  return el('div',{class:'mix','aria-hidden':'true'},[...pieces].map(([k,v])=>el('i',{class:k.split(' ')[0],vars:{'--w':v/sum*have/top*100+'%'}})),l.goal?el('u',{vars:{left:l.goal[2]/top*100+'%'}}):null);}
-const over=(l:Load)=>!!l.goal&&l.goal[1]-l.goal[2]>1e-9,round=(n:number)=>String(Math.round(n*10)/10);
-interface Side{/** The figures as they are written, one or two. */says:string[];/** The pieces of its bar. */bar:[string,number][];sort:number;tip:string}
-/** What the last column says of a person over the days asked for: hours as they are drawn everywhere, or a count of duties. */
-function sideOf(who:Who,ds:Set<number>):Side{const kind=SIDES.find(x=>x.key===U.side)||SIDES[1],mine=dutiesOf(who).filter(({s,w})=>s.x!=='closed'&&!gone(w)&&ds.has(s.d)),hues=(of:(x:Duty)=>number):[string,number][]=>{const by=new Map<string,number>();for(const x of mine){const h=hue(x.s,x.w);by.set(h,(by.get(h)||0)+of(x));}return [...by];};
-  if(kind.two){const [a,b,test]=kind.two(),n=mine.filter(test).length,m=mine.length-n;return {says:[String(n),String(m)],bar:[['one',n],['two',m]],sort:n+m/1e4,tip:`${n} ${a.toLowerCase()} · ${m} ${b.toLowerCase()}`};}
-  if(kind.key==='services'){const n=new Set(mine.map(x=>service(x.s)).filter(Boolean)).size;return {says:[String(n)],bar:hues(()=>1),sort:n,tip:plural(n,'service')};}
-  if(kind.key==='hours'){const l=loadOf(who,ds);return {says:[round(l.goal?l.goal[1]:l.h)],bar:hues(x=>hoursOf(x.s,x.w)),sort:l.goal?l.goal[1]:l.h,tip:l.goal?`${round(l.goal[1])} of ${round(l.goal[2])} h · ${l.goal[3]}`:round(l.h)+' h'};}
-  return {says:[String(mine.length)],bar:hues(()=>1),sort:mine.length,tip:plural(mine.length,'duty','duties')};}
-const barOf=(x:Side,most:number)=>el('div',{class:'mix','aria-hidden':'true'},x.bar.filter(b=>b[1]>0).map(([h,n])=>el('i',{class:h,vars:{'--w':n/Math.max(1e-9,most)*100+'%'}}))),barSum=(x:Side)=>x.bar.reduce((a,b)=>a+b[1],0);
-/** Its head: one word that sorts, or two, each beside its colour. */
-const sideHead=():Kid=>{const kind=SIDES.find(x=>x.key===U.side)||SIDES[1],two=kind.two?.();return sorter(two?[two[0],two[1]]:kind.key==='hours'&&D.goal?'Hours, target':kind.label,U.side==='hours'?'hours':'side',true);};
+/** A person's duties that count, of the days asked for; a target is set for the whole rota, so beside one the hours are of all of it. */
+const counted=(who:Who,ds?:Set<number>)=>dutiesOf(who).filter(({s,w})=>s.x!=='closed'&&!gone(w)&&(!ds||ds.has(s.d)));
+function partsOf(mine:Duty[],by:(x:Duty)=>[string,string?],hue_:(x:Duty)=>string,n:(x:Duty)=>number,says:(n:number)=>string):LoadPart[]{
+  const m=new Map<string,LoadPart&{times:number}>();for(const x of mine){const [words,note]=by(x);if(!words)continue;const k=words+'|'+(note||''),p=m.get(k)||{words,...(note?{note}:{}),hue:hue_(x),n:0,times:0};p.n+=n(x);p.times++;m.set(k,p);}
+  return [...m.values()].map(p=>({...p,says:says(p.n)}));}
+const hueAt=(x:Duty)=>hue(x.s,x.w),byDuty=(x:Duty):[string,string?]=>[duty(x.s),service(x.s)],timesOf=(l:PersonLoad)=>(l.also||l).parts.reduce((a,x)=>a+(x.times||0),0);
+/** Somebody's hours over the days asked for, against their target where the page has one. The check counts a target's hours itself: they
+ *  are these duties' only where the target is of every duty and the two come to the same. Otherwise each stands on its own. Where the
+ *  page has no hours, only a target says any: whoever has none has their duties counted, never nought hours. */
+function loadOf(who:Who,ds?:Set<number>):PersonLoad{const goal=goalOf.get(who.p),mine=counted(who,D.goal?undefined:ds),parts=partsOf(mine,byDuty,hueAt,x=>has.hours?hoursOf(x.s,x.w):1,n=>has.hours?loadNumber(n)+' h':''),sum=parts.reduce((a,x)=>a+x.n,0);
+  const shown:PersonLoad=has.hours?{name:'Hours',unit:'h',have:sum,parts}:{name:'Duties',unit:'',have:mine.length,parts};
+  if(!goal)return has.hours?shown:{name:'Hours',unit:'h',have:0,parts:[],unknown:true,also:shown};
+  const {note,full,some}=goal[4]||{},target={amount:goal[2],over:goal[1]-goal[2]>1e-9,period:goal[3],...(note?{note}:{}),...(full?{full}:{})},same=has.hours&&!some&&Math.abs(sum-goal[1])<.05;
+  return {name:'Hours',unit:'h',have:goal[1],target,...(same?{parts}:{parts:undivided(),also:has.hours?{...shown,name:'Shown here'}:shown})};}
+/** What the last column counts of a person over the days asked for: a part for each duty, or its two kinds. */
+function sideOf(who:Who,ds:Set<number>):PersonLoad{const kind=SIDES.find(x=>x.key===U.side)||SIDES[1],two=kind.two?.();
+  if(kind.key==='hours')return loadOf(who,ds);
+  const mine=counted(who,ds),each=()=>1;
+  if(two){const [a,b,test]=two,n=mine.filter(test).length;return {name:pairWords(kind.label),unit:'',have:mine.length,parts:[{words:a,hue:'one',n,says:String(n)},{words:b,hue:'two',n:mine.length-n,says:String(mine.length-n)}]};}
+  const parts=kind.key==='services'?partsOf(mine,x=>[service(x.s)],hueAt,each,()=>''):partsOf(mine,byDuty,hueAt,each,()=>'');
+  return {name:kind.label,unit:'',have:kind.key==='services'?parts.length:mine.length,parts};}
+/** Two kinds are said as two figures, each in its own colour. */
+const twinOf=(l:PersonLoad)=>l.parts[0]?.hue==='one'?l.parts[0].n:0,isTwin=()=>!!SIDES.find(x=>x.key===U.side)?.two;
+const figures_=(l:PersonLoad):Kid[]=>isTwin()?l.parts.map(p=>el('b',{class:p.hue},p.says)):[el('b',{class:l.target?.over?'over':undefined},l.target?.over?icon('warn'):null,loadText(l,U.num))];
+/** A bar with nothing in it says its figure. */
+const drawnLoad=(l:PersonLoad,most:number,joined=false):Kid[]=>{const bare=!l.have&&!l.target,says=U.bar==='bar'&&!bare?null:figures_(l);return [U.bar==='number'||bare&&(U.bar==='bar'||l.unknown)?null:loadBar(el,l,most),says&&joined?el('span',{},says):says];};
+/** Its head: what is counted, one word or two, each beside its colour; it opens all there is to choose of the column. */
+const sideHead=():Kid=>{const kind=SIDES.find(x=>x.key===U.side)||SIDES[1],two=kind.two?.(),[r]=U.sorts.staff,by=U.side==='hours'?'hours':'side',on=r?.by===by;return el('button',{type:'button',class:'sorter'+(on?' on':''),'aria-haspopup':'dialog','data-tip':'Count, look and order',on:{click:(e:Event)=>openPanel('last',e.currentTarget as HTMLElement)}},two?[two[0],two[1]].map((w,i)=>el('span',{class:'twin'},el('i',{class:i?'two':'one'}),w)):kind.label,icon(on&&!r.desc?'up':'down'));};
 interface Team{k:string;sub:string;ps:Who[];/** People in the whole group. */n:number;/** The group is a supervision team and its supervisor heads the rows: their name is not said above them again. */led:boolean}
 function staffList(days=shownDays(),aside=false):Team[]{const q=fold(U.q.trim()),ds=new Set(days),by=new Map<string,Map<string,Who[]>>(),then=U.people!=='none'&&U.then!==U.people?U.then:'none',heads=(x:Who)=>Number(D.people[x.p].n===x.t);
   D.people.forEach((_,p)=>{if(q&&!hit(p,q)&&!byPerson[p].some(({s})=>ds.has(s.d)&&finds(s,q)))return;if(narrowed()&&!passesOne(p,ds))return;
     for(const k of teamsOf(U.people,p,ds)){if(!aside&&hidden(U.people,k))continue;if(!by.has(k))by.set(k,new Map());const at=by.get(k)!;
-      for(const k2 of teamsOf(then,p,ds)){const t=U.people==='team'?k:then==='team'?k2:undefined;at.set(k2,[...(at.get(k2)||[]),t===undefined?{p}:{p,t}]);}}});
+      for(const k2 of teamsOf(then,p,ds)){const of=(kind:string)=>U.people===kind?k:then===kind?k2:undefined,t=of('team'),r=of('role');at.set(k2,[...(at.get(k2)||[]),{p,...(t===undefined?{}:{t}),...(r===undefined?{}:{r})}]);}}});
   const order=byPeople(ds),count=(m:Map<string,Who[]>)=>[...m.values()].reduce((a,x)=>a+x.length,0),groups=byGroup(U.people,k=>count(by.get(k)!));
   return [...by].sort((a,b)=>groups(a[0],b[0])).flatMap(([k,subs])=>{const inner=byGroup(then,k2=>subs.get(k2)!.length);
     return [...subs].sort((a,b)=>inner(a[0],b[0])).map(([sub_,ps])=>({k,sub:sub_,ps:ps.sort((a,b)=>heads(b)-heads(a)||order(a,b)),n:count(subs),led:(then==='team'||U.people==='team'&&then==='none')&&ps.some(heads)}));});}
@@ -341,17 +364,17 @@ const CODE=Math.min(54,Math.max(30,12+8*Math.max(0,...D.kinds.map(k=>(k.c||'').l
 /** Whoever somebody is with on a duty, as their pill says it: a trainee their supervisor, a supervisor their trainees. Beside the team's own rows it is seen. */
 const mates=(s:PageSession,w:PageSeat)=>!shows('team')?[]:w.s!==undefined?[w.s]:(s.w||[]).filter(x=>x.s===w.p).map(x=>x.p);
 function staff(ds=shownDays()):HTMLElement{
-  const mo=tight(),first=ds[0],end=ds.at(-1)!,list=staffList(ds),inside=new Set(ds),sides=new Map(list.flatMap(x=>x.ps).map(x=>[x,sideOf(x,inside)])),most=Math.max(1,...[...sides.values()].map(barSum)),last_=U.side!=='none',few=narrowed();if(!list.length)return nothing();
-  const g=frame('staff',firstCol(),mo?(phone.matches?Math.min(CODE,32):CODE):wideOr(118,90),last_?(SIDES.find(x=>x.key===U.side)?.two?148:120):0,sorter('Person','name'),ds,false);if(last_)g.append(el('div',{class:'h c9',role:'columnheader'},sideHead()));let last='\n';
+  const mo=tight(),first=ds[0],end=ds.at(-1)!,list=staffList(ds),inside=new Set(ds),sides=new Map(list.flatMap(x=>x.ps).map(x=>[x,sideOf(x,inside)])),most=Math.max(1,...[...sides.values()].map(x=>x.have)),last_=U.side!=='none',few=narrowed();if(!list.length)return nothing();
+  const g=frame('staff',firstCol(),mo?(phone.matches?Math.min(CODE,32):CODE):wideOr(118,90),last_?isTwin()?148:U.side==='hours'&&D.goal&&U.bar==='both'?152:120:0,sorter('Person','name'),ds,false);if(last_)g.append(el('div',{class:'h c9',role:'columnheader'},sideHead()));let last='\n';
   const colour=(kind:string,k:string)=>{const p=propOf(kind);return p&&p.values.includes(k)?hueOf(p,k):'';};
   for(const {k,sub:under,ps,n,led} of list){const at=under?k+'\n'+under:k;
     if(U.people!=='none'){if(last!==k){last=k;if(!led||under)g.append(band(k,k,String(n),colour(U.people,k),{kind:U.people}));}if(folded.has(U.view+k))continue;if(under){if(!led)g.append(band(at,under,String(ps.length),colour(U.then,under),{sub:true,kind:U.then,within:k}));if(folded.has(U.view+at))continue;}}
     const make=(who:Who)=>{const {p,t:team}=who,mine=dutiesOf(who),out:HTMLElement[]=[],x9=sides.get(who)!,rots=shows('rot')?(rotOf.get(p)||[]).filter(r=>r[1]<=end&&r[2]>=first):[],said=about(p);
-      out.push(el('button',{type:'button',class:'r'+(!led?'':D.people[p].n===team?' lead':who===ps.at(-1)?' under':' under goes-on'),...movable('people',D.people[p].n,at),on:{click:()=>personWindow(p)}},grip(),el('b',{},name(p)),said?el('small',{},said):null));
+      out.push(el('button',{type:'button',class:'r'+(!led?'':D.people[p].n===team?' lead':who===ps.at(-1)?' under':' under goes-on'),...movable('people',D.people[p].n,at),on:{click:()=>personWindow(p)}},grip(),el('b',{},name(p),marksOver(mine.filter(x=>inside.has(x.s.d)))),said?el('small',{},said):null));
       const on=(d:number)=>mine.filter(x=>x.s.d===d),halved=U.two==='half'&&ds.some(d=>{const hs=on(d).map(halfOf);return hs.length>1&&hs.includes(1)&&hs.includes(2)&&!hs.includes(3)&&!hs.includes(0);});
-      const chip_=({s,w}:Duty)=>{const off=gone(w),role=shows('team')?roleOf(s,w):'',withs=mates(s,w),notes=[withs.length?(role==='tr'?'With ':'Supervising ')+withs.map(x=>label(x)).join(', '):'',off?MARKS.A[1]:offOn(s.d)?'Away on this day':'',w.m?.includes('N')?MARKS.N[1]:'',w.n||''];
-        return el('button',{type:'button',class:`k ${tone(s,w)}${role?' '+role:''}${nightOf(s,w)?' night':''}${off?' gone':''}${w.n?' need':''}${few&&!(fits(s)&&fitsOn(s,w))?' dim':''}${!mo&&(off||w.n)?' tall':''}${!mo&&!led&&withs.length?' duo':''}${offOn(s.d)&&!off?' clash':''}`,'data-of':s.d,'data-with':(s.w||[]).length>1?numberOf.get(s):undefined,'data-tip':[duty(s),service(s),time(s,w),...notes].filter(Boolean).join(' · '),'aria-label':[duty(s),service(s),time(s,w),fmt(s.d,{day:'numeric',month:'long'}),...notes].filter(Boolean).join(', '),on:{click:()=>sessionWindow(s)}},
-        el('bdi',{},!mo&&U.clock==='on'&&spansOf(s,w)[0]?el('small',{},spansOf(s,w)[0].a+' '):null,mo?code(s):duty(s)),!mo&&!led&&withs.length?el('small',{class:'mate'},icon(role==='tr'?'with':'team'),el('bdi',{},label(withs[0])),withs.length>1?el('span',{},'+'+(withs.length-1)):null):null,off&&!mo?el('em',{},MARKS.A[0]):null,w.n&&!mo?el('em',{},w.n):null);};
+      const chip_=({s,w}:Duty)=>{const off=gone(w),role=shows('team')?roleOf(s,w):'',withs=mates(s,w),signs=marksOf(w),notes=[withs.length?(role==='tr'?'With ':'Supervising ')+withs.map(x=>label(x)).join(', '):'',...signs.map(m=>MARKS[m][1]),off?MARKS.A[1]:offOn(s.d)?'Away on this day':'',w.m?.includes('N')?MARKS.N[1]:'',w.n||''];
+        return el('button',{type:'button',class:`k ${tone(s,w)}${role?' '+role:''}${nightOf(s,w)?' night':''}${off?' gone':''}${w.n?' need':''}${few&&!(fits(s)&&fitsOn(s,w))?' dim':''}${!mo&&(off||w.n)?' tall':''}${!mo&&!led&&withs.length?' duo':''}${offOn(s.d)&&!off?' clash':''}${signs.length?' marked':''}`,vars:signs.length?{'--m':signs.length}:undefined,'data-of':s.d,'data-with':(s.w||[]).length>1?numberOf.get(s):undefined,'data-tip':[duty(s),service(s),time(s,w),...notes].filter(Boolean).join(' · '),'aria-label':[duty(s),service(s),time(s,w),fmt(s.d,{day:'numeric',month:'long'}),...notes].filter(Boolean).join(', '),on:{click:()=>sessionWindow(s)}},
+        el('bdi',{},!mo&&U.clock==='on'&&spansOf(s,w)[0]?el('small',{},spansOf(s,w)[0].a+' '):null,mo?code(s):duty(s)),signs.length?el('span',{class:'mks'},signs.map(m=>raised(m))):null,!mo&&!led&&withs.length?el('small',{class:'mate'},icon(role==='tr'?'with':'team'),el('bdi',{},label(withs[0])),withs.length>1?el('span',{},'+'+(withs.length-1)):null):null,off&&!mo?el('em',{},MARKS.A[0]):null,w.n&&!mo?el('em',{},w.n):null);};
       // Who has a morning and an afternoon on one day has both halves on every day, so a free one is seen.
       const cell=(xs:Duty[]):Kid=>{const hs=xs.map(halfOf);if(!halved||!xs.length)return xs.map(chip_);
         if(hs.some(h=>!h||h===3))return el('span',{class:'whole'},xs.map(chip_));
@@ -366,9 +389,9 @@ function staff(ds=shownDays()):HTMLElement{
       const leave=(d:number):Kid=>{if(!free(d)||d>first&&free(d-1))return null;let e=d;while(e<end&&free(e+1))e++;const n=e-d+1;
         return el('span',{class:'off',role:'img','data-tip':'Away','aria-label':`Away, ${fmt(d,{day:'numeric',month:'long'})} to ${fmt(e,{day:'numeric',month:'long'})}`,vars:{'--w':across(n)}},icon('leave'),n>(mo?2:0)?el('span',{},'Away'):null);};
       for(const d of ds)out.push(el('div',{class:'c'+(weekend(d)?' we':'')+(halved?' halves':'')+room+heads,role:'cell'},runs(d),leave(d),cell(on(d))));
-      if(last_){const l=U.side==='hours'?loadOf(who,inside):null,much=!!l&&over(l);out.push(el('div',{class:'load'+(x9.says.length>1?' pair':'')+heads,role:'cell','data-tip':x9.tip},l?.goal?mix(l):barOf(x9,most),x9.says.map((n,i)=>el('b',{class:much?'over':x9.says.length>1?i?'two':'one':undefined},much?icon('warn'):null,n))));}
+      if(last_){const b=el('button',{type:'button','aria-haspopup':'dialog','aria-label':`${label(p)}, ${loadWords(x9)}`,on:{click:(e:Event)=>loadPanel(p,x9,e.currentTarget as HTMLElement)}},drawnLoad(x9,most));CARDS.set(b,()=>loadCard(el,x9));out.push(el('div',{class:'load'+(isTwin()?' pair':'')+' as-'+U.bar+heads,role:'cell'},b));}
       return out;};
-    for(const x of ps)g.append(...(few?make(x):row(`${x.p}|${x.t??''}|${led}|${x===ps.at(-1)}`,()=>make(x))));}
+    for(const x of ps)g.append(...(few?make(x):row(`${x.p}|${x.t??''}|${x.r??''}|${led}|${x===ps.at(-1)}`,()=>make(x))));}
   return g;}
 
 function cover(ds=shownDays()):HTMLElement{
@@ -382,7 +405,7 @@ function cover(ds=shownDays()):HTMLElement{
   const alike=byGroup(U.group,k=>by.get(k)!.list.length),way=byHand()?(a:string,b:string)=>placeOf('by:'+U.group,a)-placeOf('by:'+U.group,b)||alike(a,b):inTurn<string>(U.sorts.cover,{name:alike,open:(a,b)=>share(by.get(a)!.list)-share(by.get(b)!.list)},alike);
   for(const [k,{h,list}] of [...by].sort((a,b)=>way(a[0],b[0]))){const all=cell(list);
     g.append(el('div',{class:'r '+h,role:'rowheader',...movable('by:'+U.group,k),tabindex:0},grip(),el('b',{},h?el('i',{class:'dot'}):null,k||'Everything')),...ds.map(d=>el('div',{class:'c'+(weekend(d)?' we':''),role:'cell','data-of':d},cell(list.filter(s=>s.d===d)).node)),
-      el('div',{class:'load',role:'cell'},el('div',{class:'mix'},el('i',{class:all.short?'coral':'green',vars:{'--w':all.filled/Math.max(1,all.need)*100+'%'}})),el('b',{},Math.floor(all.filled/Math.max(1,all.need)*100)+'%')));}
+      el('div',{class:'load',role:'cell'},loadBar(el,{name:'',unit:'',have:all.filled,parts:[{words:'',hue:all.short?'coral':'green',n:1}],target:{amount:Math.max(1,all.need),over:false}}),el('b',{},Math.floor(all.filled/Math.max(1,all.need)*100)+'%')));}
   return g;}
 /** Says why it is empty, and offers the way back only where there is one. */
 const nothing=()=>{const less=!!U.q||narrowed()||U.hidden.length>0;return el('div',{class:'none'},icon(less?'filter':'week'),el('p',{},less?'No session matches the filter in these days.':'No sessions in these days.'),less?el('button',{type:'button',class:'btn edge',on:{click:reset}},'Clear filter'):null);};
@@ -395,9 +418,9 @@ function agenda(d:number):HTMLElement{const box=el('div',{class:'list'}),all=D.s
     U.view==='cover'?el('span',{},s.q?`${s.q[0]} of ${s.q[1]} places filled`:'',s.g?[' ',el('b',{class:'open'},s.g)]:null):has.people||has.open||has.gap?names(s,99):null,shows('place')&&place(s)?el('small',{class:'at'},place(s)):null)));
   const off=narrowed()||!shows('away')?[]:awayOn(d,fold(U.q.trim()));if(off.length)box.append(el('h3',{class:'leave'},icon('leave'),'Away',el('small',{},String(off.length))),el('div',{class:'outs'},off.map(p=>el('button',{type:'button',class:'who-out',on:{click:()=>personWindow(p)}},name(p)))));
   return all.length||off.length?box:nothing();}
-function roll():HTMLElement{const box=el('div',{class:'list'+(byHand()?' own':'')}),list=staffList(),inside=new Set(shownDays()),sides=new Map(list.flatMap(x=>x.ps).map(x=>[x,sideOf(x,inside)])),most=Math.max(1,...[...sides.values()].map(barSum));
-  for(const {k,sub:under,ps,led} of list)box.append(k&&!led?el('h3',{},[k,under].filter(Boolean).join(' · '),el('small',{},String(ps.length))):'',...ps.map(who=>{const {p}=who,x=sides.get(who)!,l=U.side==='hours'?loadOf(who,inside):null,much=!!l&&over(l),said=about(p);
-    return el('button',{type:'button',class:'person'+(!led?'':D.people[p].n===who.t?' lead':' under'),...movable('people',D.people[p].n,k+'\n'+under),on:{click:()=>personWindow(p)}},el('b',{},grip(),name(p),said?el('small',{},said):null),U.side==='none'?null:[l?.goal?mix(l):barOf(x,most),el('span',{class:much?'over':undefined},much?icon('warn'):null,x.says.length>1?x.says.map((n,i)=>el('b',{class:i?'two':'one'},n)):x.tip.split(' · ')[0])]);}));
+function roll():HTMLElement{const box=el('div',{class:'list'+(byHand()?' own':'')}),list=staffList(),inside=new Set(shownDays()),sides=new Map(list.flatMap(x=>x.ps).map(x=>[x,sideOf(x,inside)])),most=Math.max(1,...[...sides.values()].map(x=>x.have));
+  for(const {k,sub:under,ps,led} of list)box.append(k&&!led?el('h3',{},[k,under].filter(Boolean).join(' · '),el('small',{},String(ps.length))):'',...ps.map(who=>{const {p}=who,x=sides.get(who)!,said=about(p);
+    return el('button',{type:'button',class:'person'+(!led?'':D.people[p].n===who.t?' lead':' under'),...movable('people',D.people[p].n,k+'\n'+under),on:{click:()=>personWindow(p)}},el('b',{},grip(),name(p),marksOver(dutiesOf(who).filter(x=>inside.has(x.s.d))),said?el('small',{},said):null),U.side==='none'?null:drawnLoad(x,most,true));}));
   return list.length?box:nothing();}
 
 /** What the marks, codes and colours drawn now mean, a list for each. Words that stand in the view itself are not said again. */
@@ -409,7 +432,7 @@ function keys():[string,HTMLElement[]][]{const mo=tight(),table=!listed(),ds=new
   for(const r of U.paints)if(r.v.length&&at!=='cover'){const q=propOf(r.p)!,words=q.values.filter(v=>r.v.includes(idOf(q,v))).map(v=>saysOf(q,v)).join(', ');hues.set('\n'+words,el('span',{class:r.h},el('i'),el('bdi',{},words)));}
   const sorted=(m:Map<string,HTMLElement>)=>[...m].sort((a,b)=>collated(a[0],b[0])).map(x=>x[1]),open=has.open&&at!=='staff'&&(at!=='cover'||table),
     roles=new Set(at==='cover'||month||!shows('team')?[]:xs.flatMap(s=>(s.w||[]).map(w=>roleOf(s,w)))),
-    marks=[roles.has('sup')?el('span',{class:'slate'},el('b',{class:'p sup'},'Name'),'Supervisor'):null,roles.has('tr')?el('span',{class:'slate'},el('b',{class:'p tr'},'Name'),'Trainee, beneath their supervisor'):null,at==='grid'&&!month?[...seen].filter(m=>MARKS[m]&&!'ST'.includes(m)&&(shows('marks')||'AN'.includes(m))).map(m=>mark('code',MARKS[m][0],MARKS[m][1])):seen.has('A')&&table&&at!=='cover'?[at==='staff'?mark('code gone','D',MARKS.A[1]):mark('code part','2','Someone on it is absent')]:[],
+    marks=[roles.has('sup')?el('span',{class:'slate'},el('b',{class:'p sup'},'Name'),'Supervisor'):null,roles.has('tr')?el('span',{class:'slate'},el('b',{class:'p tr'},'Name'),'Trainee, beneath their supervisor'):null,at!=='cover'&&!(at==='grid'&&month)&&shows('marks')?RAISED.filter(m=>seen.has(m)).map(m=>el('span',{},raised(m),MARKS[m][1])):[],at==='grid'&&!month?[...seen].filter(m=>MARKS[m]&&'AN'.includes(m)).map(m=>mark('code',MARKS[m][0],MARKS[m][1])):seen.has('A')&&table&&at!=='cover'?[at==='staff'?mark('code gone','D',MARKS.A[1]):mark('code part','2','Someone on it is absent')]:[],
       at==='grid'&&month?mark('code','3','People on it'):null,open?mark('openkey'+(month?at==='cover'?' soft':' firm':''),month?'1':'1 open','Open places'):null,
       // In the compact squares the edge alone says it; everywhere else the mark or the words do.
       has.gap&&at!=='staff'&&table?mark('openkey'+(month?at==='cover'?' soft':' firm':''),month&&at==='grid'?'3':'!',GAPS.join(' · ')):null,
@@ -439,7 +462,7 @@ function draw():void{
   title=U.span==='month'?monthWords(ds[0]):daysWords(ds);
   $<HTMLButtonElement>('.step .ib').disabled=!step();$<HTMLButtonElement>('.step .ib:last-child').disabled=step()===steps().length-1;
   pillRow();
-  strip.hidden=!listed()||U.view==='staff';if(!strip.hidden){strip.replaceChildren(...ds.map(d=>el('button',{type:'button','aria-pressed':d===picked,'aria-label':fmt(d,{weekday:'long',day:'numeric',month:'long'}),on:{click:()=>{picked=d;draw();}}},fmt(d,{weekday:'short'}),el('b',{},fmt(d,{day:'numeric'})),el('u',{class:D.sessions.some(s=>s.d===d&&lacks(s))?'short':undefined}))));strip.querySelector('[aria-pressed=true]')?.scrollIntoView({block:'nearest',inline:'center'});}
+  strip.hidden=!listed()||U.view==='staff';if(!strip.hidden){strip.replaceChildren(...ds.map(d=>el('button',{type:'button','aria-pressed':d===picked,'aria-label':fmt(d,{weekday:'long',day:'numeric',month:'long'}),on:{click:()=>{picked=d;draw();}}},fmt(d,{weekday:'short'}),el('b',{},fmt(d,{day:'numeric'})),el('u',{class:D.sessions.some(s=>s.d===d&&lacks(s)&&inView(s))?'short':undefined}))));strip.querySelector('[aria-pressed=true]')?.scrollIntoView({block:'nearest',inline:'center'});}
   const y=main.scrollTop,x=main.scrollLeft;main.replaceChildren(listed()?U.view==='staff'?roll():agenda(picked):table());if(phone.matches)main.prepend(sum);else sumPlace.append(sum);main.scrollTop=y;main.scrollLeft=x;key();sums();
   // A month opens at the day the reader was on, not at its first.
   if(placed!==place_){placed=place_;const day=main.querySelector<HTMLElement>(`.h[data-day="${at}"]`);main.scrollLeft=day?day.offsetLeft-firstCol():0;}}
@@ -472,14 +495,16 @@ function open(cls:string,...kids:Kid[]):void{hideTip();showKey(false);dialog.cla
 const tag=(t:string,h:string)=>el('span',{class:'tag '+h},el('bdi',{},t));
 function sessionWindow(s:PageSession):void{open('side',el('header',{},el('div',{},el('h2',{},duty(s)),el('p',{},[fmt(s.d,{weekday:'long',day:'numeric',month:'long'}),time(s)].filter(Boolean).join(' · ')),service(s)?tag(service(s),D.services[s.s!].h):null,s.x==='closed'?tag('Closed','slate'):s.x==='published'?tag('Published','slate'):null),closeButton()),
   place(s)||s.q||lacks(s)?el('div',{class:'sec facts'},place(s)?el('div',{},el('small',{},'Location'),el('bdi',{},place(s))):null,s.q?el('div',{},el('small',{},'Places filled'),`${s.q[0]} of ${s.q[1]}`):null,s.o?el('div',{},el('small',{},'Open'),el('b',{class:'open'},String(s.o))):null,s.g?el('div',{},el('small',{},'Also needed'),el('b',{class:'open'},s.g.replace(/^Needs (.)/,(_,c:string)=>c.toUpperCase()))):null):null,
-  has.who?el('div',{class:'sec'},(s.w||[]).map(w=>el('button',{type:'button',class:'up'+(w.s!==undefined?' under':'')+(gone(w)?' gone':''),on:{click:()=>personWindow(w.p)}},el('span',{},el('b',{},el('bdi',{},D.people[w.p].n)),el('small',{},[w.v?time(s,w):'',D.people[w.p].r,...[...(w.m||'')].map(m=>MARKS[m]?.[1]),w.n].filter(Boolean).join(' · '),w.s!==undefined?[' · with ',el('bdi',{},D.people[w.s].n),goneFrom(s,w.s)?' (absent)':'']:null)),icon('right'))),s.more?el('p',{class:'more'},'+'+plural(s.more,'other')):null,s.kept?el('p',{class:'more'},NOT_SHOWN):!s.w?.length&&!s.more&&s.x!=='closed'?el('p',{class:'more'},'No one'):null):null);}
-function personWindow(p:number):void{const o=D.people[p],l=loadOf({p}),mine=byPerson[p],ds=shownDays(),month=months[Math.max(0,months.findIndex(([a,b])=>ds[0]>=a&&ds[0]<=b))],pad=(weekday(month[0])-D.week+7)%7;
+  has.who?el('div',{class:'sec'},(s.w||[]).map(w=>el('button',{type:'button',class:'up'+(w.s!==undefined?' under':'')+(gone(w)?' gone':''),on:{click:()=>personWindow(w.p)}},el('span',{},el('b',{},el('bdi',{},D.people[w.p].n),RAISED.filter(m=>w.m?.includes(m)).map(m=>raised(m))),el('small',{},[w.v?time(s,w):'',D.people[w.p].r,...[...(w.m||'')].map(m=>MARKS[m]?.[1]),w.n].filter(Boolean).join(' · '),w.s!==undefined?[' · with ',el('bdi',{},D.people[w.s].n),goneFrom(s,w.s)?` (${MARKS.A[0]})`:'']:null)),icon('right'))),s.more?el('p',{class:'more'},'+'+plural(s.more,'other')):null,s.kept?el('p',{class:'more'},NOT_SHOWN):!s.w?.length&&!s.more&&s.x!=='closed'?el('p',{class:'more'},'No one'):null):null);}
+/** The card of a person's bar, kept open: it leads to the person, and to what the column counts and how. */
+function loadPanel(p:number,l:PersonLoad,by:HTMLElement):void{near(by);open('menu',el('header',{},el('h2',{},name(p)),closeButton()),el('div',{class:'sec'},loadCard(el,l)),
+  el('div',{class:'tiles'},tile('Open '+label(p),'Person','staff',()=>personWindow(p)),tile('Count, look and order','Column','figures',()=>openPanel('last',by))));delete dialog.dataset.at;}
+function personWindow(p:number):void{const o=D.people[p],mine=byPerson[p],ds=shownDays(),month=months[Math.max(0,months.findIndex(([a,b])=>ds[0]>=a&&ds[0]<=b))],pad=(weekday(month[0])-D.week+7)%7;
   const by=new Map<number,Duty[]>();for(const x of mine)by.set(x.s.d,[...(by.get(x.s.d)||[]),x]);const next=mine.filter(x=>lastDay(x)>=Math.max(ds[0],today));
   open('side',el('header',{},el('div',{},el('h2',{},el('bdi',{},o.n)),o.r||o.g?el('p',{},[o.r,o.g].filter(Boolean).join(' · ')):null,(o.t||[]).map(([t,h])=>tag('#'+t,h))),closeButton()),
-    el('div',{class:'sec'},el('div',{class:'nums'},el('b',{class:over(l)?'over':undefined},round(l.goal?l.goal[1]:has.hours?l.h:l.n)),el('span',{},l.goal?`of ${round(l.goal[2])} h · ${l.goal[3]}`:has.hours?'h in all':`${l.n===1?'duty':'duties'} in all`),over(l)?el('strong',{class:'warn'},icon('warn'),`${round(l.goal![1]-l.goal![2])} h over`):null,has.hours||l.goal?el('span',{class:'right'},plural(l.n,'duty','duties')):null),mix(l),
-      el('div',{class:'leg'},l.parts.map(x=>[el('i',{class:x.h}),el('span',{},x.k,x.note?[' ',el('small',{},x.note)]:null),el('small',{},x.n+' ×'),el('b',{},has.hours?round(x.hours)+' h':'')]))),
+    el('div',{class:'sec'},loadCard(el,has.hours||D.goal?loadOf({p}):{name:'Duties',unit:'',have:counted({p}).length,parts:partsOf(counted({p}),byDuty,hueAt,()=>1,()=>'')})),
     el('div',{class:'sec'},el('div',{class:'cal'},Array.from({length:7},(_,i)=>el('span',{},new Intl.DateTimeFormat('en-GB',{weekday:'narrow',timeZone:'UTC'}).format(new Date(Date.UTC(2024,0,1+(D.week+i)%7))))),Array.from({length:pad},()=>el('span')),
-      Array.from({length:month[1]-month[0]+1},(_,i)=>{const d=month[0]+i,xs=by.get(d)||[],away=(awayOf.get(p)||[]).some(([a,b])=>d>=a&&d<=b);return el(xs.length?'button':'div',{...(xs.length?{type:'button',on:{click:()=>sessionWindow(xs[0].s)},'aria-label':`${fmt(d,{day:'numeric',month:'long'})}: ${xs.map(({s,w})=>[duty(s),time(s,w)].filter(Boolean).join(' ')+(gone(w)?' (absent)':'')).join(', ')}`}:{}),class:xs.length?`on ${tone(xs[0].s,xs[0].w)}${nightOf(xs[0].s,xs[0].w)?' night':''}${gone(xs[0].w)?' gone':''}`:away?'away':undefined},fmt(d,{day:'numeric'}),xs.length?el('b',{},el('bdi',{},code(xs[0].s)),xs.length>1?'+':''):null);}))),
+      Array.from({length:month[1]-month[0]+1},(_,i)=>{const d=month[0]+i,xs=by.get(d)||[],away=(awayOf.get(p)||[]).some(([a,b])=>d>=a&&d<=b);return el(xs.length?'button':'div',{...(xs.length?{type:'button',on:{click:()=>sessionWindow(xs[0].s)},'aria-label':`${fmt(d,{day:'numeric',month:'long'})}: ${xs.map(({s,w})=>[duty(s),time(s,w)].filter(Boolean).join(' ')+(gone(w)?` (${MARKS.A[0]})`:'')).join(', ')}`}:{}),class:xs.length?`on ${tone(xs[0].s,xs[0].w)}${nightOf(xs[0].s,xs[0].w)?' night':''}${gone(xs[0].w)?' gone':''}`:away?'away':undefined},fmt(d,{day:'numeric'}),xs.length?el('b',{},el('bdi',{},code(xs[0].s)),xs.length>1?'+':''):null);}))),
     el('div',{class:'sec'},next.slice(0,6).map(({s,w})=>el('button',{type:'button',class:'up'+(gone(w)?' gone':''),on:{click:()=>sessionWindow(s)}},el('time',{},el('b',{},fmt(s.d,{day:'numeric'})),fmt(s.d,{weekday:'short'})),el('span',{},el('b',{},el('bdi',{},duty(s))),el('small',{},[time(s,w),service(s),gone(w)?MARKS.A[1]:''].filter(Boolean).join(' · '))))),!next.length?el('p',{class:'more'},'No duties from here on'):null),
     el('div',{class:'acts'},el('button',{type:'button',class:'btn',on:{click:()=>{dialog.close();input.value=o.n;set({q:o.n});}}},icon('filter'),el('span',{},'Show only')),el('button',{type:'button',class:'btn',on:{click:()=>csv(mine.flatMap(({s,w})=>spansOf(s,w).length?spansOf(s,w).map(x=>({s,x})):[{s}]),o.n)}},icon('save'),el('span',{},'Calendar (CSV)'))));}
 
@@ -537,14 +562,16 @@ const PAGES:Record<string,(...of:string[])=>Kid[]>={
   hue:v=>{const p=byColour!,k=hueKey(p.key,v);return [v,sec(palette(hueOf(p,v),h=>{trail.pop();put({hues:{...U.hues,[k]:h}});})),U.hues[k]?el('div',{class:'acts'},el('button',{type:'button',class:'btn',on:{click:()=>{const hues={...U.hues};delete hues[k];trail.pop();put({hues});}}},'Reset')):null];},
   painted:()=>['Colour when',sec(PROPS.map(p=>choice(p.label,false,()=>{const i=U.paints.length;trail.pop();trail.push('paint\n'+i);put({paints:[...U.paints,{p:p.key,v:[],h:HUES[(i*3+5)%HUES.length]}]});},p.key,p.icon)))],
   paint:i=>{const n=Number(i),r=U.paints[n],p=propOf(r.p)!;return [p.label,sec(palette(r.h,h=>setPaint(n,{h}))),sec(valueList(p,id=>r.v.includes(id),id=>setPaint(n,{v:flip(r.v,id)})))];},
-  figures:()=>['Figures',sec(settings('figures').map(s=>line('figures',s.label,pickOf(s),'by\n'+s.key))),sec(el('div',{class:'cap'},'In the bar'),FIGURES.filter(f=>f.ok).map(f=>eye(f.label(),f.label(),U.sum.includes(f.key),()=>put({sum:flip(U.sum,f.key)})))),
+  last:()=>{const [count,...how]=settings('last'),by=U.side==='hours'?'hours':'side',[r]=U.sorts.staff,order=(words:string,desc:boolean)=>choice(words,r?.by===by&&!!r.desc===desc,()=>put({sorts:{...U.sorts,staff:[{by,...(desc?{desc:true}:{})}]}}),words,desc?'down':'up');
+    return ['Last column',sec(line('figures',count.label,pickOf(count),'by\n'+count.key)),sec(how.map(set1)),U.side==='none'?null:sec(order('Most first',true),order('Fewest first',false))];},
+  figures:()=>['Figures',sec(settings('last').length?line('figures','Last column',pickOf(settings('last')[0]),'last'):null),sec(el('div',{class:'cap'},'In the bar'),FIGURES.filter(f=>f.ok).map(f=>eye(f.label(),f.label(),U.sum.includes(f.key),()=>put({sum:flip(U.sum,f.key)})))),
     DUTIES.length>1?sec(el('div',{class:'cap'},'Told apart'),el('div',{class:'names2'},[0,1].map(i=>el('input',{type:'text',maxlength:24,value:U.pair[i],'aria-label':i?'Name of the second kind':'Name of the first kind','data-f':'pair'+i,on:{change:(e:Event)=>{const v=(e.target as HTMLInputElement).value.trim();if(!v)return;const pair=[...U.pair] as [string,string];pair[i]=v;put({pair});}}}))),
       line('pair',U.pair[0]+' are',`${DUTIES.filter(ofFirst).length} of ${DUTIES.length}`,'first')):null],
   first:()=>[U.pair[0]+' are',sec(several('Duties',DUTIES.map(v=>({v,t:v})),ofFirst,v=>put({first:flip(DUTIES.filter(ofFirst),v)})))]};
 const tile=(name_:string,short:string,k:keyof typeof ICONS,act:()=>void)=>el('button',{type:'button',class:'tile','aria-label':name_,on:{click:act}},icon(k),short);
 const actions=()=>{const all=[...document.querySelectorAll<HTMLElement>('[data-band]')].map(b=>U.view+b.dataset.band),shut=all.length>0&&all.every(k=>folded.has(k));
   return [all.length?tile(shut?'Open all':'Collapse all',shut?'Open':'Collapse',shut?'spread':'shut',()=>{all.forEach(k=>shut?folded.delete(k):folded.add(k));draw();paint();}):null,
-    tile('Reset view','Reset','reset',()=>{folded.clear();put({...FIRST,view:U.view,tab:U.view,span:U.span,q:U.q,on:U.on,not:U.not});}),
+    tile('Reset view','Reset','reset',()=>{folded.clear();put({...FIRST,view:U.view,tab:shownTab().own?U.view:U.tab,span:U.span,q:U.q,on:U.on,not:U.not});}),
     tile('Save what is shown (CSV)','CSV','save',()=>{const ds=shownDays(),all=D.sessions.filter(s=>ds.includes(s.d)),list=all.filter(s=>passes(s));csv(list.map(s=>({s,x:spansOf(s)[0]})),'schedule',list.length<all.length);}),
     tile('Print','Print','print',()=>{dialog.close();setTimeout(()=>print());}),tile('Light or dark','Theme','theme',turn)];};
 /** What a file's name may not hold. */
@@ -593,7 +620,7 @@ main.addEventListener('keydown',e=>{if(!e.altKey||e.key!=='ArrowUp'&&e.key!=='Ar
 // ---- Tips: one, on hover, on focus and on a tap that opens nothing ----
 const tip=el('div',{class:'tip',role:'tooltip',hidden:true});
 function hideTip():void{tip.hidden=true;}
-function showTip(n:Element|null):void{const t=n?.closest<HTMLElement>('[data-tip]');if(!t){hideTip();return;}tip.textContent=t.dataset.tip!;tip.hidden=false;(t.closest('dialog')||document.body).append(tip);
+function showTip(n:Element|null):void{const t=n?.closest<HTMLElement>('[data-tip],.load>button');if(!t){hideTip();return;}const card=CARDS.get(t);tip.classList.toggle('card',!!card);tip.replaceChildren(card?card():t.dataset.tip!);tip.hidden=false;(t.closest('dialog')||document.body).append(tip);
   const r=t.getBoundingClientRect(),b=tip.getBoundingClientRect();tip.style.setProperty('left',Math.max(8,Math.min(innerWidth-b.width-8,r.left+r.width/2-b.width/2))+'px');tip.style.setProperty('top',(r.top>b.height+14?r.top-b.height-6:r.bottom+6)+'px');}
 /** Who is on the same session, wherever they stand: seen together while one of them is pointed at. */
 let shown_='';function together(n:Element|null):void{const at=n?.closest<HTMLElement>('[data-with]')?.dataset.with||'';if(at===shown_)return;shown_=at;main.querySelectorAll('.together').forEach(x=>x.classList.remove('together'));if(at)main.querySelectorAll(`[data-with="${at}"]`).forEach(x=>x.classList.add('together'));}
@@ -606,15 +633,25 @@ const theme=kept<string>('theme','');if(theme==='dark'||theme==='light')root.dat
 const input=el('input',{type:'search',placeholder:'Search','aria-label':'Search',autocomplete:'off'}) as HTMLInputElement;let typing=0;
 input.addEventListener('input',()=>{clearTimeout(typing);typing=window.setTimeout(()=>set({q:input.value}),90);});
 /** The views: those that come with the page, then the reader's own. Up to three favourites are tabs; the rest are a press away. */
-const VIEW_WORDS:Record<View,string>={grid:'Grid',staff:'Staff',cover:'Coverage'},TABS=3;
-interface Tab{id:string;name:string;view:View;own:boolean}
-const allTabs=():Tab[]=>[...views.map(v=>({id:v as string,name:VIEW_WORDS[v],view:v,own:false})),...saved.map(v=>({id:'my:'+v.name,name:v.name,view:settle(v.state).view,own:true}))];
-let stars=((x:unknown)=>Array.isArray(x)?x.filter((k):k is string=>typeof k==='string'):views as string[])(kept<unknown>('stars',null));
-const starred=()=>allTabs().filter(x=>stars.includes(x.id)).slice(0,TABS),shownTab=()=>allTabs().find(x=>x.id===U.tab&&x.view===U.view)||allTabs().find(x=>x.id===U.view)!;
+const VIEW_WORDS:Record<View,string>={grid:'Grid',staff:'People',cover:'Coverage'},TABS=6;
+/** `on`: what a view that comes with the page is narrowed to. */
+interface Tab{id:string;name:string;view:View;own:boolean;on?:Record<string,string[]>}
+/** The app's ready views of what this schedule has (ready_views.ts). */
+const READY:Tab[]=((of?:Prop)=>readyViews((of?.values||[]).flatMap(v=>v.split(' + ')).filter(Boolean),splits(propOf('role'))&&MARKS.O?MARKS.O[0]:'').map((v):Tab=>({id:v.id,name:v.name,view:v.rows==='people'?'staff':'grid',own:false,
+  on:v.services?{service:of!.values.filter(x=>x.split(' + ').some(s=>v.services!.includes(s)))}:{role:[MARKS.O[1]]}})))(propOf('service'));
+const allTabs=():Tab[]=>[...views.map(v=>({id:v as string,name:VIEW_WORDS[v],view:v,own:false})),...READY,...saved.map(v=>({id:'my:'+v.name,name:v.name,view:settle(v.state).view,own:true}))];
+let stars=((x:unknown)=>Array.isArray(x)?x.filter((k):k is string=>typeof k==='string'):[...views,...READY.map(x=>x.id)])(kept<unknown>('stars',null));
+const starred=()=>allTabs().filter(x=>stars.includes(x.id)).slice(0,TABS),/** Narrowed to something else by its reader, it is no longer that view. */
+  standsAs=(x:Tab)=>x.view===U.view&&Object.entries(x.on||{}).every(([k,v])=>!U.not.includes(k)&&v.length===U.on[k]?.length&&v.every(y=>U.on[k].includes(y))),shownTab=()=>allTabs().find(x=>x.id===U.tab&&standsAs(x))||allTabs().find(x=>x.id===U.view)!;
 const tabRow=el('nav',{class:'tabs','aria-label':'Views'}),moreViews=el('button',{type:'button',class:'ib','aria-label':'All views','data-tip':'All views','aria-haspopup':'dialog',on:{click:()=>viewsMenu()}},icon('all'));
-function openTab(x:Tab):void{const own=saved.find(v=>x.own&&'my:'+v.name===x.id);if(!own){set({view:x.view,tab:x.id});return;}U={...settle(own.state),tab:x.id};input.value='';keep('view',U);draw();}
-function drawTabs():void{const on=shownTab(),list=starred();if(!list.some(x=>x.id===on.id))list.push(on);
-  tabRow.replaceChildren(...list.map(x=>el('button',{type:'button',class:'tab','aria-current':x.id===on.id?'true':undefined,'aria-label':x.name,on:{click:()=>openTab(x)}},icon(x.view),el('span',{class:'w'},el('bdi',{},x.name)))));}
+function openTab(x:Tab):void{const own=saved.find(v=>x.own&&'my:'+v.name===x.id);if(!own){const was=READY.find(y=>y.id===U.tab&&standsAs(y)),on=Object.fromEntries(Object.entries(U.on).filter(([k])=>!was?.on?.[k]));
+    // What a ready view is narrowed to goes with it; everything else the reader chose stays.
+    set({view:x.view,tab:x.id,on:{...on,...x.on},not:U.not.filter(k=>k in on&&!x.on?.[k])});return;}U={...settle(own.state),tab:x.id};input.value='';keep('view',U);draw();}
+function drawTabs():void{const on=shownTab(),list=starred();if(!list.some(x=>x.id===on.id))list.push(on);if(phone.matches)while(list.length>3)list.splice(list.at(-1)!.id===on.id?-2:-1,1);
+  tabRow.replaceChildren(...list.map(x=>el('button',{type:'button',class:'tab','aria-current':x.id===on.id?'true':undefined,'aria-label':x.name,on:{click:()=>openTab(x)}},icon(x.view),el('span',{class:'w'},el('bdi',{},x.name)))));
+  // That it is a draft never gives way to a tab: those without room are behind the last button, the one shown never is.
+  const whose_=document.querySelector<HTMLElement>('.who'),cut=()=>!!whose_&&[whose_,...whose_.children].some(n=>n.scrollWidth>n.clientWidth+1);
+  if(!phone.matches)for(let i=tabRow.children.length-1;i>=0&&tabRow.children.length>2&&cut();i--)if(list[i].id!==on.id)tabRow.children[i].remove();}
 /** What a saved view holds beside its name and the words searched for. */
 const kernel=(s:State)=>JSON.stringify({...s,q:'',tab:''});
 function viewsMenu():void{const on=shownTab(),text=el('input',{type:'text',maxlength:40,placeholder:'Save as a new view','aria-label':'Name this view'}) as HTMLInputElement,full=starred().length>=TABS;

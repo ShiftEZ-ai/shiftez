@@ -306,10 +306,12 @@ def test_schedule_item_consumer_reads_effective_registry_overrides(client_module
 
 def test_dom_ts_legend_mark_shortcut_marker_and_stale_placeholder_are_removed():
     text = DOM_FILE.read_text(encoding='utf-8')
+    marks = (SRC / 'marks.ts').read_text(encoding='utf-8')
     assert not re.search(r'\bMARK_DEFAULTS\b', text)
     assert not re.search(r'shortcut:.*(?:LEGEND_KINDS|mark defaults|/api/legend)', text, re.I)
-    assert 'export const LEGEND_MARK_DEFAULTS' in text
-    assert 'export const LEGEND_ORDER' in text
+    assert 'export const LEGEND_MARK_DEFAULTS' in marks
+    assert 'export const LEGEND_ORDER' in marks
+    assert "from './marks.js'" in text and 'LEGEND_MARK_DEFAULTS' in text and 'LEGEND_ORDER' in text
     assert 'export function configureLegendMarks(' in text
     assert 'export function resetLegendMarks(' in text
     assert 'export function legendMarks(' in text

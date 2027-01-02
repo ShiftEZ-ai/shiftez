@@ -60,6 +60,8 @@ def _load_integration_dependencies():
     migrate, demo_data = _migrate, _demo_data
     capture_state, restore_state = _capture_state, _restore_state
     _load_late_modules()
+    from tests import shared_fields
+    shared_fields.use()
     _INTEGRATION_LOADED = True
 
 
@@ -164,13 +166,44 @@ def seed_demo(db, passwords):
 def database_template(tmp_path_factory):
     _load_integration_dependencies()
     path = tmp_path_factory.mktemp("template") / "base.db"
+    base = tmp_path_factory.getbasetemp()
+    worker = os.environ.get("PYTEST_XDIST_WORKER")
+    if (os.name == "posix" and worker and base.name == f"popen-{worker}"
+            and os.environ.get("ROTA_ALLOW_DISPOSABLE_TEST_DB") == "yes"):
+        return _worker_template(base.parent, path)
+    return path, _build_template(path)
+
+
+def _worker_template(root, path):
+    """Publish a closed DB and matching seed together inside this local xdist run only."""
+    from tests.golden_cache import _scenario_lock
+
+    shared = root / "migrated-seed"
+    with _scenario_lock(root / "migrated-seed.lock"):
+        if not shared.exists():
+            # A crash leaves only a private staging directory. The next worker starts from scratch.
+            staging = path.parent / "building"
+            staging.mkdir()
+            with pytest.MonkeyPatch.context() as env:
+                # Only the disposable, unpublished seed can be regenerated after interrupted writes.
+                if "ROTA_SQLITE_SYNCHRONOUS" not in os.environ:
+                    env.setenv("ROTA_SQLITE_SYNCHRONOUS", "OFF")
+                seed = _build_template(staging / "base.db")
+            (staging / "seed.json").write_text(json.dumps(seed), encoding="utf-8")
+            staging.rename(shared)
+    shutil.copyfile(shared / "base.db", path)
+    return path, json.loads((shared / "seed.json").read_text(encoding="utf-8"))
+
+
+def _build_template(path):
     url = "sqlite:///" + str(path)
     migrate(url)
     engine = make_engine(url)
-    with transaction(engine, write=True) as db:
-        seed = seed_demo(db, {role: TEST_PASSWORD for role in ROLES})
-    engine.dispose()
-    return path, seed
+    try:
+        with transaction(engine, write=True) as db:
+            return seed_demo(db, {role: TEST_PASSWORD for role in ROLES})
+    finally:
+        engine.dispose()
 
 class AppOnUse:
     """A harness's own API app, built when a test first uses it. Most browser tests read only its engine: their page
@@ -559,10 +592,10 @@ def pytest_collection_modifyitems(items):
 
 
 def pytest_collection_finish(session):
-    """The collected tests and modules live as long as the process: full collections need not walk them again."""
-    import gc
-    gc.collect()
-    gc.freeze()
+    """The collected tests and modules live as long as the process: full collections need not walk them again,
+    and are as rare as in a process that serves the API."""
+    from apps.process_memory import settle_collections
+    settle_collections()
 
 
 @pytest.fixture
@@ -694,6 +727,45 @@ def scale_harness(tmp_path_factory, database_template, request):
     return create
 
 
+_held_collections = None  # while a browser test runs: whether garbage collection was on before it
+
+
+def hold_collections():
+    """Cyclic garbage is not collected again until pytest has let go of the running test."""
+    import gc
+    global _held_collections
+    if _held_collections is None:
+        _held_collections = gc.isenabled()
+        gc.disable()
+
+
+@pytest.hookimpl(wrapper=True, tryfirst=True)
+def pytest_runtest_protocol(item, nextitem):
+    """After a browser test, collect on this thread, which is Playwright's own, and only now: until here pytest holds the
+    test's fixtures, and a collection would walk its whole app to free nothing of it. Once the module's fixtures have ended
+    too, what is left is meant to stay, such as loaded modules and shared caches, and later collections need not walk it
+    either. Set aside earlier, a module's own server would never be freed. tryfirst: outside every other plugin, so that no
+    time limit of a test counts the collection."""
+    import gc
+    global _held_collections
+    try:
+        return (yield)
+    finally:
+        if _held_collections is not None:
+            was_enabled, _held_collections = _held_collections, None
+            try:
+                gc.collect()
+                module_ended = nextitem is None or nextitem.getparent(pytest.Module) is not item.getparent(pytest.Module)
+                # A failed test's app is still held, by the exception pytest leaves in `sys` until the next test's call.
+                # Set aside now, it would never be freed: a later collection frees it.
+                failed = any(getattr(sys, name, None) is not None for name in ('last_exc', 'last_value'))
+                if module_ended and not failed:
+                    gc.freeze()
+            finally:
+                if was_enabled:
+                    gc.enable()
+
+
 @pytest.hookimpl(wrapper=True)
 def pytest_runtest_makereport(item, call):
     """Keep phase reports on the item and retain captured subprocess output in JUnit."""
@@ -778,7 +850,6 @@ class BrowserSession:
         self._start,self._launch,self.playwright,self.browser=start,launch,None,None
         self.whole=False  # whether the whole desktop browser is open, for a test marked full_browser
         self.last_test=None  # the test that last took the browser: named when the next one finds it dead
-        self.settled=False  # whether the objects that live as long as the worker are out of the collector's way
 
     def alive(self):
         # shortcut: Playwright has no public probe for a dead driver connection (playwright 1.64.1 sync API: its dispatcher

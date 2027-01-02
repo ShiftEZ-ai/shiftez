@@ -1,5 +1,6 @@
 """An organisation whose own work fails waits a minute before its next try, so it never holds up the others. A fault of the
 whole database holds up nobody afterwards, but while it lasts the worker stops saying that it is healthy."""
+from contextlib import contextmanager
 import logging
 import threading
 import time
@@ -40,6 +41,19 @@ def _refusing(exc):
 
 def everyones(exc):
     return database_fault(exc) or _refusing(exc)
+
+
+@contextmanager
+def apart(organisation_id, message, failed):
+    """Part of a pass over the organisations. What fails in here is this organisation's own: it is logged and noted in
+    `failed`, and the pass goes on with the next. A fault that every organisation would meet ends the pass."""
+    try:
+        yield
+    except Exception as exc:
+        if everyones(exc):
+            raise
+        log.warning(message, extra={'organisation_id': organisation_id, 'error_code': _code(exc)})
+        failed.add(organisation_id)
 
 
 def _code(exc):

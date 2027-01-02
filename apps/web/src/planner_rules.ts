@@ -456,6 +456,11 @@ function holdRow(){
   return ()=>{const by=row?row.getBoundingClientRect().top-at!:0;if(by)box.scrollBy({top:by,behavior:'instant'});};
 }
 const decoratedState=new WeakMap<HTMLElement,{map:RuleMap|null;rk:string;quiet:boolean}>();
+// Week replaces the selection bar just after mount. Both requests can sweep the final tree together.
+let decorationFrame:number|null=null;
+function queueDecoration(){
+  decorationFrame??=requestAnimationFrame(()=>{decorationFrame=null;decorate();});
+}
 function decorate(){
   if(!main||!main.isConnected)return;
   observer?.disconnect();
@@ -728,7 +733,7 @@ function drawPanel(focus=false,fromPanel?:HTMLElement|null){
   }
   // The rota's panel answers both questions beside the schedule: its rules, and who is available over its dates.
   else body.append(tabs('Rules and people',[['rules','Rules',()=>el('div',{},tools,listed)],
-    ['people','Who’s available',()=>availabilityPanel(dataNow!.workspace,dataNow!.current_availability_revision,id=>String((ctxNow?.catalogues.categories||[]).find(c=>c.id===id)?.short_code||''))]],state.tab||'rules',
+    ['people','Who’s available',()=>availabilityPanel(dataNow!,id=>String((ctxNow?.catalogues.categories||[]).find(c=>c.id===id)?.short_code||''))]],state.tab||'rules',
     k=>{state.tab=k as PanelTab;aside.querySelector('#rk-title')!.textContent=k==='people'?'Who’s available':'Rules in this rota';subOf(k==='people');}));
   function renderList(){
     const q=recordMatcher(state.q,state.search_options);
@@ -1237,11 +1242,11 @@ export function mountRules(ctx:Context,data:WorkspaceData,bodyWrap:HTMLElement,m
   if(pinned?.ticked)applyTicked();
   if(lock&&lock.workspace!==data.workspace.id)lock=null;
   observer?.disconnect();
-  let queued=0;
-  observer=new MutationObserver(()=>{if(!queued)queued=requestAnimationFrame(()=>{queued=0;decorate();});});
+  if(decorationFrame!==null){cancelAnimationFrame(decorationFrame);decorationFrame=null;}
+  observer=new MutationObserver(queueDecoration);
   observer.observe(mainCol,{childList:true,subtree:true});
   for(const type of ['pointerover','focusin','click','keydown'])mainCol.addEventListener(type,wireAt,true);
-  requestAnimationFrame(decorate);
+  queueDecoration();
   // A rota whose check changed (a check landing) shows its panel's rows only once its rule map is read again: an open
   // row menu waits for its row's new button (awaitAdoption) instead of closing when the page swaps in.
   const adopt=!keep&&pinned&&!ready()?awaitAdoption(RULE_MORE):()=>{};

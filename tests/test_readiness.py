@@ -1,8 +1,10 @@
 """The actual current migration must be ready; stale or absent schemas must not."""
 from datetime import timedelta
 import pytest
-from sqlalchemy import text
 from fastapi.testclient import TestClient
+from sqlalchemy import text
+
+import apps.api.main as api_main
 from apps.api import models as m
 from apps.api.main import create_app
 from apps.api.settings import Settings
@@ -16,6 +18,15 @@ def test_migrated_database_is_ready_and_matches_actual_packaged_head(h):
         response = client.get('/health/ready')
         assert response.status_code == 200, response.text
         assert response.json() == {'status':'ready'}
+        assert client.get('/health/live').status_code == 200
+
+
+def test_missing_database_grants_have_a_stable_readiness_reason(h, monkeypatch):
+    monkeypatch.setattr(api_main, 'database_grants_ready', lambda db: False)
+    with TestClient(h.app, base_url=h.settings.public_origin) as client:
+        response = client.get('/health/ready')
+        assert response.status_code == 503
+        assert response.json() == {'status': 'unavailable', 'reason': 'database_grants'}
         assert client.get('/health/live').status_code == 200
 
 

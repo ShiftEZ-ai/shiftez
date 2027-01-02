@@ -127,9 +127,10 @@ def test_recovery_and_replacement_serialize_before_scanning_sessions(runtime, fi
             result = perform(db, first)
             waiting = pool.submit(compete)
             pid = waiter.get(timeout=10)
-            deadline = monotonic() + 10
-            while not db.scalar(text("SELECT pg_backend_pid() = ANY(pg_blocking_pids(:pid))"), {"pid": pid}):
-                assert not waiting.done() and monotonic() < deadline
+            deadline, blocked = monotonic() + 10, False
+            while not blocked and not waiting.done() and monotonic() < deadline:
+                blocked = db.scalar(text("SELECT pg_backend_pid() = ANY(pg_blocking_pids(:pid))"), {"pid": pid})
+            assert blocked, "PostgreSQL did not report the first change blocking the second"
             assert db.scalar(text("""SELECT EXISTS (SELECT FROM pg_locks WHERE pid = :pid AND granted
                 AND relation = 'identities'::regclass AND mode = 'RowShareLock')"""), {"pid": pid})
         if first == "recovery":

@@ -4396,6 +4396,11 @@ export function formatDay(value: string, zone=departmentTimeZone(), year=false):
       .formatToParts(new Date(value.length===10?value+'T12:00:00Z':value)),part=(t:string)=>parts.find(p=>p.type===t)?.value||'';
     return [part('weekday'),part('day'),part('month').slice(0,3),year?part('year'):''].filter(Boolean).join(' ');});
 }
+/** A plain calendar day, "5 Sep" or just "5" when the range end supplies the month. */
+export function formatShortDay(iso:string,month=true):string {
+  return remember('shortDay|'+month+'|'+iso,()=>dateFormatter('shortDay','UTC',{day:'numeric',...(month?{month:'short'}:{})},'en-GB')
+    .format(new Date(iso+'T12:00:00Z')).replace('Sept','Sep'));
+}
 export function formatDate(value: string, zone=departmentTimeZone()): string {
   if(value.length===10)zone='UTC';  // a plain day keeps its calendar day in every zone
   return remember('d|'+zone+'|'+value,()=>{  // "4 Sep 2026": three-letter months, as formatDay (some ICU versions say "Sept")

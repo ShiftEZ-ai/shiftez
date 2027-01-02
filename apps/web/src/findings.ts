@@ -1,4 +1,4 @@
-import {el,overflowMore,plural,badge,spanLabel,formatDay,formatTime,departmentTimeZone,weekdayNames,toLocal} from './dom.js';
+import {el,overflowMore,plural,badge,spanLabel,formatDay,formatShortDay,formatTime,departmentTimeZone,weekdayNames,toLocal} from './dom.js';
 import {shiftDay} from './date_picker.js';
 
 /** Format a remaining mandatory finding count with singular/plural noun and verb agreement. */
@@ -175,9 +175,9 @@ export const leaveTypeName=(r:Row)=>r.leave_type_id&&r.leave_type_name&&(r.perso
 export const leaveShown=()=>leaveDisplay;
 /** The heading leave issues share (cards are grouped under it). */
 export const leaveLabel=()=>leaveDisplay==='none'?'On leave or away (the reason stays private)':'On leave or away';
-const day=(iso:string,month=true)=>new Intl.DateTimeFormat('en-GB',{day:'numeric',...(month?{month:'short'}:{}),timeZone:'UTC'}).format(new Date(iso+'T12:00:00Z')).replace('Sept','Sep');
 /** "5 Oct", "5–9 Oct", "28 Sep – 3 Oct". */
-export const leaveDates=(l:Leave)=>l.starts_on===l.ends_on?day(l.starts_on):l.starts_on.slice(0,7)===l.ends_on.slice(0,7)?`${day(l.starts_on,false)}–${day(l.ends_on)}`:`${day(l.starts_on)} – ${day(l.ends_on)}`;
+export const leaveDates=({starts_on:a,ends_on:b}:Leave)=>a===b?formatShortDay(a):a.slice(0,7)===b.slice(0,7)
+  ?`${formatShortDay(a,false)}–${formatShortDay(b)}`:`${formatShortDay(a)} – ${formatShortDay(b)}`;
 /** "Annual leave · 5–9 Oct · Conference in department-local". */
 export const leaveText=(l:Leave)=>[l.type,leaveDates(l),l.note].filter(Boolean).join(' · ');
 /** What kind of issue a finding is, the heading issues are grouped under (auto-schedule results, Resolve issues): its

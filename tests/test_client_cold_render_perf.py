@@ -158,6 +158,50 @@ process.exit(0);
     assert got['evictedLast'] is True
 
 
+def test_leave_findings_reuse_only_calendar_days_across_fresh_replies(client_modules):
+    got = node(f"const base={json.dumps(client_modules.as_uri() + '/')};" + r"""
+globalThis.document={cookie:''};
+const {plainFindings}=await import(base+'findings.js');
+const {hydrateShiftWire}=await import(base+'api.js');
+const {lastIncludedDate}=await import(base+'date_picker.js');
+let built=0, formatted=0;
+Intl.DateTimeFormat=new Proxy(Intl.DateTimeFormat, {construct(target,args){
+  built++;
+  const formatter=new target(...args), format=formatter.format;
+  Object.defineProperty(formatter,'format',{value:date=>{formatted++;return format(date);}});
+  return formatter;
+}});
+const read=leaves=>{
+  const items=leaves.map((leave,i)=>({code:'UNAVAILABLE',severity:'error',message:'raw',person_id:'p'+i,leave}));
+  const reply=plainFindings(hydrateShiftWire(JSON.parse(JSON.stringify({part:'validation',items}))));
+  return reply.items.map(f=>f.message);
+};
+const single={type:'Study',starts_on:'2028-09-05',ends_on:'2028-09-05',note:'Workshop'};
+const batch=[single,{...single,ends_on:'2028-09-09',note:''},
+  {type:'Annual',starts_on:'2028-09-09',ends_on:'2028-10-01'},
+  {type:'Annual',starts_on:'2028-12-31',ends_on:'2029-01-01'},
+  {type:'Annual',starts_on:'2028-02-29',ends_on:lastIncludedDate('2028-03-01T00:00:00')}];
+const hidden=read([undefined]), before=[built,formatted];
+const cold=read(batch), first=[built,formatted];
+const warm=read(Array(100).fill(batch).flat());
+const changed=read([{...single,type:'Annual',note:'Updated'},{...single,type:'Other',note:undefined},undefined]);
+const after=[built,formatted];
+let invalid;
+try{read([{...single,ends_on:'bad-date'}]);}catch(error){invalid=error.name;}
+console.log(JSON.stringify({hidden,before,cold,first,warm,changed,after,invalid}));
+""")
+    hidden = 'Recorded leave or unavailability at this time.'
+    assert got['hidden'] == [hidden]
+    assert got['cold'] == ['Study · 5 Sep · Workshop', 'Study · 5–9 Sep', 'Annual · 9 Sep – 1 Oct',
+                           'Annual · 31 Dec – 1 Jan', 'Annual · 29 Feb']
+    assert got['warm'] == got['cold'] * 100
+    assert got['changed'] == ['Annual · 5 Sep · Updated', 'Other · 5 Sep', hidden]
+    assert got['invalid'] == 'RangeError'
+    assert got['before'] == [0, 0]
+    # Two formatters, seven distinct (date, show month) pairs. Fresh replies need no more of either.
+    assert got['first'] == got['after'] == [2, 7]
+
+
 def test_service_worker_install_caps_concurrent_precaching():
     web = ROOT / 'apps/web/dist'
     got = node(f"const swPath={json.dumps(str(web / 'sw.js'))};" + r"""

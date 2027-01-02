@@ -20,6 +20,7 @@ from apps.api import models as m
 from apps.api.auth import require_permission
 from apps.api.data_crypto import configured_data_key
 from apps.api.errors import require
+from apps.api.schema import require_current_schema
 from packages.contracts import schemas as s
 from .billing import _count, _subscription, period
 from .common import history
@@ -180,8 +181,15 @@ def _day(organisation):
 def issue_for(db, organisation_id):
     """The worker's pass for one organisation, on that organisation's own day. One paused since the pass began waits for its
     reactivation."""
+    require_current_schema(db)
     organisation = db.get(m.Organisation, organisation_id)
-    return issue_due(db, organisation_id, _day(organisation)) if organisation.paused_at is None else 0
+    if organisation.paused_at is not None:
+        return 0
+    issued = issue_due(db, organisation_id, _day(organisation))
+    # Include waits on subscription and invoice numbering rows in this transaction's check.
+    db.flush()
+    require_current_schema(db)
+    return issued
 
 
 def add_payment(db, organisation_id, source, reference, amount_minor, received_on):

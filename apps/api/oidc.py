@@ -424,7 +424,7 @@ def finish_flow(db, settings, claims, *, user_agent=None, peer=None, correlation
         identity = db.scalar(select(m.Identity).where(m.Identity.issuer == settings.oidc_issuer, m.Identity.subject == claims["sub"]))
         username = claims.get("preferred_username")
         if identity is None and username:
-            identity = accounts.bind_first_sign_in(db, settings, claims["sub"], username)
+            identity = accounts.bind_first_sign_in(db, settings, claims["sub"], username, correlation_id=correlation_id)
         elif identity is not None:
             accounts.adopt(db, settings, identity, username)
     require(identity is not None, "UNPROVISIONED_IDENTITY", "Ask your admin to add your institutional sign-in and give you an access role", 403)

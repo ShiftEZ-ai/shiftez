@@ -61,8 +61,9 @@ MIDDLE_COLLECTIONS_BETWEEN_FULL = 100
 def settle_collections():
     """Leave the loaded program out of every later collection of this process, and make full collections rarer.
 
-    Both hold for the whole process, so only a process that serves the API and nothing else calls this: once, after it
-    has loaded and before its first request. Objects of a request under way would stay for good if they form a cycle."""
+    Both hold for the whole process, so only a process that serves the API and nothing else calls this, or a test worker
+    (tests/conftest.py): once, after it has loaded and before its first request. Objects of a request under way would
+    stay for good if they form a cycle."""
     gc.collect()
     gc.freeze()
     young, middle, _ = gc.get_threshold()

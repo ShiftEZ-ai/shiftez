@@ -23,6 +23,7 @@ from apps.api.auth import purpose_key, require_permission
 from apps.api.data_crypto import configured_data_key, decrypt_secret, encrypt_secret
 from apps.api.db import bind_organisation, retry_write, transaction
 from apps.api.errors import Problem, require
+from apps.api.schema import require_current_schema
 from packages.contracts import schemas as s
 from .billing import _subscription
 from .departments import is_test_deployment
@@ -151,6 +152,7 @@ def _notice_path(organisation_id, token):
 def prepare(db, actor, settings, *, prepared=None) -> Prepared | str:
     """Both sides of the provider call take the same locks as invoice, payment and settings writers."""
     require_permission(actor, 'billing.manage')
+    require_current_schema(db)
     organisation_id = actor.organisation_id
     if prepared is not None:
         require((organisation_id, actor.department_id, actor.identity_id, actor.session_id)
@@ -176,7 +178,10 @@ def prepare(db, actor, settings, *, prepared=None) -> Prepared | str:
                 and (prepared.page.amount_minor, prepared.page.currency) == (owed, currency)
                 and prepared.expires_at > cutoff,
                 'CHECKOUT_CHANGED', 'Payment details changed. Refresh the account and try again', 409)
-    for page in open_checkouts(db, organisation_id, row):
+    pages = open_checkouts(db, organisation_id, row)
+    # The subscription and provider locks above may have waited across a migration.
+    require_current_schema(db)
+    for page in pages:
         if ((page.amount_minor, page.currency) == (owed, currency)
                 and _aware(page.expires_at) > cutoff and _current(page.token, generation)):
             return page.url
@@ -191,7 +196,14 @@ def prepare(db, actor, settings, *, prepared=None) -> Prepared | str:
                     expires_at.astimezone(UTC).strftime('%Y-%m-%dT%H:%M:%SZ')), expires_at)
 
 
-def open_page(prepared) -> Page:
+def _check_schema(engine):
+    """A fresh check at a provider boundary, releasing the connection before any network call."""
+    with transaction(engine) as db:
+        require_current_schema(db)
+
+
+def open_page(engine, prepared) -> Page:
+    _check_schema(engine)  # Rate limiting runs in a separate transaction after preparation.
     return PROVIDERS[prepared.provider](prepared.key).open_page(prepared.page)
 
 
@@ -203,6 +215,8 @@ def keep(db, actor, prepared, page, settings):
         token=prepared.token, reference=page.reference, url=page.url,
         amount_minor=prepared.page.amount_minor, currency=prepared.page.currency,
         expires_at=prepared.expires_at, opened_by=actor.identity_id))
+    db.flush()
+    require_current_schema(db)
     return page.url
 
 
@@ -295,6 +309,7 @@ def sync(engine, organisation_id, settings, token=None, until=None):
     the provider does not answer for keeps no other from being asked about; its problem is raised at the end. `until`
     (time.monotonic) leaves the pages not reached by then to the next pass."""
     with transaction(engine) as db:
+        require_current_schema(db)
         bind_organisation(db, organisation_id)
         row = _provider(db, with_key=True)
         if not _usable(row, settings):
@@ -307,23 +322,36 @@ def sync(engine, organisation_id, settings, token=None, until=None):
         generation = _generation(row, key, organisation_id, settings)
     received, problem = 0, None
     for opened in pages:
+        _check_schema(engine)
         if until is not None and time.monotonic() > until:
             break
         invoice = Invoice(opened.reference, opened.url, opened.amount_minor, opened.currency,
                           _notice_path(organisation_id, opened.token), _current(opened.token, generation))
         try:
             outcome, failure = PROVIDERS[name](key).look_up(invoice), None
-        except ProviderProblem as exc:
+        except Exception as exc:
+            _check_schema(engine)
+            if not isinstance(exc, ProviderProblem):
+                raise
             # A replacement merchant may not know the old invoice. Its refusal is not payment evidence.
             if not invoice.current_generation and opened.reconciliation is None and not isinstance(exc, UnconfirmedPayment):
                 problem = problem or exc
                 continue
             outcome, failure = None, exc
+
+        def record(db, page=opened, result=outcome, issue=failure):
+            require_current_schema(db)
+            recorded = _record(db, page, result, issue)
+            # Payments, closures and holds all commit only on the schema they were written for.
+            db.flush()
+            require_current_schema(db)
+            return recorded
         if failure or outcome.payments or outcome.closed or outcome.pending or opened.reconciliation is not None:
-            count, error = retry_write(engine, lambda db, page=opened, result=outcome, issue=failure:
-                                       _record(db, page, result, issue))
+            count, error = retry_write(engine, record)
             received += count
             problem = problem or error
+        else:
+            _check_schema(engine)
     if problem is not None:
         raise problem
     return received
@@ -337,6 +365,7 @@ def notice(engine, organisation_id, token, settings):
         known = False
     require(known, 'NOT_FOUND', 'Not found', 404)
     with transaction(engine) as db:
+        require_current_schema(db)
         bind_organisation(db, organisation_id)
         page = db.scalar(select(m.BillingCheckout).where(m.BillingCheckout.organisation_id == organisation_id,
                                                          m.BillingCheckout.token == token))

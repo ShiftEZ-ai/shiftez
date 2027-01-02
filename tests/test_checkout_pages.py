@@ -1,5 +1,5 @@
 """Hosted checkout decisions with a fixed account and synthetic invoice responses."""
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from copy import copy
 from dataclasses import replace
 from datetime import timedelta
@@ -9,6 +9,7 @@ from unittest.mock import Mock
 import pytest
 
 from apps.api import models as m
+from apps.api import schema
 from apps.api.auth import Actor
 from apps.api.errors import Problem
 from apps.api.services import checkouts, payment_providers as providers
@@ -36,6 +37,9 @@ def checkout(monkeypatch):
                                         KEY, checkouts.SECRET_CONTEXT, settings))
     account = SimpleNamespace(owed=500, pages=[], row=row)
     db = Mock()
+    monkeypatch.setattr(schema, "supported_revision", lambda: "current")
+    db.scalars.return_value = ["current"]
+    monkeypatch.setattr(checkouts, "transaction", lambda engine: nullcontext(db))
     db.get.return_value = SimpleNamespace(name="Synthetic")
     db.scalar.return_value = "SAR"
     db.begin_nested.side_effect = nullcontext
@@ -48,6 +52,156 @@ def checkout(monkeypatch):
     monkeypatch.setattr(checkouts, "balance", lambda *args: account.owed)
     monkeypatch.setattr(checkouts, "open_checkouts", lambda *args: account.pages)
     return db, actor, settings, account
+
+
+@pytest.mark.parametrize("phase", ["prepare", "reuse", "keep"])
+def test_a_schema_change_refuses_the_page_even_if_reusable(checkout, phase):
+    db, actor, settings, account = checkout
+    prepared = checkouts.prepare(db, actor, settings)
+    page = providers.Page(REFERENCE, URL)
+    if phase == "reuse":
+        checkouts.keep(db, actor, prepared, page, settings)
+    db.scalars.return_value = []
+    with pytest.raises(Problem) as error:
+        if phase == "keep":
+            checkouts.keep(db, actor, prepared, page, settings)
+        else:
+            checkouts.prepare(db, actor, settings)
+    assert error.value.code == "MIGRATION_REQUIRED"
+    assert len(account.pages) == (1 if phase == "reuse" else 0)
+
+
+def test_schema_change_after_preparation_stops_the_provider_call(checkout, monkeypatch):
+    db, actor, settings, account = checkout
+    prepared = checkouts.prepare(db, actor, settings)
+    provider = Mock()
+    monkeypatch.setitem(checkouts.PROVIDERS, account.row.provider, provider)
+    db.scalars.return_value = []
+    with pytest.raises(Problem) as error:
+        checkouts.open_page(None, prepared)
+    assert error.value.code == "MIGRATION_REQUIRED"
+    provider.assert_not_called()
+
+
+@pytest.fixture
+def lookup(checkout, monkeypatch):
+    db, actor, settings, account = checkout
+    prepared = checkouts.prepare(db, actor, settings)
+    checkouts.keep(db, actor, prepared, providers.Page(REFERENCE, URL), settings)
+    db.scalar.reset_mock()
+    first, = account.pages
+    first.id, first.closed, first.revision = "first", False, 1
+    account.pages.append(m.BillingCheckout(id="second", organisation_id=actor.organisation_id, provider="moyasar",
+                                           reference="second", url=URL, amount_minor=500, currency="SAR",
+                                           token="other", closed=False, revision=1))
+    account.active = False
+
+    @contextmanager
+    def transaction(engine):
+        assert not account.active
+        account.active = True
+        try:
+            yield db
+        finally:
+            account.active = False
+
+    def write(engine, record):
+        with transaction(engine) as session:
+            result = record(session)
+        account.after_write()
+        return result
+
+    db.get.side_effect = lambda model, key: (SimpleNamespace(timezone="UTC") if model is m.Organisation
+                                             else next(page for page in account.pages if page.id == key))
+    monkeypatch.setattr(checkouts, "transaction", transaction)
+    monkeypatch.setattr(checkouts, "retry_write", write)
+    monkeypatch.setattr(checkouts, "bind_organisation", lambda *_: None)
+    monkeypatch.setattr(checkouts, "add_payment", Mock(side_effect=lambda db, org, source, reference, amount, day: (
+        m.BillingPayment(reference=reference, amount_minor=amount), True)))
+    monkeypatch.setattr(checkouts, "_audit", Mock())
+    account.after_write = Mock()
+    provider = Mock()
+    monkeypatch.setitem(checkouts.PROVIDERS, account.row.provider, lambda _: provider)
+    return db, settings, account, provider
+
+
+@pytest.mark.parametrize("phase", ["notice", "refresh", "paid", "closed", "empty", "failed", "last_empty", "last_failed"])
+def test_schema_refusal_stops_lookup_and_all_later_pages(lookup, phase):
+    db, settings, account, provider = lookup
+    if phase in ("notice", "refresh"):
+        db.scalars.return_value = []
+    if phase.startswith("last_"):
+        account.pages.pop()
+
+    def answer(invoice):
+        assert not account.active
+        db.scalars.return_value = []
+        if phase.endswith("failed"):
+            raise providers.unavailable()
+        payments = (providers.Received("paid", 500, "SAR"),) if phase == "paid" else ()
+        return providers.Outcome(payments, phase in ("paid", "closed"))
+
+    provider.look_up.side_effect = answer
+    with pytest.raises(Problem) as error:
+        if phase == "notice":
+            checkouts.notice(None, REFERENCE, account.pages[0].token, settings)
+        else:
+            checkouts.sync(None, REFERENCE, settings)
+    assert error.value.code == "MIGRATION_REQUIRED"
+    if phase == "notice":
+        db.scalar.assert_not_called()
+    assert provider.look_up.call_count == (0 if phase in ("notice", "refresh") else 1)
+    assert not any(page.closed or page.reconciliation for page in account.pages)
+    checkouts.add_payment.assert_not_called()
+    checkouts._audit.assert_not_called()
+
+
+@pytest.mark.parametrize("evidence", ["paid", "closed", "pending", "failed"])
+def test_schema_change_while_recording_evidence_refuses_the_commit(lookup, evidence):
+    """The final check raises inside the write, so the payment, closure or hold rolls back with its transaction."""
+    db, settings, account, provider = lookup
+    paid = (providers.Received("paid", 300, "SAR"),) if evidence == "paid" else ()
+    pending = frozenset({"attempt"}) if evidence == "pending" else frozenset()
+    provider.look_up.side_effect = ([providers.UnconfirmedPayment({"attempt"})] if evidence == "failed"
+                                    else [providers.Outcome(paid, evidence == "closed", pending)])
+
+    def changed():
+        db.scalars.return_value = []
+
+    db.flush.side_effect = changed
+    with pytest.raises(Problem) as error:
+        checkouts.sync(None, REFERENCE, settings)
+    assert error.value.code == "MIGRATION_REQUIRED"
+    provider.look_up.assert_called_once()
+    account.after_write.assert_not_called()
+
+
+def test_schema_change_between_pages_prevents_the_next_lookup(lookup):
+    db, settings, account, provider = lookup
+    provider.look_up.return_value = providers.Outcome((), True)
+
+    def changed():
+        db.scalars.return_value = []
+
+    account.after_write.side_effect = changed
+    with pytest.raises(Problem) as error:
+        checkouts.sync(None, REFERENCE, settings)
+    assert error.value.code == "MIGRATION_REQUIRED"
+    provider.look_up.assert_called_once()
+    assert [page.closed for page in account.pages] == [True, False]
+
+
+def test_failed_lookup_still_allows_later_payment_on_compatible_schema(lookup):
+    db, settings, account, provider = lookup
+    provider.look_up.side_effect = [providers.unavailable(), providers.Outcome((providers.Received("paid", 500, "SAR"),), True)]
+    with pytest.raises(Problem) as error:
+        checkouts.sync(None, account.pages[0].organisation_id, settings)
+    assert error.value.code == "PAYMENT_PROVIDER_UNAVAILABLE"
+    assert [call.args[0].reference for call in provider.look_up.call_args_list] == [REFERENCE, "second"]
+    assert [page.closed for page in account.pages] == [False, True]
+    assert [page.reconciliation is not None for page in account.pages] == [True, False]
+    checkouts.add_payment.assert_called_once()
+    checkouts._audit.assert_called_once_with(db, account.pages[1])
 
 
 def test_page_reuse_requires_a_current_generation_and_valid_lifetime(checkout):
@@ -570,5 +724,5 @@ def test_provider_creation_must_agree_with_the_request(checkout, monkeypatch, ch
     response = {"id": REFERENCE, "url": URL, **changes}
     monkeypatch.setattr(providers.Moyasar, "_call", lambda *args: response)
     with pytest.raises(Problem) as error:
-        checkouts.open_page(prepared)
+        checkouts.open_page(None, prepared)
     assert error.value.code == "PAYMENT_PROVIDER_UNAVAILABLE"

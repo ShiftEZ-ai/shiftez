@@ -312,10 +312,20 @@ def history_many(db, actor, entries, *, snapshot_extra=None, immediate=False, co
     if not (entries and all(isinstance(row, m.DepartmentContent) for _, row, _ in entries)):
         advance = (update(m.Department).where(m.Department.id == actor.department_id)
                    .values(catalogue_revision=m.Department.catalogue_revision + 1).execution_options(autoflush=False))
+        # Department DML clears the projection. Only this single-row increment has a known replacement.
+        cache = db.info.get('_tx_dept_revisions')
+        rows = cache.get(getattr(actor, 'organisation_id', None)) if cache else None
         if RULE_PROVENANCE_WRITER and (snapshot_extra or {}).get("approval_transition") is True:
             written = db.execute(advance.returning(m.Department.catalogue_revision)).scalar_one()
         else:
-            db.execute(advance)
+            result = db.execute(advance)
+            if rows and result.rowcount != 1:
+                rows = None
+        if rows:
+            cache[actor.organisation_id] = tuple(
+                (ident, revision, written if written is not None else catalogue + 1)
+                if ident == actor.department_id else (ident, revision, catalogue)
+                for ident, revision, catalogue in rows)
     if written is not None:
         # An approval's place in the department's order of writes: the counter this write advanced (writes to a
         # department take turns on it, whatever the clock says) and its position in the write (policies

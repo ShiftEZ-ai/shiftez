@@ -84,7 +84,8 @@ from .staffing_combinations import CODE as STAFFING_COMBINATION_TARGET
 # 118: recheck supervision credit in each participant's booked mode (#6254).
 # 120: explicit eligible-duty quotas use the planned dates across linked rotas (#6248).
 # 122: exact regular workload exemptions use nominal days and skip exempt credits (#6248).
-ALGORITHM_VERSION = "bounded-greedy-122"
+# 123: count duties once per date-set occurrence (#6248).
+ALGORITHM_VERSION = "bounded-greedy-123"
 # Person-level errors that only the person's own duties decide (overlap, rest, travel, transitions, hours and duty limits).
 OWN_DUTY_CODES = {'TIME_OVERLAP', 'MIN_REST', 'TRAVEL_BUFFER', 'FORBIDDEN_TRANSITION', 'MAX_HOURS', 'MAX_DUTIES',
                   'CONSECUTIVE_DAYS', 'CONSECUTIVE_WEEKENDS', DAY_PAIRING_CODE, *DUTY_RUN_CODES.values()}

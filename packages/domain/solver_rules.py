@@ -91,7 +91,8 @@ from .rule_serialization import stored_definition
 # 155: bind supervision links and ranked opportunities to eligible booking modes (#6254).
 # 157: explicit eligible-duty quotas use the planned dates across linked rotas (#6248).
 # 159: exact regular workload exemptions use nominal days and skip exempt credits (#6248).
-COMPILER_VERSION = 'cp-sat-159'
+# 160: count duties once per date-set occurrence (#6248).
+COMPILER_VERSION = 'cp-sat-160'
 PLANNING_LIMITS = {'max_sessions': 1500, 'max_people': 500, 'max_period_days': 31}
 
 

@@ -72,7 +72,7 @@ export function settingsChange(ctx:Context,names:Namer,before:Settings,after:Set
 export const shareWords=(d:{mode?:string;value?:number})=>(d.mode||'percent')==='percent'?`${d.value??100}% of a fair share`
   :`${Math.abs(d.value??0)} ${(d.value??0)<0?'less':'more'} than a fair share`;
 /** Which list an id field picks from (people, duty types, places, ranks, clinics), by its name. */
-export const listFor=(field:string)=>field==='relief_date_set_id'?'date_sets':/person/.test(field)?'people':/type_ids?$|type_order/.test(field)?'assignment_types':/location/.test(field)?'locations':/category/.test(field)?'categories':/service/.test(field)?'services':'';
+export const listFor=(field:string)=>field==='date_set_id'||field==='relief_date_set_id'?'date_sets':/person/.test(field)?'people':/type_ids?$|type_order/.test(field)?'assignment_types':/location/.test(field)?'locations':/category/.test(field)?'categories':/service/.test(field)?'services':'';
 /** Changes between two versions of a catalogue rule: switch, balance, rule settings (Was → Now), and changed lines
  *  with old lines rendered under the old settings and new lines rendered under the new settings. */
 export function catalogueDiffNodes(ctx:Context,e:RuleCatalogueEntry,prior:Row,proposed:Row,names:Namer):HTMLElement[]{

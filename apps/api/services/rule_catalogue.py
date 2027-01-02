@@ -1142,11 +1142,13 @@ def _people_table(data, explained, actor, lo, hi, *, captured=False):
         overtime = quota.get('overtime')
         where = sentence.get('where') or 'All clinics and duties'
         qualified = bool(sentence.get('qualified'))
+        occurrence_set = quota.get('date_set_id')
         signature = json.dumps([where, overtime, quota.get('window_alignment'), quota.get('window_days'),
+                                *([occurrence_set] if occurrence_set else []),
                                 scope.get('assignment_type_ids') or scope.get('assignment_type_id')],
                                sort_keys=True, default=str)
         key = f"{rule['rule_id']}:{hashlib.sha256(signature.encode()).hexdigest()[:12]}"
-        if not qualified:
+        if not qualified and not occurrence_set:
             return rule['rule_id'], rule.get('title') or rule['summary_sentence'] or rule['question_group']
         parts = []
         if where != 'All clinics and duties':
@@ -1156,7 +1158,10 @@ def _people_table(data, explained, actor, lo, hi, *, captured=False):
         elif overtime == 'exclude':
             parts.append('non-overtime')
         label = ' '.join(parts) or rule.get('title') or rule['question_group']
-        if quota.get('window_alignment') == 'calendar_month':
+        if occurrence_set:
+            name = data.get('date_sets', {}).get(occurrence_set, {}).get('name', 'date set')
+            label += f' per occurrence of {name}'
+        elif quota.get('window_alignment') == 'calendar_month':
             label += ' per month'
         elif quota.get('window_alignment') == 'calendar_week':
             label += ' per week'
@@ -3469,17 +3474,21 @@ def propose(db, actor, command):
     definition = validated.model_dump(mode="json", exclude={"rule": {"lines"}})
     definition["rule"]["lines"] = [
         _proposal_line(line, was) for line, was in zip(validated.rule.lines, body["lines"])]
-    trees = [s.Conditions.model_validate(line[side])
-             for line in definition['rule']['lines'] for side in ('who', 'where') if line.get(side)]
+    from .date_sets import date_conditions, references
+
+    def date_sets_in(node):
+        return {ident for condition in date_conditions(node) for ident in condition.get('values') or ()}
+
+    scopes = [s.Conditions.model_validate(line[side]) for line in definition['rule']['lines']
+              for side in ('who', 'where') if line.get(side)]
     # Hold the date sets across both bound copies of every line, including inherited settings.
-    relief = {key for source in (definition['rule'], *definition['rule']['lines'])
-              if (key := source.get('settings', {}).get('block_quota', {}).get('relief_date_set_id'))}
-    if relief:
-        trees.append(Line(field='date_set_ids', values=sorted(relief)))
-    _, reference_rows = condition_reference_rows(db, actor, Line(conditions=trees))
-    if relief:
-        from .date_sets import references
-        references(db, actor, sorted(relief), [], active=True)
+    sets = date_sets_in(definition)
+    if sets:
+        scopes.append(Line(field='date_set_ids', values=sorted(sets)))
+    _, reference_rows = condition_reference_rows(db, actor, Line(conditions=scopes))
+    # A quota's own date set (counted occurrences or workload relief) must be active, even where no line uses it.
+    references(db, actor, sorted(date_sets_in([[source.get('settings'), source.get('period')] for source in
+                                               (definition['rule'], *definition['rule']['lines'])])), [], active=True)
     for line in definition["rule"]["lines"]:  # everything a line names belongs to this department
         # None-only lines still replace broader numbers, so their scopes need the same reference admission checks.
         for side in ('who', 'where'):

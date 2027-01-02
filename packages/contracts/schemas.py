@@ -3865,6 +3865,8 @@ def workload_relief_issue(rule, *, dated=False, replaced=False):
     """One admission rule for direct, catalogue and already expanded quota settings."""
     if rule.get('relief_date_set_id') is None:
         return None
+    if rule.get('window_alignment') == 'date_set_occurrence' or rule.get('date_set_id') is not None:
+        return 'Use separate rules for workload relief and per-occurrence duties. Both can use the same date set'
     if (rule.get('workload_mode') != 'exact' or rule.get('proration_bounds') != 'both'
             or rule.get('overtime') != 'exclude' or rule.get('adjust_mode') or rule.get('amount') == 0):
         return 'Workload relief needs a positive exact regular workload with both bounds adjusted'
@@ -3895,7 +3897,8 @@ class BlockQuota(Schema):
     window_days: int | None = Field(default=None, ge=1, le=BLOCK_QUOTA_MAX_DAYS, strict=True)
     # rolling: every run of window_days in a row; fixed: back-to-back blocks of window_days from starts_on;
     # calendar_week / calendar_month: each week (from the department's first weekday) or month, cut at the rule's dates.
-    window_alignment: Literal["rolling", "fixed", "calendar_week", "calendar_month"] = "rolling"
+    window_alignment: Literal["rolling", "fixed", "calendar_week", "calendar_month", "date_set_occurrence"] = "rolling"
+    date_set_id: ID | None = _optional_setting()
     window_anchor_on: date | None = None
     prorate_partial_windows: bool = False
     prorate_department_days: bool = False
@@ -3929,6 +3932,15 @@ class BlockQuota(Schema):
     def bounded_meaning(self):
         if self.relief_date_set_id is not None and (issue := workload_relief_issue(self.model_dump())):
             raise quota_setting_error('relief_date_set_id', issue)
+        occurrence = self.window_alignment == 'date_set_occurrence'
+        if occurrence != (self.date_set_id is not None):
+            raise quota_setting_error('date_set_id', 'Choose a date set only when counting per date-set occurrence')
+        if occurrence:
+            if self.metric != 'duties' or self.comparison == 'target' or self.target_amount is not None:
+                raise ValueError('Count duties per occurrence with a minimum or maximum, without a separate target')
+            if (self.window_days or self.prorate_department_days or self.proration_bounds not in (None, 'none')
+                    or self.proration_basis != DEFAULT_QUOTA_PRORATION_BASIS or self.proration_weekdays or self.adjust_mode):
+                raise ValueError('Each occurrence has its own dates and fixed bounds. Clear day counts, proration and adjustments')
         self.explicit_proration_errors()
         self.adjustment_errors()
         length = (self.ends_on - self.starts_on).days if self.ends_on else None
@@ -4733,7 +4745,8 @@ if set(COMBINING_OPERATOR_BY_KIND) != set(get_args(PrimitiveKind)):
 
 
 class WorkloadPeriod(Schema):
-    kind: Literal['day', 'calendar_week', 'calendar_month', 'rolling', 'fixed', 'block']
+    kind: Literal['day', 'calendar_week', 'calendar_month', 'rolling', 'fixed', 'block', 'date_set_occurrence']
+    date_set_id: ID | None = _optional_setting()
     days: int | None = Field(default=None, ge=1, le=BLOCK_QUOTA_MAX_DAYS, strict=True)
     starts_on: date | None = None
     ends_on: date | None = None
@@ -4743,6 +4756,8 @@ class WorkloadPeriod(Schema):
 
     @model_validator(mode='after')
     def configured(self):
+        if (self.kind == 'date_set_occurrence') != (self.date_set_id is not None):
+            raise ValueError('Choose a date set only when counting per date-set occurrence')
         if (self.kind in ('rolling', 'fixed')) != (self.days is not None):
             raise ValueError('Only rolling/fixed periods take a required number of days')
         if self.starts_on and self.ends_on and self.ends_on <= self.starts_on:

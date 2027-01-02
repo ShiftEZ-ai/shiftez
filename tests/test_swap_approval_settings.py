@@ -124,6 +124,42 @@ def swap_route(h, steps=None, **values):
                      row["id"], row["revision"])["route"]
 
 
+def _automatic_event(db, h, row, action, trigger=None):
+    workspace_id = row["workspace_id"]
+    actions = ("command.refused", "workspace.archive") if action == "command.refused" else (action,)
+    event = db.scalars(select(m.AuditEvent).where(
+        m.AuditEvent.target_id == workspace_id, m.AuditEvent.action.in_(actions))).one()
+    principal = db.scalars(select(m.Identity).where(
+        m.Identity.issuer == swaps.SWAP_AUTOMATION_ISSUER, m.Identity.subject == h.seed["department_id"])).one()
+    assert event.actor_id == principal.id and principal.disabled
+    assert (event.organisation_id, event.department_id) == (h.seed["organisation_id"], h.seed["department_id"])
+    assert event.impersonator_id is None and event.support_grant_id is None
+    assert (event.action, event.target_type, event.schema_version) == (action, action.split(".")[0], 1)
+    assert event.before_summary is None and event.after_summary is None
+    if trigger:
+        command = db.scalars(select(m.AuditEvent).where(
+            m.AuditEvent.action == trigger,
+            m.AuditEvent.target_id == (workspace_id if trigger == "workspace.approve" else row["id"]))).one()
+        assert command.actor_id != event.actor_id and command.request_id and command.trace_id
+        assert (event.correlation_id, event.request_id, event.trace_id, event.ip_address, event.user_agent) == (
+            command.correlation_id, command.request_id, command.trace_id, command.ip_address, command.user_agent)
+    if action != "command.refused":
+        assert event.outcome == "success"
+        assert event.detail == {"swap_id": row["id"], "automatic": True}
+    return event
+
+
+def test_automatic_reopen_without_a_request_keeps_the_automation_correlation(h):
+    result, _ = agree(h)
+    with transaction(h.app.state.engine, write=True) as db:
+        row = db.get(m.SwapRequest, result["swap"]["id"])
+        swaps.automatic_lifecycle(db, swaps.system_actor(db, row.department_id), row, "reopen")
+    with transaction(h.app.state.engine) as db:
+        reopened = _automatic_event(db, h, result["swap"], "workspace.reopen")
+        assert reopened.correlation_id == reopened.request_id == reopened.trace_id == "swap-automation"
+        assert reopened.reason == "Swap agreed by both colleagues: automatic reopen."
+
+
 @pytest.mark.parametrize("database", ["h", pytest.param("pg", marks=pytest.mark.postgres)])
 @pytest.mark.parametrize("kind", ["exchange", "give"])
 def test_default_automation_submits_as_system_and_publishes_after_review(request, database, kind):
@@ -148,8 +184,8 @@ def test_default_automation_submits_as_system_and_publishes_after_review(request
         actor = db.get(m.Identity, workspace["created_by"])
         assert actor.disabled and actor.person_id is None and actor.password_hash is None
         assert not db.scalar(select(m.RoleBinding).where(m.RoleBinding.identity_id == actor.id))
-        submitted = db.scalar(select(m.AuditEvent).where(m.AuditEvent.action == "workspace.submit", m.AuditEvent.actor_id == actor.id))
-        assert submitted.detail["automatic"] and submitted.reason == "Both colleagues agreed. Sent for approval automatically."
+        submitted = _automatic_event(db, h, row, "workspace.submit", "swap.confirm")
+        assert submitted.actor_id == actor.id and submitted.reason == "Both colleagues agreed. Sent for approval automatically."
         assert not [row.id for row in db.scalars(select(m.Outbox)) if submitted.reason in str(row.payload)]
         review_rows = list(db.scalars(select(m.Outbox).where(
             m.Outbox.kind == "review", m.Outbox.payload["workspace_id"].as_string() == workspace["id"])))
@@ -170,8 +206,8 @@ def test_default_automation_submits_as_system_and_publishes_after_review(request
     with transaction(h.app.state.engine) as db:
         publication = db.get(m.Publication, approved["publication_id"])
         assert publication.published_by == actor.id
-        done = db.scalar(select(m.AuditEvent).where(m.AuditEvent.action == "workspace.publish", m.AuditEvent.actor_id == actor.id))
-        assert done.detail["swap_id"] == row["id"] and done.reason == "Approved. Published automatically."
+        done = _automatic_event(db, h, row, "workspace.publish", "workspace.approve")
+        assert done.actor_id == actor.id and done.reason == "Approved. Published automatically."
     assert h.get("coordinator", "/api/publications/" + row["publication_id"])["snapshot"] == source
 
 
@@ -1087,9 +1123,9 @@ def test_leave_outdating_a_swap_review_closes_it_in_one_step_without_a_leftover_
     assert left["archived_at"] is not None and left["status"] == "draft"
     assert left["archived_by"] not in h.seed["identities"].values() and "Synthetic leave" not in left["archive_reason"]
     with transaction(h.app.state.engine) as db:
-        archived = db.scalar(select(m.AuditEvent).where(m.AuditEvent.action == "workspace.archive",
-                                                       m.AuditEvent.target_id == amendment["id"]))
-        assert archived.detail == {"swap_id": row["id"], "automatic": True}
+        archived = _automatic_event(db, h, row, "workspace.archive", "swap." + closing)
+        assert archived.reason == left["archive_reason"] == (
+            f"Automatic archive: the swap this rota change carried was {closed['status']}")
     assert amendment["id"] not in {w["id"] for w in h.get("approver", "/api/workspaces")["workspaces"]}
     # The next swap (a give-away of the other duty) goes through review on its own.
     first = source["shifts"][0]["participants"][0]["id"]
@@ -1126,10 +1162,13 @@ def test_closing_a_swap_never_waits_on_archiving_its_rota_change(request, databa
     left = h.detail(amendment["id"])["workspace"]
     assert left["archived_at"] is None and left["status"] == "submitted"
     with transaction(h.app.state.engine) as db:
-        events = list(db.scalars(select(m.AuditEvent).where(m.AuditEvent.target_id == amendment["id"],
-            m.AuditEvent.action.in_(["command.refused", "workspace.archive"]))))
-        assert [(e.action, e.detail["error_code"], e.detail["swap_id"], e.detail["automatic"]) for e in events] == [
-            ("command.refused", "ROTA_JOB_RUNNING", row["id"], True)]
+        denied = _automatic_event(db, h, row, "command.refused", "swap." + closing)
+        assert denied.outcome == "denied" and denied.reason == "Automatic archive skipped"
+        assert denied.detail == {
+            "command_kind": "workspace.archive", "error_code": "ROTA_JOB_RUNNING", "status": 409,
+            "target_kind": "workspace", "target_id": amendment["id"], "roles": [],
+            "swap_id": row["id"], "automatic": True,
+        }
     refused = h.lifecycle(left, "approve", "approver", status=409)["error"]["code"]
     assert refused == ("SWAP_REJECTED" if closing == "reject" else "SWAP_WITHDRAWN")
     assert h.lifecycle(left, "publish", status=409)["error"]["code"] == "WORKFLOW_STATE"

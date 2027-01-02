@@ -25,6 +25,7 @@ from apps.api.serialization import json_value, record
 from apps.api.snapshots import (domain_snapshot, snapshot_hash, workspace_shifts, frozen_series_states,
                                 inactive_series_shift_ids, shift_records)
 from .access import SWAP_AUTOMATION_ISSUER
+from .audit_log import record_event
 from .leave_disclosure import staff_overlap_labels
 from .organisation_pause import not_paused
 from . import former_staff
@@ -2533,10 +2534,9 @@ def automatic_lifecycle(db, actor, row, action, *, notify=True):
     result = planning.lifecycle(db, actor, s.Command(kind="workspace." + action, target_id=workspace.id,
                                 expected_revision=workspace.revision, payload={"reason": reason}),
                                 notify_reviewers=notify)
-    db.add(m.AuditEvent(department_id=actor.department_id, actor_id=actor.identity_id,
-                       action="workspace." + action, target_id=workspace.id, reason=reason,
-                       detail={"swap_id": row.id, "automatic": True},
-                       correlation_id=db.info.get("correlation_id", "swap-automation")))
+    record_event(db, actor, "workspace." + action, target_id=workspace.id, reason=reason,
+                 detail={"swap_id": row.id, "automatic": True},
+                 correlation_id=db.info.get("correlation_id", "swap-automation"))
     return result
 
 
@@ -2693,19 +2693,20 @@ def archive_amendment(db, row, reason=None):
     actor = system_actor(db, row.department_id)
     # A fixed reason: the participants' own notes stay on the swap, never on the rota.
     reason = reason or f"Automatic archive: the swap this rota change carried was {row.status}"
-    audit = dict(department_id=row.department_id, actor_id=actor.identity_id, target_id=workspace.id,
-                 correlation_id=db.info.get("correlation_id", "swap-automation"))
+    workspace_id = workspace.id
+    correlation_id = db.info.get("correlation_id", "swap-automation")
+    detail = {"swap_id": row.id, "automatic": True}
     try:
         with db.begin_nested():
             planning.archive_workspace(db, actor, workspace, access_record(db, workspace), reason)
-            db.add(m.AuditEvent(action="workspace.archive", reason=reason, detail={"swap_id": row.id, "automatic": True},
-                                **audit))
+            record_event(db, actor, "workspace.archive", target_id=workspace_id, reason=reason,
+                         detail=detail, correlation_id=correlation_id)
     except Problem as exc:
         # The same evidence shape as a refused command (services/command_refusals.py).
-        db.add(m.AuditEvent(action="command.refused", reason="Automatic archive skipped: " + exc.message,
-                            detail={"error_code": exc.code, "command_kind": "workspace.archive", "status": exc.status,
-                                    "target_id": workspace.id, "target_kind": "workspace", "roles": [],
-                                    "swap_id": row.id, "automatic": True}, **audit))
+        record_event(db, actor, "command.refused", target_id=workspace_id, outcome="denied",
+                     reason="Automatic archive skipped", correlation_id=correlation_id,
+                     detail={**detail, "error_code": exc.code, "command_kind": "workspace.archive",
+                             "status": exc.status, "target_id": workspace_id, "target_kind": "workspace", "roles": []})
 
 
 def swap_command(db, actor, command):

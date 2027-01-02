@@ -5,7 +5,7 @@ import pytest
 from playwright.sync_api import expect
 
 from .test_browser import browser, live_server, navigate, new_context, sign_in  # noqa: F401
-from .test_browser_overflow import GUARD, GUARD_SETTLED, Guard, parts, sweep, wait_for_checks
+from .test_browser_overflow import GUARD, GUARD_SETTLED, Guard, sweep, wait_for_checks
 from .test_browser_rule_catalogue import flag, weekly
 from .test_home import big_department
 
@@ -142,16 +142,15 @@ def test_a_part_without_a_mark_is_measured_after_its_size_report(browser):
         context.close()
 
 
-@pytest.mark.parametrize('role, part', [(role, part) for role in ('credentialer', 'programme', 'auditor', 'staff', 'operator') for part in parts(2)], ids=str)
-def test_no_page_overflows_overlaps_or_clips(browser, live_server, h, role, part):
-    sweep(browser, live_server, h, role, part)
+@pytest.mark.parametrize('role', ['credentialer', 'programme', 'auditor', 'staff', 'operator'])
+def test_no_page_overflows_overlaps_or_clips(browser, live_server, h, role):
+    sweep(browser, live_server, h, role)
 
 
-@pytest.mark.parametrize('part', parts(5), ids=str)
-def test_department_scale(browser, live_server, h, part):
+def test_department_scale(browser, live_server, h):
     """160 people, a year of publications (~540 sessions a month), requests and audit history, plus the long names."""
     big_department(h)
-    sweep(browser, live_server, h, 'coordinator', part)
+    sweep(browser, live_server, h, 'coordinator')
 
 
 @pytest.mark.todays_rules

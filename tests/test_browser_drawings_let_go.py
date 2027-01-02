@@ -4,7 +4,7 @@ import pytest
 from playwright.sync_api import expect
 
 from .heap_paths import detached_paths, snapshot
-from .test_browser import browser, live_server, navigate, reads_settled, reconnect, sign_in, wait_until  # noqa: F401
+from .test_browser import browser, live_server, navigate, reads_settled, reconnect, sign_in  # noqa: F401
 
 pytestmark = pytest.mark.browser
 
@@ -36,9 +36,7 @@ def drawn_again(page, step):
     """Runs `step` and waits for the drawing it causes (full toolbar redraw or in-place schedule patch)."""
     before = page.evaluate('() => [drawings.shown.length, document.querySelector("#schedule-view")?.__drawRev || 0]')
     step()
-    drawn = '([n, rev]) => drawings.shown.length > n || (document.querySelector("#schedule-view")?.__drawRev || 0) !== rev'
-    # The app waits some seconds of the page's clock before it reads again: they pass here at once.
-    wait_until(page, lambda: page.evaluate(drawn, before) or page.clock.run_for(1000), 'nothing was drawn again')
+    page.wait_for_function('([n, rev]) => drawings.shown.length > n || (document.querySelector("#schedule-view")?.__drawRev || 0) !== rev', arg=before)
     reads_settled(page)
 
 
@@ -46,13 +44,8 @@ def refresh(page):
     drawn_again(page, lambda: reconnect(page))
 
 
-WAYS = {'schedule': [*SCHEDULE, 'board', 'another page', 'signed in again'], 'rules': [*RULES, 'another page', 'signed in again']}
-
-
-# A part starts with the way the part before it ended with, so each way is still left for the next one in the list.
-@pytest.mark.parametrize('route, ways', [(route, ways[max(0, i - 1):i + 4]) for route, ways in WAYS.items() for i in range(0, len(ways), 4)],
-                         ids=lambda x: x if isinstance(x, str) else ', '.join(x))
-def test_an_earlier_drawing_is_let_go_however_it_is_left(browser, live_server, h, route, ways):
+@pytest.mark.parametrize('route', ['schedule', 'rules'])
+def test_an_earlier_drawing_is_let_go_however_it_is_left(browser, live_server, h, route):
     from .test_browser_rule_catalogue import flag
     from .test_browser_schedule import october
     from .test_browser_session import end_sessions, identify_again
@@ -76,37 +69,36 @@ def test_an_earlier_drawing_is_let_go_however_it_is_left(browser, live_server, h
 
         refresh(page)
         still('first')
-        for way in ways:
-            if way == 'another page':
-                for _ in range(4):
-                    navigate(page, 'requests')
-                    navigate(page, address)
-                    expect(page.locator('.wb-tools')).to_be_visible()
-                still('another page and back')
-                navigate(page, 'requests')
-                still('another page', 1 if route == 'schedule' else 0)  # the Schedule's open view stays open for the way back
-                navigate(page, address)
-                expect(page.locator('.wb-tools')).to_be_visible()
-            elif way == 'signed in again':
-                for _ in range(2):
-                    end_sessions(h, page)
-                    page.evaluate("dispatchEvent(new Event('online'))")
-                    shade = page.locator('dialog.login-resume')
-                    expect(shade.get_by_role('status')).to_be_visible()
-                    identify_again(shade, 'coordinator')[1].click()
-                    expect(shade).to_have_count(0)
-                    refresh(page)
-                still('signed in again')
-            else:
-                if way == 'board':
-                    drawn_again(page, lambda: page.evaluate("drawings.store.change(v => { v.layout = 'board'; })"))
-                elif page.evaluate('drawings.store.meta.id') != way:
-                    page.evaluate('id => drawings.store.open(id)', way)
-                    expect(page.locator(f'.wb-tab[data-tab="{way}"]')).to_have_attribute('aria-selected', 'true')
-                    reads_settled(page)
-                for _ in range(3):
-                    refresh(page)
-                still(way)
+        for view in SCHEDULE if route == 'schedule' else RULES:
+            if page.evaluate('drawings.store.meta.id') != view:
+                page.evaluate('id => drawings.store.open(id)', view)
+                expect(page.locator(f'.wb-tab[data-tab="{view}"]')).to_have_attribute('aria-selected', 'true')
+                reads_settled(page)
+            for _ in range(3):
+                refresh(page)
+            still(view)
+        if route == 'schedule':
+            drawn_again(page, lambda: page.evaluate("drawings.store.change(v => { v.layout = 'board'; })"))
+            for _ in range(3):
+                refresh(page)
+            still('board')
+        for _ in range(4):
+            navigate(page, 'requests')
+            navigate(page, address)
+            expect(page.locator('.wb-tools')).to_be_visible()
+        still('another page and back')
+        navigate(page, 'requests')
+        still('another page', 1 if route == 'schedule' else 0)  # the Schedule's open view stays open for the way back
+        navigate(page, address)
+        for _ in range(2):
+            end_sessions(h, page)
+            page.evaluate("dispatchEvent(new Event('online'))")
+            shade = page.locator('dialog.login-resume')
+            expect(shade.get_by_role('status')).to_be_visible()
+            identify_again(shade, 'coordinator')[1].click()
+            expect(shade).to_have_count(0)
+            refresh(page)
+        still('signed in again')
         assert not held, held
     finally:
         cdp.detach()

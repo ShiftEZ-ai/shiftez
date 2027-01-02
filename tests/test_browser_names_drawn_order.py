@@ -10,7 +10,6 @@ from playwright.sync_api import expect
 from apps.api import models as m
 from apps.api.db import transaction
 from packages.domain.time import now
-from .browser_seed import seeded
 from .governance_support import identity
 from .test_browser import browser, live_server, navigate, reads_settled, restart_app, sign_in  # noqa: F401
 from .test_browser_requests import published
@@ -47,7 +46,6 @@ DRAWN = """(box, words) => {
 }"""
 
 
-@seeded
 def changed_rota(h):
     """A published rota: on Monday two people leave and one joins, Tuesday and Wednesday are swapped, one moves to Friday."""
     p, w = h.seed['people'], h.workspace('Names in order')
@@ -74,15 +72,10 @@ def call(h, names):
             row.display_name, row.revision = name, row.revision + 1
 
 
-def in_pairs(size):
-    kinds = list(NAMES if size == 'desktop' else {**NAMES, **MORE})
-    return [(size, kinds[i:i + 2]) for i in range(0, len(kinds), 2)]
-
-
-@pytest.mark.parametrize('size, kinds', [case for size in SIZES for case in in_pairs(size)], ids=lambda x: x if isinstance(x, str) else ' and '.join(x))
-def test_who_leaves_is_drawn_before_who_joins(browser, live_server, h, size, kinds):
+@pytest.mark.parametrize('size', SIZES)
+def test_who_leaves_is_drawn_before_who_joins(browser, live_server, h, size):
     pub, monday, revision = changed_rota(h)
-    got, sets = {}, {kind: {**NAMES, **MORE}[kind] for kind in kinds}
+    got, sets = {}, NAMES if size == 'desktop' else {**NAMES, **MORE}
 
     def measure(page, where, box, lines):
         expect(box).to_be_visible()

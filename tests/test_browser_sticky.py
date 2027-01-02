@@ -20,7 +20,7 @@ from apps.api.db import transaction
 from apps.api.serialization import record
 
 from .test_browser import browser, live_server, sign_in, navigate, open_app, open_rota, pick_view, pick_calendar_layout, new_context, planner_tool, retained_grid_scroll_listeners, SCHEDULE_VIEWS  # noqa: F401
-from .test_browser_overflow import adversarial, crawl, parts, surfaces, settle, wait_for_checks
+from .test_browser_overflow import adversarial, crawl, surfaces, settle, wait_for_checks
 
 pytestmark = pytest.mark.browser
 GUARD = Path(__file__).with_name('sticky_guard.js').read_text(encoding='utf-8')
@@ -52,7 +52,7 @@ def settle_sticky(page):
 class Sticky:
     """The overflow sweep's guard interface (check(state)) with the sticky checks."""
     def __init__(self, page, role, widths=(1440, 1280)):
-        self.page, self.role, self.widths, self.found = page, role, widths, {}
+        self.page, self.role, self.widths, self.found, self.measured = page, role, widths, {}, 0
 
     def check(self, state, widths=None, height=900, schemes=('light', 'dark'), also=None):
         """`also(page)`: more findings [{kind, where, detail}] in each state (the docked-panel sweep's head checks)."""
@@ -63,6 +63,7 @@ class Sticky:
             for scheme in schemes:
                 page.emulate_media(color_scheme=scheme)
                 settle_sticky(page)
+                self.measured += 1
                 for f in page.evaluate(GUARD, {'allow': list(ALLOW)}) + (also(page) if also else []):
                     self.found.setdefault((state, f['kind'], f['where'], f['detail']), []).append(f'{width}{scheme[0]}')
                 if os.getenv('STICKY_SHOTS') and scheme == 'light':
@@ -73,6 +74,7 @@ class Sticky:
         settle_sticky(page)
 
     def done(self):
+        assert self.measured, 'nothing was measured'
         lines = [f'{self.role} | {state} | {kind} | {where} | {detail} | at {",".join(at)}' for (state, kind, where, detail), at in self.found.items()]
         if os.getenv('STICKY_REPORT'):
             with open(os.environ['STICKY_REPORT'], 'a', encoding='utf-8') as out:
@@ -1190,14 +1192,14 @@ def test_the_week_grid_is_no_wider_than_its_columns_on_a_phone(browser, live_ser
         context.close()
 
 
-@pytest.mark.parametrize('part', parts(3, 2), ids=str)
-def test_no_sticky_block_lets_content_through(browser, live_server, h, part):
+def test_no_sticky_block_lets_content_through(browser, live_server, h):
     """Every page, tab and first opened item of an administrator, who holds the coordinator's pages and more."""
     busy_draft(h)
     context, page = sign_in(browser, live_server, 'admin')
     guard = Sticky(page, 'admin')
     try:
-        part.crawl(page, guard)
+        for address in surfaces(page):
+            crawl(page, guard, address)
     finally:
         context.close()
     guard.done()

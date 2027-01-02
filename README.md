@@ -18,6 +18,16 @@ ShiftEZ is built to support any organisation across sectors—including clinical
 - **Append-only migrations** — Schema changes follow expand/contract discipline using Alembic (`migrations/`), protecting live production data during upgrades.
 - **Single-source contracts** — Python schemas in `packages/contracts/schemas.py` generate the TypeScript types in `apps/web/src/generated.ts` with zero runtime frontend CDN or npm dependencies.
 
+### Planned contractual compensation
+
+In Configuration › Duty types, an administrator can set mandatory compensation for a staffed duty without extra cover. Select an active date set with entries, choose the participation role and enter the total rate in whole basis points. The editor shows the equivalent percentage of ordinary pay, including base pay. Select **Clear mandatory compensation** and save a version to remove the setting.
+
+The catalogue API uses `definition.mandatory_compensation`. Choose a department `date_set_id`, a `participation` role and the contract's total overtime-equivalent rate in `overtime_rate_bps` (basis points of ordinary pay, including base pay). This designates regular placements in that role on matching local duty start dates as mandatory. Extra cover and voluntary overtime are excluded. Omission preserves an existing setting on edit. Explicit `null` clears it.
+
+Administrators and team publication readers can see current and historical terms in the catalogue. Only team publication readers can see those terms alongside assignments. A staffing reduction and an explicit rate removal take effect together after independent approval.
+
+`GET /api/reports/{publication_id}?format=compensation` returns planned presence and the equivalent hours at ordinary pay using the issued duty type and date set revisions. Staff see their own rows. Team publication readers may filter by `person_id`. Replace the report on amendment or cancellation, matching a duty by `duty_lineage_id` and `person_id`. Repeated reads create no credits. Only current, unarchived publications qualify. The report makes no changes to offers, eligibility, quotas, hours or safety checks and processes no attendance, money or payroll.
+
 ## Stack
 
 - **Backend & Worker:** Python (`>=3.12,<3.14`), FastAPI, SQLAlchemy, Alembic, OR-Tools CP-SAT (`apps/api`, `apps/worker`, `packages/domain`, `packages/contracts`)
@@ -72,6 +82,24 @@ After changing shared schemas or API definitions, regenerate the contracts for b
 ```bash
 npm run contracts
 ```
+
+## Internal metrics
+
+Set a random `METRICS_TOKEN` of at least 32 characters or mount it with `METRICS_TOKEN_FILE`.
+Without a token, the API returns 404 for `GET /metrics`. Scrape with bearer authentication over a protected
+connection. The default format is Prometheus text 0.0.4. Request `application/openmetrics-text` for OpenMetrics 1.0.
+
+Scrape each long-running job worker separately. Set its token and `ROTA_WORKER_METRICS_PORT` (default 0, disabled)
+and collect `/metrics` on loopback from the same network namespace. The API and workers keep separate counters
+that reset on restart. Queue depth and oldest queued age cover the same shared backlog on every worker, so use
+the maximum across workers. The same applies to `worker_delivery_backlog`, which counts failed and retrying
+email and push deliveries by channel and state. Heartbeat age is per worker and reports `+Inf` until its first recorded heartbeat.
+Use `http_requests_total` and `worker_retry_events_total` for service alerts. They aggregate across organisations
+so a full per-organisation counter cannot hide new errors or retries. When route detail fills, HTTP counters and
+latency histograms retain each status class under method `OTHER` and route `/api/__overflow__` or `/__overflow__`.
+Worker retries exclude earlier scheduling steps, manual continuations and orderly handovers.
+Restrict scrape access to trusted operators
+because `organisation_resource_requests_total` and `worker_job_attempts_total` can include organisation IDs.
 
 ## Synthetic Departments
 
@@ -138,6 +166,7 @@ python scripts/manage.py init-institution \
 - `ROTA_SMTP_SENDER_ALLOWLIST` (optional) lists the addresses or domains, separated by commas, that departments may send as through the installation's own mail account or a private relay. Empty allows any.
 - `--output` must be a new file in an existing directory that only the user running the command can access. The setup link is written there, not emailed, and is valid for 72 hours.
 - `--timezone` (IANA name) and `--week-start` (`0` Monday to `6` Sunday, default `6`) are optional.
+- New organisations use the installation’s `default_timezone`. If it is absent or set to inherit, the fallback is `ROTA_DEFAULT_TIMEZONE`, then `UTC`. The console, bootstrap commands and initial seed accept a different IANA time zone unless the installation default is locked. Existing organisations keep their scheduling time zone, shared by all their departments.
 - The command applies pending migrations first, so it then needs the database role that owns the schema. It refuses an installation that already has an organisation.
 
 If the link expires before it is used, `python scripts/manage.py reissue-first-admin --reason "…" --output <new file>` writes a new one ([limits](DELIVERY.md#data-safety--backups)).

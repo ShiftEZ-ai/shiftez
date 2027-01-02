@@ -149,3 +149,72 @@ def test_tag_usage_walks_a_rule_again_only_for_the_tags_its_words_name(h, monkey
     assert found == {ident: {"lines": sum(counts), "rules": len(counts)} for ident, counts in expected.items()}
     assert found[rows[1]["id"]] == found[rows[2]["id"]] == {"lines": 1, "rules": 1}
     assert walked == [rows[1]["id"], rows[2]["id"]]
+
+
+def _policy_projection(definitions):
+    return SimpleNamespace(info={}, new=(), dirty=(), deleted=(), scalars=lambda query: iter(definitions))
+
+
+def test_unrelated_policies_do_not_add_lookups_per_tag():
+    probes = 0
+
+    class TagId(str):
+        def __hash__(self):
+            nonlocal probes
+            probes += 1
+            return super().__hash__()
+
+    listed = [SimpleNamespace(id=TagId(f"id-{i}"), name=f"Team {i}") for i in range(10)]
+    definitions = [literal("person_ids", "id-3", "raw")]
+    db = _policy_projection(definitions)
+    expected = tags.usage(db, "dept", listed)
+    initial = probes
+    definitions.extend({"scope": {"tags": [f"Other {i}"]}} for i in range(100))
+    probes = 0
+    found = tags.usage(db, "dept", listed)
+    assert probes == initial
+    assert found == expected
+    assert found["id-3"] == {"lines": 1, "rules": 1}
+
+
+def test_tag_usage_keeps_single_key_matches_in_order_without_sorting(monkeypatch):
+    listed = [SimpleNamespace(id="a", name="Alpha"), SimpleNamespace(id="b", name="Beta"),
+              SimpleNamespace(id="same", name="Same"), SimpleNamespace(id="unused", name="Unused")]
+    definitions = [{"tags": ["BETA", "beta", "same"]}, literal("person_ids", "a", "raw")] * 2
+    sorts = []
+
+    def track_sort(items):
+        sorts.append(items)
+        return sorted(items)
+
+    monkeypatch.setattr(tags, "sorted", track_sort, raising=False)
+    found = tags.usage(_policy_projection(definitions), "dept", listed)
+    assert found["a"] == found["b"] == found["same"] == {"lines": 2, "rules": 2}
+    assert found["unused"] == {"lines": 0, "rules": 0}
+    assert not sorts
+
+
+def test_tag_usage_counts_matching_positions_once_in_policy_order(monkeypatch):
+    listed = [SimpleNamespace(id="id-b", name="Straße"), SimpleNamespace(id="id-a", name="Équipe")]
+    mixed = {"tags": ["ÉQUIPE", "équipe", "id-a"], "who": literal("person_ids", "id-a", "wrapped")}
+    definitions = [
+        literal("tags", "ÉQUIPE", "wrapped_list"),
+        mixed,
+        {"field": "tags", "value": {"kind": "relative", "token": "id-a"}},
+        {"tags": ["STRASSE"]},
+        dict(mixed),
+        literal("tags", "STRAẞE", "legacy"),
+        literal("person_ids", "id-a", "raw"),
+    ]
+    positions = {id(definition): i for i, definition in enumerate(definitions)}
+    walked, original = [], tags.lines_naming
+
+    def count(definition, tag):
+        walked.append((tag.id, positions[id(definition)]))
+        return original(definition, tag)
+
+    monkeypatch.setattr(tags, "lines_naming", count)
+    found = tags.usage(_policy_projection(definitions), "dept", listed)
+    assert list(found) == ["id-b", "id-a"]
+    assert found == {"id-b": {"lines": 1, "rules": 1}, "id-a": {"lines": 8, "rules": 4}}
+    assert walked == [("id-b", 5), ("id-a", 0), ("id-a", 1), ("id-a", 2), ("id-a", 4), ("id-a", 6)]

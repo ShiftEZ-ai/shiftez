@@ -1,4 +1,4 @@
-import {opens,opensForm,nameByShown,shownName,el,icon,groupToggle,check,select,hoverCard,popover,phoneQuery,WEEKEND_DAYS,departmentToday,PALETTE,plural,type Child,type IconName,type Legend} from './dom.js';
+import {opens,opensForm,nameByShown,shownName,el,emptyLine,icon,groupToggle,check,select,hoverCard,popover,phoneQuery,WEEKEND_DAYS,departmentToday,PALETTE,plural,type Child,type IconName,type Legend} from './dom.js';
 import {describePerson,spokenName} from './person_label.js';
 import {observeSize} from './loading.js';
 import {segment} from './segment.js';
@@ -419,6 +419,18 @@ export function timelineSettings(panel:HTMLElement,o:{zoom:Zoom;setZoom:(z:Zoom)
   panel.append(el('div',{class:'tl-layers'},el('div',{class:'tl-layer'},we.wrap)));
 }
 
+export type AgendaCandidate=Pick<Bar,'start'|'end'|'style'|'external'>;
+const onDay=(b:AgendaCandidate,day:string)=>b.start<=day&&b.end>day;
+/** People can select the first item per section before building its labels, key and card. */
+export function agendaSections(today:string){
+  const soon=plusDays(today,14);
+  return [
+    {title:'Away now',matches:(b:AgendaCandidate)=>onDay(b,today)&&AWAY.includes(b.style)},
+    {title:'Elsewhere now',matches:(b:AgendaCandidate)=>onDay(b,today)&&!!b.external},
+    {title:'Starting in the next 2 weeks',matches:(b:AgendaCandidate)=>b.start>today&&b.start<=soon&&b.style!=='plan'},
+  ];
+}
+
 /**
  * Phones (390): one person's items as an agenda — what is on now with its progress, then the rest by month; or, for
  * many people, who is away now, who is elsewhere now and what starts in the next two weeks, each with a mini bar.
@@ -426,16 +438,15 @@ export function timelineSettings(panel:HTMLElement,o:{zoom:Zoom;setZoom:(z:Zoom)
 export function timelineAgenda(spec:{label:string;rows:TimelineRow[];start:string;end:string;today?:string;mine:boolean;full?:()=>void;
   /** The view's key: each item is stamped as its bar's entries (every mark has one). */legend?:Legend}):HTMLElement{
   const today=spec.today||departmentToday(),root=el('div',{class:'tl-agenda',role:'region','aria-label':spec.label});
-  const on=(b:Bar)=>b.start<=today&&b.end>today;
   const item=(b:Bar,who?:TimelineRow)=>{const n=el(b.open?'button':'div',{class:`tl-ag-item tl-${b.style}${b.hue?' duty-'+b.hue:''}`,...(b.open?{type:'button'}:{})},
     el('b',{},b.external?icon('external'):ICONS[b.style]?icon(ICONS[b.style]!):null,who?who.name:b.label),
     el('span',{},`${who?b.label+' · ':''}${spanWords(b.start,b.end)} · ${lengthWords(b.start,b.end)}`),...(b.marks||[]).map(icon));
     if(b.open)nameByShown(n,b.aria).addEventListener('click',b.open);stamp(n,b);return n;};
   const stamp=(n:Element,b:Bar)=>{if(spec.legend)for(const k of b.keys||[])if(!k.code)spec.legend.mark(n,k.key,swatchOf(k),k.words,k.order);};
-  const section=(title:string,items:HTMLElement[])=>items.length?el('section',{class:'tl-ag-sec'},el('h3',{},el('span',{},title),el('span',{class:'muted'},String(items.length))),...items):null;
+  const section=(title:string,items:HTMLElement[])=>el('section',{class:'tl-ag-sec'},el('h3',{},el('span',{},title),el('span',{class:'muted'},String(items.length))),...items);
   if(spec.mine){
     const bars=spec.rows.flatMap(r=>r.bars).filter(b=>b.style!=='plan'&&b.end>spec.start&&b.start<spec.end).sort((a,b)=>a.start.localeCompare(b.start));
-    const now=bars.find(b=>on(b)&&(b.style==='block'||b.style==='outline'));
+    const now=bars.find(b=>onDay(b,today)&&(b.style==='block'||b.style==='outline'));
     if(now){const done=dayNumber(today)-dayNumber(now.start),left=dayNumber(now.end)-dayNumber(today);
       const fill=el('i',{class:'tl-ag-done'});fill.style.setProperty('--w',(done/(done+left)*100).toFixed(1));
       const bar=el('span',{class:'tl-ag-progress',role:'progressbar','aria-label':'Done so far','aria-valuemin':'0','aria-valuemax':String(done+left),'aria-valuenow':String(done)},fill);
@@ -444,14 +455,15 @@ export function timelineAgenda(spec:{label:string;rows:TimelineRow[];start:strin
       root.append(el('section',{class:'tl-ag-sec'},el('h3',{},el('span',{},'Now'),el('span',{class:'muted'},`Week ${Math.floor(done/7)+1} of ${Math.ceil((done+left)/7)}`)),
         hero));}
     const months=new Map<string,Bar[]>();for(const b of bars)if(b!==now){const m=b.start<spec.start?spec.start.slice(0,7):b.start.slice(0,7);months.set(m,[...(months.get(m)||[]),b]);}
-    for(const [m,list] of months)root.append(section(fmt(m+'-01',{month:'long',year:'numeric'}),list.map(b=>item(b)))!);
-    if(!root.children.length)root.append(el('p',{class:'muted'},'Nothing in these months.'));
+    for(const [m,list] of months)root.append(section(fmt(m+'-01',{month:'long',year:'numeric'}),list.map(b=>item(b))));
+    if(!root.children.length)root.append(emptyLine('Nothing in these months.'));
     return root;
   }
-  const soon=dayOf(dayNumber(today)+14),of=(f:(b:Bar)=>boolean)=>spec.rows.flatMap(r=>{const b=r.bars.find(f);return b?[item(b,r)]:[];});
-  root.append(...[section('Away now',of(b=>on(b)&&AWAY.includes(b.style))),section('Elsewhere now',of(b=>on(b)&&!!b.external)),
-    section('Starting in the next 2 weeks',of(b=>b.start>today&&b.start<=soon&&b.style!=='plan'))].filter(Boolean) as HTMLElement[]);
-  if(!root.children.length)root.append(el('p',{class:'muted'},'No one is away, elsewhere or starting something in the next 2 weeks.'));
+  for(const {title,matches} of agendaSections(today)){
+    const items=spec.rows.flatMap(r=>{const b=r.bars.find(matches);return b?[item(b,r)]:[];});
+    if(items.length)root.append(section(title,items));
+  }
+  if(!root.children.length)root.append(emptyLine('No one is away, elsewhere or starting something in the next 2 weeks.'));
   if(spec.full){const b=el('button',{type:'button',class:'button secondary small'},'Show the timeline');b.addEventListener('click',spec.full);
     root.append(el('p',{class:'tl-ag-note muted'},'The timeline is made for wider screens. ',b));}
   return root;

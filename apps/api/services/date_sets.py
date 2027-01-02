@@ -1,5 +1,6 @@
 """Department date sets use the catalogue's revision, history, audit and Undo path."""
 from types import SimpleNamespace
+from uuid import NAMESPACE_URL, uuid5
 
 from sqlalchemy import select
 
@@ -11,6 +12,28 @@ from packages.contracts import schemas as s
 from packages.domain.conditions import absolute_values
 from packages.domain.date_sets import copy_set_to_next_year, parse_import, resolve_date_sets
 from .common import expected, scoped
+
+
+COPY_NEXT_YEAR = 'date_set.copy_next_year'
+EDIT_SCHEMAS = {
+    COPY_NEXT_YEAR: s.DateSetCopyInput,
+    'date_set.delete': s.DateSetDeleteInput,
+    'date_set.entry.create': s.DateSetEntryWriteInput,
+    'date_set.entry.update': s.DateSetEntryWriteInput,
+    'date_set.entry.delete': s.DateSetEntryDeleteInput,
+    'date_set.adjust': s.DateSetAdjustmentInput,
+    'date_set.import': s.DateSetImportInput,
+}
+
+
+def with_entry_ids(row, value):
+    """A new entry sent without an id must have the same identity at preview and save."""
+    if not isinstance(value.get('entries'), list):
+        return value
+    return {**value, 'entries': [
+        {**item, 'id': str(uuid5(NAMESPACE_URL, f'date-set:{row.id}:{row.revision}:{index}'))}
+        if isinstance(item, dict) and 'id' not in item else item
+        for index, item in enumerate(value['entries'])]}
 
 
 def references(db, actor, set_ids, names, *, active=False, op='any'):
@@ -33,8 +56,12 @@ def date_conditions(definition):
     while pending:
         node = pending.pop()
         if isinstance(node, dict):
+            if relief := node.get('relief_date_set_id'):
+                yield {'field': 'date_set_ids', 'values': [relief]}
             if node.get('field') == 'date_set_ids':
                 yield node
+            if node.get('date_set_id'):
+                yield {'field': 'date_set_ids', 'values': [node['date_set_id']]}
             pending.extend(node.values())
         elif isinstance(node, list):
             pending.extend(node)
@@ -70,7 +97,7 @@ def check_write(db, actor, value, row):
     for index, entry in enumerate(value.entries):
         before = existing.get(entry.id)
         if before and entry.repeat == before.get('repeat', 'once'):
-            kept = {key: before[key] for key in ('start_year', 'fixed_duration')
+            kept = {key: before[key] for key in ('start_year', 'fixed_duration', 'overrides')
                     if key in before and key not in entry.model_fields_set}
             if kept:
                 value.entries[index] = s.DateSetEntry.model_validate({**entry.model_dump(mode='json'), **kept})
@@ -104,7 +131,18 @@ def check_write(db, actor, value, row):
         m.OperatingCalendar.department_id == actor.department_id, m.OperatingCalendar.active.is_(True)))
         if any(broken([rule['date_set_id']], rule.get('entry_names') or [])
                for rule in calendar.definition.get('date_set_rules', []))]
-    used = [*(f'Rule: {name}' for name in sorted(rules)), *(f'Fact: {name}' for name in sorted(facts)),
+    from packages.domain.recurrence import series_date_sets
+    series = [item.name for item in db.scalars(select(m.RecurringSeries).where(
+        m.RecurringSeries.department_id == actor.department_id, m.RecurringSeries.active.is_(True)))
+        if row.id in series_date_sets(item.definition)] if stopping else []
+    duties = ()
+    if stopping or not value.entries:
+        duties = db.scalars(select(m.AssignmentType.name).where(
+            m.AssignmentType.department_id == actor.department_id, m.AssignmentType.active.is_(True),
+            m.AssignmentType.definition['mandatory_compensation']['date_set_id'].as_string() == row.id))
+    used = [*(f'Duty type: {name}' for name in sorted(duties)),
+            *(f'Recurring session: {name}' for name in sorted(series)),
+            *(f'Rule: {name}' for name in sorted(rules)), *(f'Fact: {name}' for name in sorted(facts)),
             *(f'Calendar: {name}' for name in sorted(calendars))]
     require(not used, 'DATE_SET_IN_USE', 'Update these references before removing the date set or entry names: '
             + '; '.join(used), 409)
@@ -147,21 +185,12 @@ def resolved(db, actor, first_day, last_day, set_ids=None, entry_names=None, inc
         require(False, 'DATE_SET_RANGE', str(exc))
 
 
-def command(db, actor, command):
+def command(db, actor, command, *, preview_only=False):
     from .catalogue import write_catalogue
 
     require_role(actor, 'admin')
-    schemas = {
-        'date_set.delete': s.DateSetDeleteInput,
-        'date_set.entry.create': s.DateSetEntryWriteInput,
-        'date_set.entry.update': s.DateSetEntryWriteInput,
-        'date_set.entry.delete': s.DateSetEntryDeleteInput,
-        'date_set.adjust': s.DateSetAdjustmentInput,
-        'date_set.import': s.DateSetImportInput,
-        'date_set.copy_next_year': s.DateSetCopyInput,
-    }
-    require(command.kind in schemas, 'UNKNOWN_COMMAND', 'The requested date set command is not supported')
-    payload = schemas[command.kind].model_validate(command.payload)
+    require(command.kind in EDIT_SCHEMAS, 'UNKNOWN_COMMAND', 'The requested date set command is not supported')
+    payload = EDIT_SCHEMAS[command.kind].model_validate(command.payload)
     row = scoped(db, m.DateSet, command.target_id, actor)
     expected(row, command.expected_revision)
     current = record(row)
@@ -174,7 +203,7 @@ def command(db, actor, command):
         index = next((i for i, entry in enumerate(entries) if entry['id'] == entry_id), None)
         if command.kind == 'date_set.entry.create':
             require(index is None, 'DATE_SET_ENTRY_EXISTS', 'This entry already exists', 409)
-            entries.append(payload.entry.model_dump(mode='json'))
+            entries.append(payload.entry.model_dump(mode='json', exclude_unset=True))
         else:
             require(index is not None, 'NOT_FOUND', 'Date set entry not found', 404)
             if command.kind == 'date_set.entry.delete':
@@ -189,7 +218,9 @@ def command(db, actor, command):
             entry['overrides'].append(payload.override.model_dump(mode='json'))
     elif command.kind == 'date_set.import':
         try:
-            entries.extend(parse_import(payload.content, payload.format))
+            for imported in parse_import(payload.content, payload.format):
+                # Imported rows get their identities from the same revision as hand-made entries.
+                entries.append({k: v for k, v in imported.items() if k != 'id'})
         except ValueError as exc:
             require(False, 'DATE_SET_IMPORT', str(exc))
     else:
@@ -197,8 +228,8 @@ def command(db, actor, command):
             value = copy_set_to_next_year(current, payload.year, payload.name)
         except ValueError as exc:
             require(False, 'DATE_SET_COPY', str(exc))
-    copy = command.kind == 'date_set.copy_next_year'
+    copy = command.kind == COPY_NEXT_YEAR
     single = SimpleNamespace(payload={'catalogue': 'date_sets', 'value': value, 'reason': payload.reason},
                              target_id=None if copy else row.id,
                              expected_revision=None if copy else command.expected_revision)
-    return write_catalogue(db, actor, single, update=not copy)
+    return write_catalogue(db, actor, single, update=not copy, preview_only=preview_only)

@@ -1,4 +1,5 @@
 """Check the detached edit against independent reads at replay and after commit."""
+from datetime import timedelta
 from uuid import uuid4
 
 import pytest
@@ -6,16 +7,17 @@ import pytest
 from apps.api import models as m, snapshots
 from apps.api.db import transaction
 from apps.api.services import planning
+from packages.domain.time import aware
 from tests.clock_support import freeze_clock
 from tests.test_attachments import people, setup
 from tests.test_shift_update_currency import edit_payload
 
 
 @pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
-@pytest.mark.parametrize('supervised', [False, True])
-def test_edit_replay_uses_current_session_records_and_stores_fresh_check(h, monkeypatch, supervised):
+@pytest.mark.parametrize('edit', ['remove', 'supervise', 'extend'])
+def test_edit_replay_uses_current_session_records_and_stores_fresh_check(h, monkeypatch, edit):
     freeze_clock(monkeypatch)
-    if supervised:
+    if edit == 'supervise':
         trainee, assistant, mentor, duty_type = setup(h)
         participants = people(trainee, assistant, mentor)
         workspace = h.shift(h.workspace(), typ=duty_type, people=participants[1:])['workspace']
@@ -23,7 +25,12 @@ def test_edit_replay_uses_current_session_records_and_stores_fresh_check(h, monk
         workspace = h.shift(h.workspace(), people=h.seed['people'][:2])['workspace']
     shift = h.detail(workspace)['shifts'][0]
     payload = edit_payload(workspace, shift)
-    payload['participants'] = participants if supervised else payload['participants'][:-1]
+    payload['participants'] = participants if edit == 'supervise' else payload['participants'][:-1]
+    if edit == 'extend':
+        from tests.test_be18_command_latency import worker_up
+        worker_up(h)
+        payload['end'] = (aware(shift['end']) + timedelta(minutes=5)).isoformat()
+        payload['participants'][0]['end'] = payload['end']
 
     domain_snapshot = planning.domain_snapshot
     after_edit = []
@@ -44,7 +51,9 @@ def test_edit_replay_uses_current_session_records_and_stores_fresh_check(h, monk
         'kind': 'shift.update', 'payload': payload, 'expected_revision': workspace['revision']})
     assert response.status_code == 200, response.text
     assert [row['id'] for row in after_edit] == [shift['id']]
-    if supervised:
+    if edit == 'extend':
+        assert after_edit[0]['end'] == payload['end']
+    if edit == 'supervise':
         assert next(row['supervisor_person_id'] for row in after_edit[0]['participants']
                     if row['person_id'] == trainee) == mentor
 

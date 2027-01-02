@@ -1452,8 +1452,8 @@ def test_the_label_flag_means_nothing_outside_a_pull_request(monkeypatch, event)
 
 @pytest.mark.parametrize("event", ["push", "schedule", "workflow_dispatch", "merge_group", "pull_request"])
 def test_the_work_alone_sizes_a_full_run(planned, recorded, tmp_path, event):
-    def shards(seconds, **variables):
-        known = history(seconds=seconds, files=recorded.tests)
+    def shards(work, **variables):  # the recorded work of each test file
+        known = history(seconds=work, files=recorded.tests)
         (tmp_path / "history.json").write_text(json.dumps(known), encoding="utf-8")
         _, _, plan = planned(tmp_path, ["README.md"], recorded, given=False, **{**FULL_CI, "EVENT_NAME": event, **variables})
         assert files_of(plan["tests"]) | files_of(plan["browser"]) == {(path, "full") for path in recorded.tests}
@@ -1461,12 +1461,12 @@ def test_the_work_alone_sizes_a_full_run(planned, recorded, tmp_path, event):
 
     # 540 seconds on each of 4 cores fill a shard. Each group of services may round up to one more.
     add(recorded, {f"tests/test_full_{number}.py": "" for number in range(400)})
-    for seconds in (60, 120, 240):
-        needed = math.ceil(len(recorded.tests) * seconds / (540 * 4))
-        assert 10 < needed <= shards(seconds) <= needed + 2
+    for work in (60, 120, 240):
+        needed = math.ceil(len(recorded.tests) * work / (540 * 4))
+        assert 10 < needed <= shards(work) <= needed + 2
     assert shards(3000) == 256 and shards(240, CI_MAX_WORKERS="20") == 20 and shards(3000, CI_MAX_WORKERS="900") == 256
     # A limit on concurrent jobs, known or not, changes nothing.
-    assert shards(60, CI_ORG_CONCURRENCY="20") == shards(60, CI_ORG_CONCURRENCY="1000") == shards(60)
+    assert shards(240, CI_ORG_CONCURRENCY="20") == shards(240, CI_ORG_CONCURRENCY="1000") == shards(240) > 20
 
 
 @pytest.mark.parametrize("name,value,expected", [

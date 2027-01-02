@@ -35,11 +35,11 @@ def plan(selection, files, *, needs=lambda path: (False, False), sources=None, *
     return plan_shards(selection, {"files": files, "sources": {}}, needs, read=lambda path: (sources or {}).get(path, ""), **limits)
 
 
-@pytest.mark.parametrize("max_workers", [5, 120, 500])
-def test_every_repository_test_runs_in_exactly_one_shard(max_workers):
+@pytest.mark.parametrize("max_workers,target", [(5, 90), (120, 90), (500, 90), (256, 600)])  # the last one is a full run
+def test_every_repository_test_runs_in_exactly_one_shard(max_workers, target):
     history = ci_test_history.load(ci_test_history.SEED)
     shards = plan_shards(dict.fromkeys(FILES, "full"), history, lambda path: (True, True),
-                         max_workers=max_workers, target=90 - STARTUP_SECONDS, cores=4)
+                         max_workers=max_workers, target=target - STARTUP_SECONDS, cores=4)
     assert len(shards["tests"]) + len(shards["browser"]) <= max(max_workers, 2)
     for bucket, browser in (("tests", False), ("browser", True)):
         arguments = Counter(argument for shard in shards[bucket] for argument in shard["full"])
@@ -56,7 +56,7 @@ def test_every_repository_test_runs_in_exactly_one_shard(max_workers):
             for parts in names.values():
                 count = int(next(iter(parts)).partition("/")[2] or 1)
                 assert parts == ({f"{number}/{count}" for number in range(1, count + 1)} if count > 1 else {""})
-        if max_workers == 120:
+        if max_workers in (120, 256):
             assert max(loads(shards[bucket])) < 1.25 * sum(loads(shards[bucket])) / len(shards[bucket])
 
 

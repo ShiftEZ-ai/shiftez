@@ -57,17 +57,25 @@ export async function request<T>(path: string, init: RequestInit = {}) {
   return (await requestWithSession<T>(path, init)).body
 }
 type CommandScope = { generation?: number; receipts: boolean }
-export async function requestWithSession<T>(path: string, init: RequestInit = {}, scope?: CommandScope) {
+async function send(path: string, init: RequestInit, scope?: CommandScope) {
   const generation = sessionGeneration
   const headers = new Headers(init.headers)
-  headers.set('Accept', 'application/json'); headers.set('X-Rota-Client', 'web-v2'); headers.set('X-Rota-Notice-Kinds', 'duty_reminder')
+  if (!headers.has('Accept')) headers.set('Accept', 'application/json')
+  headers.set('X-Rota-Client', 'web-v2'); headers.set('X-Rota-Notice-Kinds', 'duty_reminder')
   if (options.sessionId) headers.set('X-Session-Id', options.sessionId)
   const token = scope ? requireSession(scope.generation) : csrf()
   if (token) headers.set('X-CSRF-Token', token)
   const response = await fetch(`${options.baseUrl ?? ''}${path}`, { ...init, headers, signal: init.signal ?? activeController.signal, credentials: 'same-origin' })
+  if (!response.ok) throw new ApiError(response.status, refusal(response.status, await decode(response)), response)
+  return { response, generation, token }
+}
+export async function requestResponse(path: string, init: RequestInit = {}) {
+  return (await send(path, init)).response
+}
+export async function requestWithSession<T>(path: string, init: RequestInit = {}, scope?: CommandScope) {
+  const { response, generation, token } = await send(path, init, scope)
   const responseSessionId = response.headers.get('X-Session-Id')
   const body = await decode(response)
-  if (!response.ok) throw new ApiError(response.status, refusal(response.status, body), response)
   return { body: body as T, bind(orgId: string) {
     if (!responseSessionId || generation !== sessionGeneration || token !== csrf()) throw new Error('Session not confirmed')
     switchSession(responseSessionId, orgId, token)

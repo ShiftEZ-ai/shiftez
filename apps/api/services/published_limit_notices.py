@@ -291,13 +291,17 @@ def organisations_to_check(db):
         m.Organisation.paused_at.is_(None)).order_by(m.Organisation.id)))
 
 
-def missed_limits_slice(db, organisation_id, now, *, after_publication_id=None, limit=None, deadline=None):
+def missed_limits_slice(db, organisation_id, now, *, after_publication_id=None, limit=None, deadline=None, only=None):
     """Inspect a bounded slice of one organisation (already bound on `db`).
 
-    Returns `(found, next_cursor, evaluated)` where:
+    Returns `(found, next_cursor, evaluated, failed)` where:
     - `found` is `[(department_id, publication_id, workspace_id, breaches)]`,
     - `next_cursor` is the last publication ID inspected when more candidates remain (or `None` when done),
-    - `evaluated` is how many active candidate publications were evaluated in this slice.
+    - `evaluated` is how many active candidate publications were evaluated in this slice,
+    - `failed` is the publication whose check ended in an error, or `None`. It must be checked again. The slice ends
+      there: on PostgreSQL a failed query spoils every later read of its transaction.
+
+    `only` limits the slice to these publication IDs.
 
     Strictly read-only: never modifies publications, workspaces or stored evidence. Past rotas are skipped.
     """
@@ -306,13 +310,13 @@ def missed_limits_slice(db, organisation_id, now, *, after_publication_id=None, 
 
     org = db.get(m.Organisation, organisation_id)
     if org is None or org.paused_at is not None:
-        return [], None, 0
+        return [], None, 0, None
     tz = ZoneInfo(org.timezone)
     today = aware(now).astimezone(tz).date()
     department_ids = list(db.scalars(select(m.Department.id).where(
         m.Department.organisation_id == organisation_id).order_by(m.Department.id)))
     if not department_ids:
-        return [], None, 0
+        return [], None, 0, None
 
     # `current_publications(..., today)` selects every in-force publication with `until(pub) > today`,
     # intentionally including future published rotas (`starts_on > today`) so planners are alerted before
@@ -321,9 +325,10 @@ def missed_limits_slice(db, organisation_id, now, *, after_publication_id=None, 
     pubs = [pub for chunk in chunks(department_ids, _IN_CHUNK_SIZE)
             for pub in schedule.current_publications(db, chunk, today)]
     pre = [pub for pub in pubs if _published_before_todays_lists(pub)
-           and (after_publication_id is None or pub.id > after_publication_id)]
+           and (after_publication_id is None or pub.id > after_publication_id)
+           and (only is None or pub.id in only)]
     if not pre:
-        return [], None, 0
+        return [], None, 0, None
     pre.sort(key=lambda pub: pub.id)
 
     keys = [event_key(pub.id) for pub in pre]
@@ -332,7 +337,7 @@ def missed_limits_slice(db, organisation_id, now, *, after_publication_id=None, 
         already.update(db.scalars(select(m.Outbox.event_key).where(m.Outbox.event_key.in_(chunk))))
     candidates = [pub for pub in pre if event_key(pub.id) not in already]
     if not candidates:
-        return [], None, 0
+        return [], None, 0, None
 
     has_more = limit is not None and len(candidates) > limit
     batch = candidates[:limit] if limit is not None else candidates
@@ -350,7 +355,7 @@ def missed_limits_slice(db, organisation_id, now, *, after_publication_id=None, 
             continue
         active_batch.append((pub, workspace))
     if not active_batch:
-        return [], (batch[-1].id if has_more else None), 0
+        return [], (batch[-1].id if has_more else None), 0, None
 
     live_inputs = snapshot_inputs(db, org)
     max_when = max(aware(pub.created_at) for pub, _ in active_batch)
@@ -362,7 +367,7 @@ def missed_limits_slice(db, organisation_id, now, *, after_publication_id=None, 
     last_seen_id = None
     for pub, workspace in active_batch:
         if deadline is not None and evaluated > 0 and time.monotonic() >= deadline:
-            return found, last_seen_id, evaluated
+            return found, last_seen_id, evaluated, None
         try:
             breaches = _missed_for_publication(
                 db, pub, workspace, live_inputs, tz,
@@ -373,14 +378,12 @@ def missed_limits_slice(db, organisation_id, now, *, after_publication_id=None, 
                 raise
             log.warning('published_limit_notice_failed', extra={
                 'publication_id': pub.id, 'error_code': type(exc).__name__})
-            evaluated += 1
-            last_seen_id = pub.id
-            continue
+            return found, pub.id, evaluated + 1, pub.id
         evaluated += 1
         last_seen_id = pub.id
         if breaches:
             found.append((pub.department_id, pub.id, pub.workspace_id, breaches))
-    return found, (batch[-1].id if has_more else None), evaluated
+    return found, (batch[-1].id if has_more else None), evaluated, None
 
 
 def missed_limits(db, organisation_id, now):
@@ -388,7 +391,9 @@ def missed_limits(db, organisation_id, now):
 
     Strictly read-only: never modifies publications, workspaces or stored evidence. Past rotas are skipped.
     """
-    found, _, _ = missed_limits_slice(db, organisation_id, now)
+    found, _, _, failed = missed_limits_slice(db, organisation_id, now)
+    if failed is not None:
+        raise RuntimeError(f'The limits of publication {failed} could not be checked')
     return found
 
 
@@ -421,11 +426,6 @@ def tell_missed_batch(db, entries):
     return added
 
 
-def tell_missed(db, department_id, publication_id, workspace_id, breaches):
-    """Queue one planner notice for this publication, once. Returns whether a new outbox row was added."""
-    return bool(tell_missed_batch(db, [(department_id, publication_id, workspace_id, breaches)]))
-
-
 def _days_text(spans) -> str:
     parts = []
     for start_iso, end_iso in spans:
@@ -443,7 +443,7 @@ def describe(db, event, *, names=None):
     workspace = db.get(m.Workspace, payload.get('workspace_id')) if payload.get('workspace_id') else None
     publication = db.get(m.Publication, payload.get('publication_id')) if payload.get('publication_id') else None
     if workspace is not None:
-        rota_name = neutral_rota_name(workspace.name)
+        rota_name = neutral_rota_name(db, workspace)
     elif publication is not None:
         rota_name = f'Version {publication.sequence}'
     else:

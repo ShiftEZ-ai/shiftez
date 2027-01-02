@@ -211,6 +211,42 @@ def test_a_link_opened_while_the_first_view_still_loads_is_followed(browser, liv
         context.close()
 
 
+@pytest.mark.parametrize('setting', ['layers.leave', 'head.away'])
+def test_month_reads_leave_only_when_showing_away_counts(browser, live_server, h, setting):
+    """Move into an uncached month with counts hidden. A published conflict still needs attention."""
+    from .test_browser_schedule import at
+
+    person = h.seed['people'][0]
+    w = h.workspace('Autumn rota', '2026-09-28', '2026-10-11')
+    w = h.shift(w, *at(29, month=9), people=[person])['workspace']
+    w = h.shift(w, *at(6), people=[person])['workspace']
+    h.publish(w)
+    h.command('coordinator', 'availability.record', {
+        'person_id': person, 'kind': 'actual_absence', 'private_reason': 'Synthetic absence',
+        'start': '2026-09-29T00:00:00+02:00', 'end': '2026-10-07T00:00:00+02:00',
+    })
+    context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900}, todays_look=False)
+    try:
+        show(page, 'schedule/month/2026-09-29?edit=none&look=new')
+        first = page.locator('#schedule-view .wl-day-head[data-day="2026-09-29"]')
+        expect(first).to_have_accessible_name(re.compile('1 to fix.*1 away'))
+        page.evaluate(CHANGE, {setting: False})
+        expect(first.locator('.wl-count.away')).to_have_count(0)
+        reads = []
+        page.on('request', lambda req: reads.append(req.url) if '/api/availability?' in req.url else None)
+        page.get_by_role('button', name='Next month', exact=True).click()
+        head = page.locator('#schedule-view .wl-day-head[data-day="2026-10-06"]')
+        expect(head).to_have_accessible_name(re.compile('1 to fix'))
+        expect(head.locator('.wl-count.away')).to_have_count(0)
+        assert reads == []
+        page.evaluate(CHANGE, {setting: True})
+        expect(head).to_have_accessible_name(re.compile('1 to fix.*1 away'))
+        assert len(reads) == 1
+        assert '/api/availability?start=2026-10-01&end=2026-11-01' in reads[0]
+    finally:
+        context.close()
+
+
 def test_staff_day_and_month_hide_planning_badges_but_keep_own_absence_notice(
     browser, live_server, h
 ):

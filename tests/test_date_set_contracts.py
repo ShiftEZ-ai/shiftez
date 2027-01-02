@@ -82,3 +82,23 @@ def test_yearly_import_metadata_is_validated(changes):
     with pytest.raises(ValidationError):
         s.DateSetEntry.model_validate({'name': 'Annual event', 'repeat': 'yearly_gregorian',
                                       'first_day': '2025-02-28', 'last_day': '2025-03-01', **changes})
+
+
+def test_cancellation_is_explicit_and_exclusive_to_one_yearly_occurrence():
+    target = {'entry_id': str(uuid4()), 'year': 1446, 'reason': 'Cancelled this year'}
+    cancel = {'year': 1446, 'cancelled': True}
+    move = {'year': 1446, 'first_day': '2025-03-31', 'last_day': '2025-04-03'}
+    for override in (cancel, move, None):
+        value = {**target, 'override': override}
+        assert s.DateSetAdjustmentInput.model_validate(value).model_dump(mode='json') == value
+    for bad in ({'year': 1446}, {**cancel, 'year': 1447}, {**cancel, **move},
+                {**cancel, 'first_day': None}, *({**cancel, 'cancelled': v} for v in (1, 'true', False, None))):
+        with pytest.raises(ValidationError):
+            s.DateSetAdjustmentInput(**target, override=bad)
+    entry = {'name': 'Holiday', 'first_day': '1446-10-01', 'last_day': '1446-10-04'}
+    with pytest.raises(ValidationError, match='yearly'):
+        s.DateSetEntry(**entry, overrides=[cancel])
+    with pytest.raises(ValidationError, match='Only one'):
+        s.DateSetEntry(**entry, repeat='yearly_hijri', overrides=[cancel, move])
+    with pytest.raises(ValidationError, match='1343-1500'):
+        s.DateSetEntry(**entry, repeat='yearly_hijri', overrides=[{**cancel, 'year': 2025}])

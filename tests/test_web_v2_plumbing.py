@@ -127,6 +127,41 @@ def test_production_v2_preference_cannot_bypass_organisation_rollout(
         assert shell_for(role).text == "v2"
 
 
+def test_contract_edits_change_only_their_registry_row(monkeypatch):
+    from packages.contracts import schemas
+    from scripts import generate_web_v2_contracts as generator
+
+    def changed_rows(before, after):
+        return [
+            (old.strip().rstrip(","), new.strip().rstrip(","))
+            for old, new in zip(before.splitlines(), after.splitlines(), strict=True)
+            if old != new
+        ]
+
+    def collections(*_):
+        return {"other": {}, "sample": {"label": label}}
+
+    monkeypatch.setattr(schemas, "bulk_collection_registry", collections)
+    label = "Before"
+    before = generator.descriptor_file()
+    label = "After"
+    assert changed_rows(before, generator.descriptor_file()) == [
+        (
+            '"sample": {"json_schema":{},"label":"Before"}',
+            '"sample": {"json_schema":{},"label":"After"}',
+        )
+    ]
+
+    monkeypatch.setattr(generator, "model_schemas", lambda: {})
+    limits = {"count": 1}
+    monkeypatch.setattr(schemas, "SAMPLE_LIMITS", limits, raising=False)
+    before = generator.type_file()
+    limits["count"] = 2
+    assert changed_rows(before, generator.type_file()) == [
+        ('"SAMPLE_LIMITS": {"count":1}', '"SAMPLE_LIMITS": {"count":2}')
+    ]
+
+
 def test_generated_contracts_compile_with_typescript(tmp_path):
     script = Path(__file__).parents[1] / "scripts/generate_web_v2_contracts.py"
     out = tmp_path / "contracts"

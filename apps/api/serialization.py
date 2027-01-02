@@ -2,6 +2,7 @@ from collections.abc import Mapping
 from collections import OrderedDict
 from datetime import date, datetime
 from copy import deepcopy
+from functools import lru_cache
 import json
 import gzip
 import logging
@@ -45,7 +46,7 @@ JOB_INPUT_FIELDS = ('generation_engine', 'strict_weekly_rounds', 'generation_opt
                     'quota_policy_limit', 'planning_group_version_id', 'planning_group_id', 'lookahead', 'planning_context',
                     'proof_scope', 'completion', 'planning_population', 'generation_session_ids', 'generation_manifest', 'continuation',
                     'planner_command_kind', 'planner_source_fingerprint', 'planner_expected_revision', 'fill_options',
-                    '_deferred_generation', 'sequence_bound')
+                    '_deferred_generation', 'sequence_bound', '_linked_quota')
 
 
 def json_array_rows(db, value, name, *, strings=False):
@@ -338,7 +339,7 @@ _RECORD_EXCLUSIONS = {
     'feedback_reports': ('screenshot', 'screenshot_media_type'),
     # Draft configuration entries hold department values outside any catalogue's read scope; the item read is
     # the one scoped reader (issue 195).
-    'workspaces': ('input_entries',),
+    'workspaces': ('input_entries', 'series_selection'),
 }
 
 
@@ -580,13 +581,33 @@ def rows_many(db, sources, *, order_by=None):
     return result
 
 
+@lru_cache(maxsize=512)
+def _record_projection(name, columns, sqlite):
+    """One record type's rows as labelled JSON text, and the values to convert after decoding.
+
+    Built once for the same columns. It holds no filter, order, organisation or row: each read adds its own."""
+    from sqlalchemy import Boolean, Date, DateTime, JSON, Text, cast, func, literal
+
+    fields, typed = [], []
+    for key, column in columns:
+        value = func.json(column) if sqlite and isinstance(column.type, JSON) else column
+        fields.extend((literal(key), value))
+        if isinstance(column.type, DateTime):
+            typed.append((key, datetime.fromisoformat))
+        elif isinstance(column.type, Date):
+            typed.append((key, date.fromisoformat))
+        elif isinstance(column.type, Boolean):
+            typed.append((key, bool))
+    build = func.json_object if sqlite else func.json_build_object
+    return (literal(name).label('source'), cast(build(*fields), Text)), tuple(typed)
+
+
 def _values_many(db, sources, *, order_by=None, projected_columns=None, execution_options=None):
     import json
-    from sqlalchemy import Boolean, Date, DateTime, JSON, Text, cast, func, literal, union_all
+    from sqlalchemy import func, literal, union_all
     from . import models as m
 
     sqlite = db.bind.dialect.name == 'sqlite'
-    build = func.json_object if sqlite else func.json_build_object
     order_by = order_by or {}
     queries, converters = [], {}
     for name, (cls, where) in sources.items():
@@ -597,23 +618,13 @@ def _values_many(db, sources, *, order_by=None, projected_columns=None, executio
             from .db import live_mentorship_clause
             where = where & live_mentorship_clause()
         mapper = inspect(cls)
-        columns = ((column.key, column) for column in mapper.columns) if projected_columns is None else (
-            projected_columns[name].items())
-        fields, typed = [], []
-        for key, column in columns:
-            value = func.json(column) if sqlite and isinstance(column.type, JSON) else column
-            fields.extend((literal(key), value))
-            if isinstance(column.type, DateTime):
-                typed.append((key, datetime.fromisoformat))
-            elif isinstance(column.type, Date):
-                typed.append((key, date.fromisoformat))
-            elif isinstance(column.type, Boolean):
-                typed.append((key, bool))
-        converters[name] = typed
+        columns = (tuple((column.key, column) for column in mapper.columns) if projected_columns is None
+                   else tuple(projected_columns[name].items()))
+        projection, converters[name] = _record_projection(name, columns, sqlite)
         # Rank before serialization: private ordering expressions need not be public record fields.
         position = func.row_number().over(order_by=order_by[name]) if name in order_by else literal(0)
-        queries.append(select(literal(name).label('source'), cast(build(*fields), Text),
-                              position.label('position')).select_from(mapper.persist_selectable).where(where))
+        queries.append(select(*projection, position.label('position'))
+                       .select_from(mapper.persist_selectable).where(where))
     query = union_all(*queries)
     if order_by:
         query = query.order_by('source', 'position')
@@ -1081,6 +1092,14 @@ def unfrozen_generation_request(snapshot, result=None, *, require_frozen=False):
                 or isinstance(snapshot.get('shifts'), list) and job_ids(snapshot.get('focus_ids')))
 
 
+def linked_quota(snapshot):
+    """The only draft evidence needed for a generation input predating manifests."""
+    workspace = snapshot.get('workspace')
+    return 'quota_context' in snapshot and (
+        snapshot.get('context_draft') is not None
+        or isinstance(workspace, Mapping) and workspace.get('context_draft_id') is not None)
+
+
 def job_read_metadata(snapshot, result):
     # Always recorded (None when not recoverable), so a detail read never reloads the frozen input to find it again.
     from .services.generation_sequence import BINDING
@@ -1090,6 +1109,8 @@ def job_read_metadata(snapshot, result):
     snapshot = {**snapshot, 'run_context': job_run_context(snapshot) if 'workspace' in snapshot else None}
     if snapshot.get(BINDING):
         snapshot['sequence_bound'] = True
+    if 'input_manifest' not in snapshot and snapshot.get('generation_engine') is not None:
+        snapshot['_linked_quota'] = linked_quota(snapshot)
     if 'input_manifest' in snapshot:
         saved = snapshot['input_manifest']
         # A present manifest of any other shape (null included) projects as an empty one, which the shared

@@ -6,7 +6,7 @@ from sqlalchemy.orm import defer
 
 from apps.api import models as m
 from apps.api.errors import require
-from apps.api.snapshots import context_draft_hint, domain_snapshot
+from apps.api.snapshots import checked_context_hint, context_draft_hint, domain_snapshot
 from packages.domain.input_manifest import digest, toolchain
 from apps.api.settings import quota_policy_limit
 from packages.domain.conditions import counting_key
@@ -131,7 +131,7 @@ def _record(db, actor, person, workspace, publication, limit, offset):
     org = db.get(m.Organisation, actor.organisation_id)
     fresh = bool(check) and (bool(publication) or (
         dirty.get('content_revision') == workspace.content_revision
-        and dirty.get('context_draft') == context_draft_hint(db, workspace).get('context_draft')
+        and dirty.get('context_draft') == checked_context_hint(context_draft_hint(db, workspace), dirty).get('context_draft')
         and manifest.get('components', {}).get('toolchain') == digest(toolchain(quota_policy_limit()))))
     current_data = None
     person_facts = ((manifest.get('sources') or {}).get(f'people:{person_id}') or {}).get('facts') or {}
@@ -228,7 +228,7 @@ def _record(db, actor, person, workspace, publication, limit, offset):
                            'score_delta': round(after['score'] - opportunity_score, 1),
                            **({'supervision': candidates[0]['supervision']} if team and candidates[0].get('supervision') else {})})
     return {'workspace_id': workspace.id, 'publication_id': publication.id if publication else None,
-            'name': neutral_rota_name(workspace.name), 'starts_on': workspace.starts_on.isoformat(), 'ends_on': workspace.ends_on.isoformat(),
+            'name': neutral_rota_name(db, workspace), 'starts_on': workspace.starts_on.isoformat(), 'ends_on': workspace.ends_on.isoformat(),
             'basis': 'issued_publication' if publication else 'stored_draft_check', 'fresh': fresh,
             'score': issued.get('score') if team else None,
             'person_score': person_score,

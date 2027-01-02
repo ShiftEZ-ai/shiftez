@@ -32,7 +32,7 @@ export function normalizeSession(payload: unknown): Session {
   const organisation = value.organisation ?? value.organization
   const department = value.department
   const capabilities = value.permissions ?? value.capabilities
-  const support = value.support
+  const support = value.support && typeof value.support === 'object' ? value.support as SessionPayload : undefined
   const id = stringValue(value.user_id) ?? stringValue(value.userId) ?? stringValue(value.identity_id) ?? stringValue(value.id) ?? ''
   const orgId = stringValue(value.org_id) ?? stringValue(value.orgId) ?? nestedId(organisation) ?? ''
   const deptId = stringValue(value.dept_id) ?? stringValue(value.deptId) ?? nestedId(department)
@@ -43,7 +43,7 @@ export function normalizeSession(payload: unknown): Session {
     deptId,
     capabilities: Array.isArray(capabilities) ? capabilities.filter((item): item is string => typeof item === 'string') : [],
     billingOnly: Array.isArray(value.roles) && value.roles.length === 1 && value.roles[0] === CAPABILITY['ui.billing'][0],
-    supportMode: Boolean(value.support_mode ?? value.supportMode ?? (support && typeof support === 'object' && ((support as SessionPayload).expires_at ?? (support as SessionPayload).active))),
+    supportMode: Boolean(value.support_mode ?? value.supportMode ?? support?.active ?? support?.expires_at),
     displayName: stringValue(value.display_name) ?? stringValue(value.displayName),
     email: stringValue(value.email) ?? stringValue(value.account && typeof value.account === 'object' ? (value.account as SessionPayload).email : undefined),
     phone: Boolean(value.phone),

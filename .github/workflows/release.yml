@@ -117,18 +117,14 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
+          # Keep commit and tree history for scope and ancestry without downloading every file version.
+          ref: ${{ inputs.ci_head_sha }}
           fetch-depth: 0
+          sparse-checkout-cone-mode: false
+          sparse-checkout: &release-helpers |
+            /scripts/ci_change_scope.py
+            /scripts/ci_lkgr_revert.py
           persist-credentials: false
-
-      - name: Check out the verified CI commit
-        if: inputs.ci_run_id != ''
-        env:
-          CI_HEAD_SHA: ${{ inputs.ci_head_sha }}
-        run: |
-          set -euo pipefail
-          [[ "${CI_HEAD_SHA}" =~ ^[0-9a-f]{40}$ ]] || { echo "Invalid ci_head_sha." >&2; exit 1; }
-          git fetch --no-tags origin "${CI_HEAD_SHA}"
-          git checkout --detach "${CI_HEAD_SHA}"
 
       - name: Validate rollback inputs
         if: github.event_name == 'workflow_dispatch' && inputs.rollback_digest != ''
@@ -423,6 +419,12 @@ jobs:
               run_dev="false"
               run_stg="false"
               run_prod="false"
+            elif [[ "${lkgr_prior_valid}" == "true" ]] && git merge-base --is-ancestor "${commit_sha}" "${lkgr_prior_sha}"; then
+              # A newer push alone proves nothing. Only a verified descendant (or this very commit) supersedes it.
+              mode="already_verified"
+              deployable_changed="false"
+              change_reason="covered_by_lkgr"
+              echo "Skipping main revision already covered by verified LKGR ${lkgr_prior_sha}." >> "${GITHUB_STEP_SUMMARY}"
             elif [[ "${lkgr_prior_valid}" == "true" ]]; then
               python3 scripts/ci_change_scope.py \
                 --base-sha "${lkgr_prior_sha}" \
@@ -573,6 +575,8 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
+          # workflow_run's default branch may already be ahead of the green revision.
+          ref: ${{ inputs.ci_head_sha }}
           persist-credentials: false
 
       - name: Check out the verified CI commit
@@ -582,8 +586,7 @@ jobs:
         run: |
           set -euo pipefail
           [[ "${CI_HEAD_SHA}" =~ ^[0-9a-f]{40}$ ]] || { echo "Invalid ci_head_sha." >&2; exit 1; }
-          git fetch --no-tags origin "${CI_HEAD_SHA}"
-          git checkout --detach "${CI_HEAD_SHA}"
+          [[ "$(git rev-parse HEAD)" == "${CI_HEAD_SHA}" ]] || { echo "Verified CI checkout mismatch." >&2; exit 1; }
 
       - name: Verify tag matches app version
         if: startsWith(github.ref, 'refs/tags/v')
@@ -852,36 +855,38 @@ jobs:
             exit 1
           fi
 
-          # Read-before-create GHCR registry tag: idempotent no-op on exact digest match, fail closed on mismatch or unexpected error.
-          ghcr_tag_exists="false"
-          img_err_file="$(mktemp)"
-          img_code=0
-          img_out="$(docker buildx imagetools inspect "${IMAGE_NAME}:${RELEASE_TAG}" --format '{{json .Manifest.Digest}}' 2>"${img_err_file}")" || img_code=$?
-          img_err="$(cat "${img_err_file}")"
-          rm -f "${img_err_file}"
-          if (( img_code == 0 )); then
-            existing_digest="$(printf '%s' "${img_out}" | tr -d '"[:space:]')"
-            if [[ ! "${existing_digest}" =~ ^sha256:[0-9a-f]{64}$ ]]; then
-              echo "::error::Unexpected registry digest for ${IMAGE_NAME}:${RELEASE_TAG}: ${img_out}" >&2
+          registry_tag="${IMAGE_NAME}:${RELEASE_TAG}"
+          inspect_registry_tag() {
+            local phase="$1" img_err_file img_code=0 img_out img_err
+            local digest_pattern='^"(sha256:[0-9a-f]{64})"$'
+            img_err_file="$(mktemp)"
+            img_out="$(docker buildx imagetools inspect "${registry_tag}" --format '{{json .Manifest.Digest}}' 2>"${img_err_file}")" || img_code=$?
+            img_err="$(cat "${img_err_file}")"
+            rm -f "${img_err_file}"
+            if (( img_code != 0 )) || [[ -n "${img_err}" ]]; then
+              # Formatted inspect also fetches content after resolution. Only the
+              # resolver's exact missing-reference error proves this tag is absent.
+              if [[ "${phase}" == preflight && "${img_code}" == 1 && -z "${img_out}" &&
+                    "${img_err}" == "ERROR: ${registry_tag}: not found" ]]; then
+                ghcr_tag_exists=false
+                return 0
+              fi
+              echo "::error::Could not inspect registry tag ${registry_tag} (docker exit ${img_code})." >&2
+              printf '%s\n' "${img_err}" "${img_out}" >&2
               exit 1
             fi
-            if [[ "${existing_digest}" != "${DIGEST}" ]]; then
-              echo "::error::Existing registry tag ${IMAGE_NAME}:${RELEASE_TAG} points to ${existing_digest}, expected ${DIGEST}." >&2
+            if [[ ! "${img_out}" =~ ${digest_pattern} ]]; then
+              echo "::error::Unexpected registry digest for ${registry_tag}." >&2
               exit 1
             fi
-            ghcr_tag_exists="true"
-            echo "Registry tag ${IMAGE_NAME}:${RELEASE_TAG} already points to ${DIGEST}."
-          else
-            img_diag="${img_err}${img_out}"
-            img_diag_lc="$(printf '%s' "${img_diag}" | tr '[:upper:]' '[:lower:]')"
-            if [[ "${img_diag_lc}" != *"unauthorized"* && "${img_diag_lc}" != *"denied"* && ( "${img_diag_lc}" == *"not found"* || "${img_diag_lc}" == *"manifest unknown"* || "${img_diag_lc}" == *"manifest_unknown"* ) ]]; then
-              ghcr_tag_exists="false"
-            else
-              echo "::error::Could not inspect registry tag ${IMAGE_NAME}:${RELEASE_TAG} (docker exit ${img_code})." >&2
-              printf '%s\n' "${img_diag}" >&2
+            if [[ "${BASH_REMATCH[1]}" != "${DIGEST}" ]]; then
+              echo "::error::Existing registry tag ${registry_tag} points to ${BASH_REMATCH[1]}, expected ${DIGEST}." >&2
               exit 1
             fi
-          fi
+            ghcr_tag_exists=true
+            echo "Registry tag ${registry_tag} points to ${DIGEST}."
+          }
+          inspect_registry_tag preflight
 
           # Both pre-flight checks passed; create missing Git tag first, then GHCR registry tag.
           if [[ "${git_tag_exists}" != "true" ]]; then
@@ -899,8 +904,9 @@ jobs:
           fi
 
           if [[ "${ghcr_tag_exists}" != "true" ]]; then
-            docker buildx imagetools create --tag "${IMAGE_NAME}:${RELEASE_TAG}" "${IMAGE_NAME}@${DIGEST}"
-            echo "Tagged ${IMAGE_NAME}:${RELEASE_TAG} -> ${DIGEST}."
+            # Buildx otherwise wraps a single manifest in an index, changing its digest.
+            docker buildx imagetools create --prefer-index=false --tag "${registry_tag}" "${IMAGE_NAME}@${DIGEST}"
+            inspect_registry_tag readback
           fi
 
           # Create the GitHub Release idempotently (fail closed on unexpected API errors).
@@ -1146,6 +1152,8 @@ jobs:
         with:
           ref: ${{ needs.plan-release.outputs.checkout_sha }}
           fetch-depth: 0
+          sparse-checkout-cone-mode: false
+          sparse-checkout: *release-helpers
           persist-credentials: false
 
       - name: Compute verified LKGR record
@@ -1308,30 +1316,29 @@ jobs:
               print("")
           PY
           )"
-            if [[ -n "${live_sha}" ]] && ! git merge-base --is-ancestor "${live_sha}" "${COMMIT_SHA}"; then
-              echo "Skipping SHIFTEZ_LKGR_STATE update: live LKGR commit (${live_sha}) is not an ancestor of ${COMMIT_SHA}."
+            if [[ -z "${live_sha}" ]] || ! git merge-base --is-ancestor "${live_sha}" "${COMMIT_SHA}"; then
+              echo "::warning::Preserving LKGR because live commit ancestry could not be verified."
               exit 0
             fi
+            method=PATCH
+            path=variables/SHIFTEZ_LKGR_STATE
+          elif [[ "${live_status}" == "404" ]]; then
+            # Create only. A missing read must never authorize overwriting an existing pointer.
+            method=POST
+            path=variables
+          else
+            echo "::warning::Preserving LKGR because its live record could not be read."
+            exit 0
           fi
 
           payload="$(python3 -c 'import json, pathlib; print(json.dumps({"name": "SHIFTEZ_LKGR_STATE", "value": pathlib.Path("lkgr-state.json").read_text(encoding="utf-8").strip()}))')"
           status="$(curl -sS -o /dev/null -w '%{http_code}' \
-            -X PATCH \
+            -X "${method}" \
             -H "Accept: application/vnd.github+json" \
             -H "Authorization: Bearer ${LKGR_VAR_TOKEN}" \
             -H "X-GitHub-Api-Version: 2022-11-28" \
             -d "${payload}" \
-            "https://api.github.com/repos/${GH_REPO}/actions/variables/SHIFTEZ_LKGR_STATE" || true)"
-          if [[ "${status}" == "404" ]]; then
-            status="$(curl -sS -o /dev/null -w '%{http_code}' \
-              -X POST \
-              -H "Accept: application/vnd.github+json" \
-              -H "Authorization: Bearer ${LKGR_VAR_TOKEN}" \
-              -H "X-GitHub-Api-Version: 2022-11-28" \
-              -d "${payload}" \
-              "https://api.github.com/repos/${GH_REPO}/actions/variables" || true)"
-          fi
-
+            "https://api.github.com/repos/${GH_REPO}/actions/${path}" || true)"
           if [[ "${status}" == "201" || "${status}" == "204" ]]; then
             echo "Updated repository variable SHIFTEZ_LKGR_STATE (HTTP ${status})."
           else

@@ -600,7 +600,7 @@ def test_meaningful_controls_and_icons_do_not_fade_below_contrast_with_opacity()
         '.rl-fill',
         '.toast .toast-close',
         '.export-preset::after',
-        '.tl-rail::before',
+        '.tl-bar.tl-rail::before',
         '.rb-stripe i',
     )
     failures: list[str] = []

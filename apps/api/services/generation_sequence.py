@@ -10,7 +10,7 @@ from apps.api import live, models as m
 from apps.api.auth import Actor, current_roles, require_role
 from apps.api.db import transaction
 from apps.api.errors import Problem, require
-from apps.api.snapshots import context_draft_hint, context_draft_hints, currency_match, preparation_stamp, snapshot_hash
+from apps.api.snapshots import context_draft_hints, currency_match, preparation_stamp, snapshot_hash
 from packages.contracts import schemas as s
 from packages.domain.generation_outcome import generation_outcome, solver_status
 from packages.domain.solver_control import SolverControl
@@ -68,11 +68,49 @@ def sequence_actor(db, sequence):
     return actor
 
 
-def check_previous(db, workspace, binding):
-    if binding is not None and (previous := binding['previous']) is not None:
-        current = context_draft_hint(db, workspace).get('context_draft') or {}
-        require(current.get('id') == previous['id'] and current.get('content_revision') == previous['content_revision'],
-                'STALE_INPUTS', 'The applied earlier draft changed before this step finished', 409)
+def step_receipts(department_id, requested_by):
+    R = m.CommandReceipt
+    receipt = R.result['reconciliation']
+    return select(R.key, receipt['status'].as_string().label('apply_status'),
+                  receipt['applied_content_revision'].as_integer().label('revision')).where(
+        R.actor_id == requested_by, R.department_id == department_id, R.command_kind == 'generation.apply')
+
+
+def context_revision(dependencies, workspace_id):
+    context = dependencies.get(workspace_id, {}).get('context_draft') or {}
+    return context.get('id'), context.get('content_revision')
+
+
+def applied_steps(db, department_id, requested_by, binding):
+    """Recover the ordered prefix even for jobs frozen with only their immediate predecessor."""
+    R, W = m.CommandReceipt, m.Workspace
+    keys = [step_key(binding['id'], i) for i in range(binding['step_index'])]
+    query = step_receipts(department_id, requested_by).add_columns(
+        W.id, W.department_id, W.starts_on, W.status, W.context_draft_id
+    ).join_from(R, W, W.id == R.result['workspace']['id'].as_string()).where(
+        W.department_id == department_id, R.result['sequence_id'].as_string() == binding['id'],
+        or_(R.private_owner_id.is_(None), R.private_owner_id == requested_by))
+    rows = {row.key: row for batch in chunks(keys) for row in db.execute(query.where(R.key.in_(batch)))}
+    require(len(rows) == len(keys) and all(row.apply_status == 'applied' and row.revision is not None
+                                          for row in rows.values()),
+            'STALE_INPUTS', 'The earlier scheduling steps could not be verified', 409)
+    return [rows[key] for key in keys]
+
+
+def check_previous(db, workspace, binding, requested_by):
+    if binding is None or binding['step_index'] == 0:
+        return
+    stale = 'The applied earlier draft changed before this step finished'
+    previous = binding['previous']
+    require(previous is not None, 'STALE_INPUTS', stale, 409)
+    pinned = previous['id'], previous['content_revision']
+    applied = applied_steps(db, workspace.department_id, requested_by, binding) if binding['step_index'] > 1 else []
+    successors = [*applied[1:], workspace]
+    dependencies = context_draft_hints(db, successors)
+    require(context_revision(dependencies, workspace.id) == pinned, 'STALE_INPUTS', stale, 409)
+    if applied:
+        for earlier, later in zip(applied, successors, strict=True):
+            require(context_revision(dependencies, later.id) == (earlier.id, earlier.revision), 'STALE_INPUTS', stale, 409)
 
 
 def step_request(step):
@@ -111,6 +149,7 @@ def start(db, actor, command, settings):
     payload = value.model_dump(mode='json', exclude={'reason'}, exclude_unset=True)
     if db.info.get('private_workspace_ids'):
         payload['private'] = True
+    jobs.require_job_admission(db, actor, KIND)
     sequence = m.Job(department_id=actor.department_id, workspace_id=workspaces[0].id,
                      requested_by=actor.identity_id, kind=KIND, input_snapshot=payload,
                      input_fingerprint=snapshot_hash(payload))
@@ -153,7 +192,7 @@ class StepCheck:
                 'SEQUENCE_LEASE_LOST', 'This scheduling step is no longer current', 409)
         spec = sequence.input_snapshot['steps'][index]
         workspace = draft(db, actor, spec['workspace_id'], spec['expected_revision'])
-        check_previous(db, workspace, self.binding)
+        check_previous(db, workspace, self.binding, sequence.requested_by)
         if self.continuation is not None:
             later = self.continuation
             draft(db, actor, later.later_workspace_id, later.later_revision)
@@ -263,7 +302,7 @@ def run_step(engine, claim, settings, worker_id, cancelled):
         require(binding is not None and (binding['id'], binding['step_index']) == (sequence.id, index),
                 'JOB_STATE', 'The generation job is missing its sequence binding', 409)
         workspace = draft(db, actor, job.workspace_id, current['expected_revision'])
-        check_previous(db, workspace, binding)
+        check_previous(db, workspace, binding, sequence.requested_by)
         check = StepCheck(job.id, job.revision, binding, preparation_stamp(db, workspace))
         if damaged_generation_result(job.result):
             return StepOutcome('stale', 'STALE_SCHEDULER', 'The active scheduling result cannot be verified', check)
@@ -387,12 +426,9 @@ def read(db, actor, sequence_id):
     state = sequence.result
     keys = [step_key(sequence.id, index) for index in range(state['step_index'] + 1)]
     R = m.CommandReceipt
-    receipt = R.result['reconciliation']
-    receipts = {row.key: row[1:] for batch in chunks(keys) for row in db.execute(
-        select(R.key, R.id, R.result['sequence_job_id'].as_string(), receipt['status'].as_string(),
-               receipt['applied_content_revision'].as_integer(), receipt['allocation_quality']).where(
-            R.actor_id == sequence.requested_by, R.department_id == actor.department_id,
-            R.command_kind == 'generation.apply', R.key.in_(batch)))}
+    query = step_receipts(actor.department_id, sequence.requested_by).add_columns(
+        R.id, R.result['sequence_job_id'].as_string(), R.result['reconciliation']['allocation_quality'])
+    receipts = {row.key: row[1:] for batch in chunks(keys) for row in db.execute(query.where(R.key.in_(batch)))}
     steps = []
     dependencies = context_draft_hints(db, list(workspaces.values()))
     previous, stale = None, False
@@ -400,9 +436,8 @@ def read(db, actor, sequence_id):
         workspace_id = spec['workspace_id']
         value = {'workspace_id': workspace_id, 'expected_revision': spec['expected_revision']}
         if index < len(keys) and keys[index] in receipts:
-            receipt_id, job_id, status, revision, allocation_quality = receipts[keys[index]]
-            context = dependencies.get(workspace_id, {}).get('context_draft') or {}
-            stale = stale or (previous is not None and (context.get('id'), context.get('content_revision')) != previous)
+            status, revision, receipt_id, job_id, allocation_quality = receipts[keys[index]]
+            stale = stale or (previous is not None and context_revision(dependencies, workspace_id) != previous)
             value.update(job_id=job_id, apply_receipt_id=receipt_id, saved_content_revision=revision,
                          status=status, continuation_stale=stale)
             if allocation_quality is not None:

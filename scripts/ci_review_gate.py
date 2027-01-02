@@ -29,9 +29,12 @@ CRITICAL_PATHS = (
     # CI and deploy security
     "scripts/check_tenancy.py",
     "scripts/ci_lkgr_revert.py",
+    "scripts/ci_pr_python.py",
+    "scripts/ci_retry.py",
     "scripts/ci_review_gate.py",
     "scripts/ci_select_tests.py",
     "scripts/ci_shard_tests.py",
+    "scripts/ci_static.py",
     "scripts/ci_tailscale_oidc.py",
     "scripts/deploy_digest.sh",
     # Sign-in, sessions, command authority, secrets and the database boundary
@@ -110,8 +113,8 @@ CRITICAL_PATHS = (
 REVIEWERS = {"OWNER", "MEMBER", "COLLABORATOR"}
 WRITERS = {"admin", "maintain", "write"}
 LOGIN = re.compile(r"[a-z0-9][a-z0-9_-]*")
-ISSUE_REFERENCE = re.compile(r"(?i)\b(?:closes|fixes|resolves|refs)[^\S\r\n]+#[1-9]\d*\b")
-NO_ISSUE = re.compile(r"(?i)\bno issue:[^\S\r\n]*\S+")
+ISSUE_REFERENCE = re.compile(r"(?i)\b(?:closes|fixes|resolves|refs)[ \t]+#[1-9][0-9]*\b")
+NO_ISSUE = re.compile(r"(?i)\bno issue:[ \t]*(?!<reason>)\S")
 BOT_AUTHORS = {"dependabot[bot]", "renovate[bot]", "github-actions[bot]"}
 # The verdict must be a line of its own, so prose that quotes one never counts.
 VERDICT = re.compile(r"(?m)^[^\S\n]*[*`]*VERDICT:[^\S\n]*GO[^\S\n]*\(?([0-9a-fA-F]{7,40})\)?[*`]*[^\S\n]*$")
@@ -253,30 +256,36 @@ def check(environment):
     root = repository_url(environment, repo)
 
     files = pages(f"{root}/pulls/{number}/files?per_page=100", token)
-    issue, _ = request(f"{root}/issues/{number}", token)
-    if not isinstance(issue, dict) or not isinstance(issue.get("labels"), list):
+    pull, _ = request(f"{root}/pulls/{number}", token)
+    if not isinstance(pull, dict) or not isinstance(pull.get("labels"), list):
         raise GateError("GitHub returned malformed pull request metadata")
-    if not all(isinstance(label, dict) and isinstance(label.get("name"), str) for label in issue["labels"]):
+    if not all(isinstance(label, dict) and isinstance(label.get("name"), str) for label in pull["labels"]):
         raise GateError("GitHub returned malformed pull request labels")
-    user = issue.get("user")
+    head = pull.get("head")
+    if not isinstance(head, dict) or head.get("sha") != head_sha:
+        raise GateError("GitHub did not return the expected pull request head")
+    changed = pull.get("changed_files")
+    if type(changed) is not int or changed < 1 or len(files) != min(changed, FILES_LIMIT):
+        raise GateError("GitHub did not return the expected number of changed files")
+    user = pull.get("user")
     author = user.get("login") if isinstance(user, dict) else None
     is_bot = isinstance(author, str) and author.lower() in BOT_AUTHORS
-    body = issue.get("body")
+    body = pull.get("body")
     if body is None:
         body = ""
     elif not isinstance(body, str):
         raise GateError("GitHub returned malformed pull request body")
-    body = re.sub(r"<!--.*?-->", "", body, flags=re.DOTALL)
+    body = re.sub(r"<!--.*?(?:-->|\Z)", "", body, flags=re.DOTALL)
     metadata_missing = []
     if not is_bot:
         if not (ISSUE_REFERENCE.search(body) or NO_ISSUE.search(body)):
             metadata_missing.append("PR body must include `Closes #N`, `Fixes #N`, `Resolves #N`, `Refs #N`, or `No issue: <reason>`")
         if not any(label["name"].startswith("kind:") and bool(label["name"][len("kind:"):].strip())
-                   for label in issue["labels"]):
+                   for label in pull["labels"]):
             metadata_missing.append("PR labels must include a non-empty `kind:*` label")
 
     reasons = [f"`{name}`" for name in critical_files(files)]
-    if any(label["name"] == LABEL for label in issue["labels"]):
+    if any(label["name"] == LABEL for label in pull["labels"]):
         reasons.append(f"label `{LABEL}`")
     if len(files) >= FILES_LIMIT:
         reasons.append(f"{FILES_LIMIT} or more changed files, more than GitHub lists")

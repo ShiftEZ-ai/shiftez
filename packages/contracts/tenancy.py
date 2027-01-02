@@ -208,7 +208,7 @@ TABLES = {
     "policy_exceptions": Table(DEPARTMENT),
     "policy_seed_lines": Table(DEPARTMENT, "line"),
     "programme_calendar_entries": Table(DEPARTMENT),
-    "programme_memberships": Table(DEPARTMENT),
+    "programme_memberships": Table(DEPARTMENT, "training_years"),
     "programmes": Table(DEPARTMENT),
     "publication_change_lists": Table(DEPARTMENT, "changes"),
     "publication_people": Table(via("publication_id", "publications")),
@@ -281,7 +281,7 @@ TABLES = {
     "workspace_merge_proposals": Table(DEPARTMENT, "payload"),
     "workspace_read_projections": Table(WORKSPACE, "value"),
     "workspaces": Table(DEPARTMENT,
-        "validation review_snapshot target_overrides rule_adjustments input_entries accepted_issues "
+        "validation review_snapshot target_overrides rule_adjustments input_entries series_selection accepted_issues "
         "archive_state return_note"),
 }
 
@@ -313,6 +313,7 @@ FORMATS_BY_WRITER = {
     "contracts/schemas:BRANDING_IMAGE_FORMATS": platform("Installation artwork"),
     "contracts/schemas:DIAGNOSTICS_EXPORT_FORMATS": scoped("workspaces"),
     "api/services/branding:IMAGE_FORMATS": platform("Installation artwork"),
+    "api/services/continuity_workbook:_FORMAT": scoped("publications"),
     "domain/input_manifest:FORMAT": scoped("workspaces"),
     "domain/solver_resume:PREPARATION_FORMAT": scoped("jobs"),
     "api/identity_store:_locked:open": platform("Account file lock"),
@@ -384,9 +385,10 @@ CACHES = {
         _observation_neutral_content
         _planning_group_authority_contexts _preparation_parents _prepared_external_schedule
         _request_authority _request_parents _request_workspace_criteria _snapshot_department_ids
-        _snapshot_input_revisions _verified_baselines _verified_baseline_state announcement_recipient_contexts anonymised_records
+        _snapshot_input_revisions _tx_dept_revisions _verified_baselines _verified_baseline_state
+        announcement_recipient_contexts anonymised_records
         bulk_department_people bulk_relationship_references bulk_staged_authorized bulk_settings_limits bulk_selection_organisation bulk_selection_today condition_contexts
-        condition_viewer_facts former_staff default_rotas event_recipient_contexts read_projection_inputs read_snapshots
+        condition_viewer_facts former_staff default_rotas event_recipient_contexts event_recipient_facts read_projection_inputs read_snapshots
         write_domain_snapshots
     """, scoped("departments")),
     **_names("web/src/app", "publishedCache scheduleCache baselineDriftCache academicCache fixCache",
@@ -441,7 +443,7 @@ CACHES = {
     "worker/organisation_faults:_RESTING": platform("Worker retry times by organisation"),
     "worker/organisation_faults:_FULL": platform("Worker retry times by organisation"),
     **_names("worker/organisation_faults", "_DATABASE_FAULTS _LOGGED", platform("Operational fault state")),
-    **_names("worker/main", "_cover_look_ended _payment_lookup_ended _published_limit_notices_progress",
+    **_names("worker/main", "_cover_look_ended _notices_waiting _payment_lookup_ended _published_limit_notices_progress",
              platform("Worker turn among organisations")),
     "worker/unsent:_WAITING": scoped("outbox"),
     "worker/email_delivery:_ACCEPTED": scoped("outbox"),
@@ -453,7 +455,7 @@ CACHES = {
     "api/db:_deadline_connection": platform("Database deadline state"),
     **_names("api/schema", "supported_revision earlier_schema", platform("Schema head")),
     **_names("api/services/catalogue", "_referencing_tables _json_reference_columns", platform("Schema references")),
-    **_names("api/serialization", "_RECORD_PLAN _SHIFT_LINK_PLAN", platform("SQLAlchemy column projection metadata")),
+    **_names("api/serialization", "_RECORD_PLAN _SHIFT_LINK_PLAN _record_projection", platform("SQLAlchemy column projection metadata")),
     "api/serialization:_WORKSPACE_JSON_CACHE": scoped("workspaces"),
     "api/workspace_baselines:_review_adapter": platform("Validation adapter"),
     "api/workspace_baselines:_VERIFIED_BASELINES": scoped("workspaces"),

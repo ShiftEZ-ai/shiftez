@@ -9,9 +9,13 @@ Repeated single-session saves on Week and Month schedules must:
 import pytest
 from playwright.sync_api import expect
 
+from scripts.golden_department import day
+
 from .heap_paths import detached_paths, snapshot
-from .test_browser import browser, live_server, sign_in  # noqa: F401
+from .synthetic_departments import seed_synthetic
+from .test_browser import PAGE_LOAD_MS, browser, live_server, reads_settled, sign_in  # noqa: F401
 from .test_browser_check_status_next_editor import FIRST, choose, drawn, month, open_editor, save
+from .test_browser_schedule import at, checked
 
 pytestmark = pytest.mark.browser
 
@@ -41,7 +45,8 @@ def test_repeated_saves_patch_in_place_without_dom_or_listener_growth(browser, l
             if p['person_id'] == trainee
         )
 
-        page.locator(drawn(shift)).first.wait_for(timeout=30000)
+        # Not wait_for: Playwright then keeps a handle to the element, and so the whole grid it was drawn in.
+        expect(page.locator(drawn(shift)).first).to_be_visible(timeout=30000)
 
         # Open the first editor so the one-time window-draft -> whole-draft load settles before we capture DOM refs.
         first_box = open_editor(page, targets[0])
@@ -108,12 +113,12 @@ def test_repeated_saves_patch_in_place_without_dom_or_listener_growth(browser, l
         # Clear test handles so heap snapshot reflects only app-held retainers.
         page.evaluate('() => { window.__viewRef = null; window.__siblingRef = null; }')
         after = gc_metrics(20000)
-        paths = detached_paths(snapshot(cdp))
+        paths = detached_paths(snapshot(cdp), top=None)  # every path: a leak can be far from the biggest
         leaked_retainers = [
             p for p, _ in paths['holders']
             if 'wg-pbody' in p or 'wg-bench' in p or 'wk-panel' in p or 'PointerEvent' in p
         ]
-        assert leaked_retainers == [], f'Detached bench/panel/PointerEvent retainers leaked: {leaked_retainers}'
+        assert leaked_retainers == [], f'Detached bench/panel/PointerEvent retainers leaked ({len(leaked_retainers)} paths): {leaked_retainers[:4]}'
         # Listener count stays bounded (on main, repeated saves + detached grids grew listeners by >550 across 4 saves).
         assert after['listeners'] - base['listeners'] < 350, (
             f'Excessive post-GC listener growth across 4 saves: base={base} after={after}'
@@ -127,7 +132,6 @@ def test_consecutive_bench_assigns_across_everyone_and_name_collision_patch_in_p
     """Three consecutive click-assign edits through .wg-bench—including clicking 'Everyone' between edits and
     assigning a person whose surname disambiguates an untouched shift—must stay on the in-place DOM patch path."""
     import re
-    from .test_browser_schedule import at, checked
 
     a, b, _ = h.seed['people']
     # Create a pair with matching first initial + surname so assigning the second triggers short-name disambiguation
@@ -228,5 +232,86 @@ def test_consecutive_bench_assigns_across_everyone_and_name_collision_patch_in_p
                 expect(bench.get_by_text(re.compile(r'^People$'))).to_be_visible(timeout=15000)
             elif everyone.count() > 0 and everyone.first.is_visible():
                 everyone.first.click()
+    finally:
+        context.close()
+
+
+# Observe the mounted Week's own two-phase patch. Clocked virtualizes performance.now(), but
+# PerformanceMark reads Chromium's clock. Neither interval spans the async gap between calls.
+MEASURE_WEEK_PATCH = """async ([shift, sibling]) => {
+  const {getSchedulePatcher, registerSchedulePatcher} = await window.importBundle('schedule_patch.js');
+  const view = document.querySelector('#schedule-view'), root = view.querySelector(':scope > .wk');
+  const patch = getSchedulePatcher(root);
+  if (!patch) throw new Error('No live Week patcher');
+  const cell = id => root.querySelector(`.wk-cell[data-session~="${id}"]`);
+  const gap = id => cell(id)?.querySelector(`.pchip.gap[data-shift="${id}"]`);
+  const edited = cell(shift), untouched = cell(sibling), otherGap = gap(sibling);
+  if (!gap(shift) || !otherGap || edited === untouched) throw new Error('Expected two separate open sessions');
+  const assignment = () => cell(shift)?.querySelector(`.pchip[data-shift="${shift}"][data-assignment]`);
+  const now = () => new PerformanceMark('week-patch').startTime;
+  let sample = null;
+  registerSchedulePatcher(root, input => {
+    if (!input.dryRun || !input.planOut || sample) return patch(input);
+    const start = now();
+    const prepared = patch(input);
+    const prepareMs = now() - start;
+    const commit = input.planOut.commit;
+    if (prepared && commit) input.planOut.commit = () => {
+      // Ignore unrelated patches and the optimistic pill, which has no assignment ID.
+      const pending = !assignment();
+      const begin = now();
+      const applied = commit();
+      const commitMs = now() - begin;
+      const chip = assignment();
+      if (applied && pending && chip) sample = {
+        prepareMs, commitMs, assignment: chip.dataset.assignment, person: chip.dataset.person,
+      };
+      return applied;
+    };
+    return prepared;
+  });
+  return () => ({
+    sample,
+    sameView: view === document.querySelector('#schedule-view') && root === view.querySelector(':scope > .wk'),
+    sameSibling: untouched.isConnected && cell(sibling) === untouched && gap(sibling) === otherGap,
+  });
+}"""
+
+
+@pytest.mark.wall_benchmark
+@pytest.mark.parametrize('size', ['s', 'm', 'l'])
+def test_golden_clinic_week_patch(browser, live_server, h, record_property, size):
+    """One real assignment per size. Report synchronous grid work only, excluding response handling and paint."""
+    clinic = seed_synthetic(h, size, 'clinic', seed=0)
+    draft = checked(h, clinic.receipt['workspace'])
+    sessions = clinic.sessions()
+    assert len(sessions) == clinic.spec['session_count']
+    shift, sibling = (sessions['clinic-0-mid', day(offset)]['id'] for offset in (3, 2))
+    context, page = sign_in(browser, live_server, 'coordinator', todays_look=False,
+                            route=f"schedule/week/{day(3)}?edit={draft['id']}&look=new")
+    try:
+        grid = page.locator('#schedule-view .wk-grid')
+        grid.locator(f'.pchip.gap[data-shift="{shift}"]').first.click(timeout=PAGE_LOAD_MS)
+        put = page.locator('.wg-bench .wg-pbody:not([aria-busy=true]) button.wg-put[aria-label^="Put "]').first
+        expect(put).to_be_visible(timeout=PAGE_LOAD_MS)
+        # Opening the tray can replace the initial window with the whole draft.
+        reads_settled(page)
+        person = put.evaluate("b => b.closest('[data-bench-person]').dataset.benchPerson")
+        read = page.evaluate_handle(MEASURE_WEEK_PATCH, [shift, sibling])
+        put.click()
+        chip = grid.locator(f'.pchip[data-shift="{shift}"][data-person="{person}"][data-assignment]')
+        expect(chip).to_be_visible(timeout=PAGE_LOAD_MS)
+        reads_settled(page)
+        result = read.evaluate('read => read()')
+        assert result['sameView'] and result['sameSibling'], result
+        sample = result['sample']
+        assert sample and sample['person'] == person, result
+        saved = next(s for s in h.detail(draft)['shifts'] if s['id'] == shift)
+        assert [(p['person_id'], p['id']) for p in saved['participants']] == [(person, sample['assignment'])]
+        expect(chip).to_have_attribute('data-assignment', sample['assignment'])
+        assert sample['prepareMs'] >= 0 and sample['commitMs'] >= 0, sample
+        record_property('sessions', len(sessions))
+        record_property('week_patch_prepare_ms', sample['prepareMs'])
+        record_property('week_patch_commit_ms', sample['commitMs'])
     finally:
         context.close()

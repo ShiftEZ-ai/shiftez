@@ -808,6 +808,7 @@ def return_to_recovery(page, events):
     }""", events)
 
 
+@pytest.mark.full_browser  # The mocked redirect to the provider fails once; only the whole browser then loads the page again by itself.
 @pytest.mark.parametrize("method", ["password", "provider", "provider-department", "focus"])
 @pytest.mark.parametrize("account", ["same", "different"])
 def test_session_recovery_keeps_edits_only_for_the_same_account(browser, live_server, h, method, account):

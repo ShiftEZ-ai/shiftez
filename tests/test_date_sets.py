@@ -417,3 +417,48 @@ def test_copy_rejects_nonexistent_leap_day_and_uses_explicit_target_name():
     with pytest.raises(ValueError, match='160 characters'):
         copy_set_to_next_year(value, 2025)
     assert copy_set_to_next_year(value, 2025, name='Next year')['name'] == 'Next year'
+
+
+def test_cancel_one_of_two_hijri_occurrences_in_a_gregorian_year():
+    annual = entry(name='Ramadan', first_day='1446-09-01', last_day='1446-09-01', last_day_of_month=True)
+    before = resolve_date_sets(data(annual), '2029-01-01', '2031-12-31')
+    assert [row['year'] for row in before] == [1450, 1451, 1452, 1453]
+    cancelled = {**annual, 'overrides': [{'year': 1452, 'cancelled': True}]}
+    validate_entry(cancelled)
+    assert resolve_date_sets(data(cancelled), '2029-01-01', '2031-12-31') == [
+        row for row in before if row['year'] != 1452]
+
+
+def test_cancel_cross_year_span_keeps_other_entries_and_opening_rules():
+    from packages.domain.resources import date_set_rule
+
+    annual = entry(id='break', name='Break', repeat='yearly_gregorian',
+                   first_day='2025-12-30', last_day='2026-01-02')
+    other = entry(id='other', name='Other', repeat='once', first_day='2027-01-01', last_day='2027-01-01')
+    source = data(annual, other)
+    original = resolve_date_sets(source, '2025-12-30', '2028-01-02')
+    closed = {'date_set_id': 'holidays', 'entry_names': ['Break'], 'windows': []}
+    fallback = {'date_set_id': 'holidays', 'windows': [{'start_time': '09:00', 'end_time': '12:00'}]}
+    calendar = {'definition': {'date_set_rules': [closed, fallback]}}
+    day = date(2027, 1, 1)
+    assert date_set_rule(calendar, day, data=source) == closed
+    annual['overrides'] = [{'year': 2026, 'cancelled': True}]
+    source['_date_set_cache'] = prepare_date_sets(source, '2026-12-30', '2027-01-02')
+    assert resolve_date_sets(source, '2025-12-30', '2028-01-02') == [
+        row for row in original if (row['entry_id'], row['year']) != ('break', 2026)]
+    assert date_set_rule(calendar, day, data=source) == fallback
+    assert date_set_rule(calendar, date(2027, 1, 2), data=source) is None
+    assert [row['entry_id'] for row in date_set_markers(source, day)] == ['other']
+    assert not on_date_set(source, 'holidays', day, ['Break'])
+    assert on_date_set(source, 'holidays', day)
+    assert not on_date_set(source, 'holidays', '2026-12-30')
+
+
+def test_cancel_imported_year_keeps_onset_and_duration():
+    annual = parse_import(ical('SUMMARY:Two days', 'DTSTART;VALUE=DATE:20250228',
+                               'DTEND;VALUE=DATE:20250302', 'RRULE:FREQ=YEARLY'), 'ical')[0]
+    annual['overrides'] = [{'year': 2027, 'cancelled': True}]
+    validate_entry(annual)
+    assert [(row['first_day'], row['last_day']) for row in
+            resolve_date_sets(data(annual), '2024-01-01', '2028-12-31')] == [
+        ('2025-02-28', '2025-03-01'), ('2026-02-28', '2026-03-01'), ('2028-02-28', '2028-02-29')]

@@ -194,9 +194,14 @@ def test_feedback_from_a_support_page_left_in_another_tab_is_not_saved(inside):
     page = client.get("/api/me").headers["x-session-id"]
     adopt(client, client.post(OURS + "/leave"))
     own = client.get("/api/me").headers["x-session-id"]
-    send = lambda session: client.post("/api/feedback", json={"kind": "problem", "message": "Synthetic", "route": "#home"},
-                                       headers={"x-session-id": session, "idempotency-key": "feedback-from-" + session})
-    saved = lambda: client.get("/api/feedback").json()["total"]
+
+    def send(session):
+        return client.post("/api/feedback", json={"kind": "problem", "message": "Synthetic", "route": "#home"},
+                           headers={"x-session-id": session, "idempotency-key": "feedback-from-" + session})
+
+    def saved():
+        return client.get("/api/feedback").json()["total"]
+
     before = saved()
     assert page != own and code(send(page), 401) == "SESSION_EXPIRED" and saved() == before
     assert send(own).status_code == 200 and saved() == before + 1

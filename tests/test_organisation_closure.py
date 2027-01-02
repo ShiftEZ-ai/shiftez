@@ -82,6 +82,8 @@ def test_snapshot_omits_oauth_flows_and_nested_secrets_without_changing_purge_sc
 
 def test_disabled_closure_does_no_io_even_from_direct_helpers():
     engine, now, org = object(), m.now(), m.uid()
+    assert not organisation_closure.purge_due(engine)
+    assert not organisation_closure.purge_due(engine, one=True)
     assert not purge_one(engine, organisation_id=org)
     assert not organisation_closure._expire_retained(engine, org, now=now)
     with pytest.raises(PurgeIncomplete):
@@ -151,7 +153,16 @@ def test_disabled_posts_preserve_export_and_allow_authorised_cancellation(h, bra
         assert list(db.scalars(events)) == ['cancelled']
 
 
-def test_closure_requires_export_can_be_cancelled_and_purges_only_one_tenant(h, cleared):
+def _allow_retained(monkeypatch):
+    def guard(db, tenant, closure_id, digest):
+        assert db.info['rota_organisation_id'] == tenant
+        assert closure_id and digest
+        return True
+
+    monkeypatch.setattr(organisation_closure, '_retained_guard', lambda: guard)
+
+
+def test_closure_requires_export_can_be_cancelled_and_purges_only_one_tenant(h, cleared, monkeypatch):
     grant_branding_editor(h)
     client = h.client('admin')
     request = {'confirmation': True, 'reason': 'Synthetic organisation closure test'}
@@ -170,6 +181,9 @@ def test_closure_requires_export_can_be_cancelled_and_purges_only_one_tenant(h, 
     cancelled = client.post('/api/organisation/closure/cancel')
     assert cancelled.status_code == 200 and cancelled.json()['state'] == 'cancelled'
 
+    protected = client.post('/api/organisation/closure', json=request)
+    assert protected.status_code == 409 and protected.json()['error']['code'] == 'CLOSURE_EXPORT_PROTECTED'
+    _allow_retained(monkeypatch)
     _assert_blocked_purge(h, client, request)
 
 
@@ -338,7 +352,9 @@ def test_stale_export_refresh_then_purge_and_expiry(h, isolated_closure, cleared
         assert db.scalar(select(m.OrganisationClosureEvent.detail).where(
             m.OrganisationClosureEvent.organisation_id == org,
             m.OrganisationClosureEvent.action == 'blocked')) == {'reason': 'verified_export_stale'}
-        _, refreshed = organisation_closure.export(db, actor)
+        with monkeypatch.context() as refresh:
+            _allow_retained(refresh)
+            _, refreshed = organisation_closure.export(db, actor)
         assert b'changed' in refreshed
     assert purge_one(engine, organisation_id=org)
     later = m.now() + timedelta(days=31)
@@ -404,3 +420,32 @@ def test_unserialized_writer_refuses_purge(h, isolated_closure, cleared):
         assert db.get(m.OrganisationSettings, settings.id).values == {'example': 'in flight'}
         assert db.get(m.Organisation, org).closed_at is None
         assert db.scalar(select(m.OrganisationClosure.state).where(m.OrganisationClosure.organisation_id == org)) == 'blocked'
+
+
+def test_housekeeping_resumes_after_budget_and_cools_down(h, cleared, monkeypatch):
+    engine, visited = h.app.state.engine, []
+    with transaction(engine, write=True) as db:
+        db.add_all(m.Organisation(name='Synthetic') for _ in range(3))
+        db.flush()
+        expected = list(db.scalars(select(m.Organisation.id).order_by(m.Organisation.id)))
+    clock = [organisation_closure.time.monotonic()]
+    monkeypatch.setattr(organisation_closure, 'time', SimpleNamespace(monotonic=lambda: clock[0]))
+
+    def visit(_engine, *, organisation_id, now, deadline):
+        assert deadline > clock[0]
+        visited.append(organisation_id)
+        clock[0] += 1
+        return False
+
+    monkeypatch.setattr(organisation_closure, 'purge_one', visit)
+    monkeypatch.setattr(organisation_closure, '_expire_retained', lambda *a, **kw: False)
+    organisation_closure.purge_due(engine, budget_seconds=1)
+    assert visited == expected[:1]
+    organisation_closure.purge_due(engine, limit=2, budget_seconds=10)
+    assert visited == expected[:3]
+    organisation_closure.purge_due(engine, budget_seconds=10)
+    organisation_closure.purge_due(engine)
+    assert visited == expected
+    clock[0] += 600
+    organisation_closure.purge_due(engine, limit=1)
+    assert visited == expected + expected[:1]

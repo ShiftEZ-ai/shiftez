@@ -452,6 +452,8 @@ CACHES = {
              platform("Worker turn among organisations")),
     "worker/unsent:_WAITING": scoped("outbox"),
     "worker/email_delivery:_ACCEPTED": scoped("outbox"),
+    **_names("api/services/organisation_closure", "_scan_position _single_position",
+             platform("Worker turn among organisations")),
     "api/services/read_projection_warming:_last_warmed": platform("Worker turn among organisations"),
     **_names("api/db", "_live_relationship_options live_mentorship_clause", platform("Query structure")),
     "api/db:_quarantined": platform("Quarantined database connections"),

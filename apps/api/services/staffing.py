@@ -542,7 +542,7 @@ def _checkout_staffing_index(base_index, *, target_shift=None, share_ro_caches=F
 
 
 def _get_staffing_bundle(db, actor, workspace, *, precomputed_key=None, index_builder=None,
-                         allow_read_only_in_write_tx=False):
+                         allow_read_only_in_write_tx=False, cache_preview_base=True):
     """Return cached immutable draft snapshot + prebuilt people_index for consecutive staffing clicks."""
     key, event_meta = (precomputed_key if precomputed_key is not None
                        else _staffing_index_key(db, actor, workspace,
@@ -562,7 +562,7 @@ def _get_staffing_bundle(db, actor, workspace, *, precomputed_key=None, index_bu
                 _STAFFING_INDEX_CACHE.pop(key, None)
 
     cached_at = m.now() if can_cache else None
-    snapshot_kwargs = {'cache_preview_base': True} if can_cache else {}
+    snapshot_kwargs = {'cache_preview_base': cache_preview_base} if can_cache else {}
     source = domain_snapshot(db, workspace, include_manifest_sources=False, **snapshot_kwargs)
     focus_ids = [row['id'] for row in source['shifts'] if row.get('workspace_id') == workspace.id]
     from .published_changes import validation_scope
@@ -1112,7 +1112,8 @@ def fill_options(db, actor, value: s.FillOptionsInput, *, progress=None, cancell
     assigning still goes through draft save admission.
     """
     workspace = fill_options_workspace(db, actor, value)
-    bundle = _get_staffing_bundle(db, actor, workspace)
+    # Only queued fills carry the enqueue fingerprint. Their worker cannot warm the API's shift.update cache.
+    bundle = _get_staffing_bundle(db, actor, workspace, cache_preview_base=expected_source is None)
     # Candidate trials only need their exact findings. Aggregate lead rejection
     # diagnostics are returned by the complete rota check and would repeat the
     # same boundary work for every candidate here.

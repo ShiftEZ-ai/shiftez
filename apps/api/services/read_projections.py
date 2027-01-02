@@ -6,8 +6,8 @@ from sqlite3 import SQLITE_BUSY, SQLITE_LOCKED
 from sqlalchemy import column, delete, func, select, text, values as sql_values
 from sqlalchemy.exc import OperationalError, SQLAlchemyError, TimeoutError as PoolTimeout
 from apps.api import models as m
-from apps.api.db import (_set_organisation, bind_organisation, bump_snapshot_input_revisions, read_side_write,
-                         request_database, sqlite_no_busy_wait)
+from apps.api.db import (FrozenJsonObject, _set_organisation, bind_organisation, bump_snapshot_input_revisions,
+                         read_side_write, request_database, sqlite_no_busy_wait)
 from apps.api.errors import incompatible_supervision, may_hold_new_format, ranked_turn_format
 from apps.api.settings import Settings
 from apps.api.workspace_baselines import workspace_generation_defaults
@@ -192,8 +192,18 @@ def _store(db, audience, kind, values, stamps, seen, *, source=None):
         return
     request_db = request_database.get()
     if request_db is not None:
-        # The response path can still decorate the values returned by cached().
-        request_db.after_response(_store_postgres, engine, audience, kind, deepcopy(values),
+        # Capture the shared map before viewer decoration. Its database text is the entire deferred value.
+        if kind == 'rule_map' and audience == CANONICAL_AUDIENCE:
+            try:
+                snapshot = {wid: FrozenJsonObject(value) for wid, value in values.items()}
+            except (TypeError, ValueError, OverflowError, RecursionError) as exc:
+                # Serialization used to fail in the best-effort callback, after the response.
+                db.info['read_projection_store_skipped'] = True
+                log.warning('read_projection_store_skipped', extra={'error_code': type(exc).__name__})
+                return
+        else:
+            snapshot = deepcopy(values)
+        request_db.after_response(_store_postgres, engine, audience, kind, snapshot,
                                   {wid: stamps[wid] for wid in values}, seen, source=source, deferred=True)
     elif not _store_postgres(engine, audience, kind, values, stamps, seen, source=source):
         db.info['read_projection_store_skipped'] = True

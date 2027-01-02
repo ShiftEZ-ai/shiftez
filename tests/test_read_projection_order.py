@@ -1,6 +1,7 @@
 """Read projections keep their original source and observation through the end of a response."""
 from contextlib import contextmanager
 from copy import deepcopy
+from dataclasses import FrozenInstanceError
 from functools import partial
 from types import SimpleNamespace
 from unittest.mock import MagicMock
@@ -10,7 +11,8 @@ from sqlalchemy import delete, event, select
 from sqlalchemy.dialects import postgresql, sqlite
 
 from apps.api import models as m
-from apps.api.db import OrganisationContextError, RequestDatabase, organisation_engine, request_database, transaction
+from apps.api.db import (OrganisationContextError, PreparedJson, RequestDatabase, encode_json, organisation_engine,
+                         request_database, transaction)
 from apps.api.services import read_projections as reads
 from packages.contracts import schemas
 
@@ -124,6 +126,80 @@ def deferred():
         yield queued
     finally:
         request_database.reset(token)
+
+
+def test_deferred_rule_maps_bind_one_immutable_snapshot_per_workspace():
+    import psycopg
+    from psycopg.adapt import PyFormat
+    from psycopg.types.json import Json
+    from sqlalchemy.dialects.postgresql.psycopg import PGDialect_psycopg
+
+    dialect = PGDialect_psycopg(dbapi=psycopg, json_serializer=encode_json)
+    dumper = dialect._psycopg_adapters_map.get_dumper(Json, PyFormat.TEXT)(Json)
+    bind = C.__table__.c.value.type.dialect_impl(dialect).bind_processor(dialect)
+    db, connection = _reader(True, 'postgresql')
+    db.info['rota_organisation_id'] = 'org'
+    rule = {'adjusted': {'by': 'actor', 'note': 'Zoë “مرحباً”'}, 'line_people': {'a': [[0, 1]]}}
+    marker = {'by': 'actor'}
+    values = {'refresh': {'rules': [rule], 'markers': [marker]},
+              'new': {'rules': [], 'markers': [], 'note': '{"by_name":"text"}'}}
+    expected = {wid: dumper.dump(bind(value)) for wid, value in values.items()}
+    stamps = dict.fromkeys(values, 'next')
+    with deferred() as queue:
+        reads._store(db, reads.CANONICAL_AUDIENCE, 'rule_map', values, stamps, {'refresh': None}, source=('org', 7))
+    [store] = queue
+    rule['adjusted']['by_name'] = 'Visible only to this viewer'
+    rule['line_people']['a'][0].append(2)
+    marker['by_name'] = None
+    values.clear()
+    stamps.clear()
+    snapshots = store.args[3]
+    assert snapshots.keys() == expected.keys()
+    assert store.keywords == {'source': ('org', 7), 'deferred': True}
+    for wid, snapshot in snapshots.items():
+        text = encode_json(snapshot)
+        assert text.encode() == expected[wid]
+        assert encode_json(snapshot) is text
+        with pytest.raises(FrozenInstanceError):
+            snapshot.text = 'null'
+
+    connection.scalar.return_value = True
+    connection.scalars.return_value = ['refresh']
+    connection.execute.side_effect = lambda stmt, *args: (
+        [(wid, 'org', 7) for wid in expected] if 'input_revision' in str(stmt) else MagicMock(rowcount=1))
+    assert store()
+    update, insert = (call.args[0].compile(dialect=dialect) for call in connection.execute.call_args_list
+                      if call.args[0].is_dml)
+    assert 'IS NOT DISTINCT FROM' in update.string and 'DO NOTHING' in insert.string
+    for statement, wid in [(update, 'refresh'), (insert, 'new')]:
+        assert wid in statement.params.values() and 'next' in statement.params.values()
+        [key] = [key for key, value in statement.params.items() if value is snapshots[wid]]
+        assert dumper.dump(statement._bind_processors[key](statement.params[key])) == expected[wid]
+
+
+def test_deferred_rule_map_never_trusts_prepared_text():
+    db, _ = _reader(False, 'postgresql')
+    value = PreparedJson({'rules': [], 'markers': []}, text='{"by_name":"not canonical"}')
+    with deferred() as queue:
+        reads._store(db, reads.CANONICAL_AUDIENCE, 'rule_map', {'w': value}, {'w': 'new'}, None, source=('org', 7))
+    [store] = queue
+    assert encode_json(store.args[3]['w']) == encode_json(dict(value))
+    with deferred() as queue:
+        reads._store(db, reads.CANONICAL_AUDIENCE, 'rule_map', {'w': value.text}, {'w': 'new'}, None, source=('org', 7))
+    assert db.info['read_projection_store_skipped'] and not queue
+
+
+@pytest.mark.parametrize('invalid', [{'settings': {'within': 1}}, {'ranked_turns': {'decision': {}, 'pools': []}},
+                                    {'not_json': object()}])
+def test_invalid_canonical_map_skips_the_whole_deferred_batch(monkeypatch, invalid):
+    monkeypatch.setattr(schemas, 'SUPERVISION_WRITES', False)
+    monkeypatch.setattr(schemas, 'CANDIDATE_TIER_WRITES', False)
+    db, _ = _reader(False, 'postgresql')
+    values = {'one': {'rules': []}, 'two': {'rules': [invalid]}}
+    with deferred() as queue:
+        reads._store(db, reads.CANONICAL_AUDIENCE, 'rule_map', values, dict.fromkeys(values, 'new'), None,
+                     source=('org', 7))
+    assert db.info['read_projection_store_skipped'] and not queue
 
 
 @pytest.mark.parametrize('source', [None, ('other', 7), ('org', 7)])

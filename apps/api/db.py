@@ -658,8 +658,22 @@ class PreparedJson(dict):
         return PreparedJson({**self, key: value}, f'{self.text[:-1]}, {json.dumps(key)}: {json.dumps(value)}}}')
 
 
+@dataclass(frozen=True, slots=True, init=False, repr=False)
+class FrozenJsonObject:
+    """Keep only the database text of a checked object while its caller continues editing it."""
+    text: str
+
+    def __init__(self, value):
+        if not isinstance(value, dict):
+            raise TypeError('Expected a JSON object')
+        # Strip any PreparedJson wrapper so the encoder sees the contents we checked, never supplied text.
+        object.__setattr__(self, 'text', encode_json(dict(value)))
+
+
 def encode_json(value):
-    return value.text if type(value) is PreparedJson else json.dumps(value)
+    if type(value) is PreparedJson or type(value) is FrozenJsonObject:
+        return value.text
+    return json.dumps(value)
 
 
 @event.listens_for(Session, 'before_flush')

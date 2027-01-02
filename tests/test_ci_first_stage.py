@@ -558,14 +558,14 @@ def test_tier0_canary_budget_enforcement_and_deterministic_ordering(checkout):
     shards_a = ci_first_stage.plan_canary(sel, changed, edited, {"version": 1, "runs": heavy_runs}, checkout, history, ci_select_tests.words, 4, max_seconds=45, max_shards=2, now=now)
     shards_b = ci_first_stage.plan_canary(sel, changed, edited, {"version": 1, "runs": list(reversed(heavy_runs))}, checkout, history, ci_select_tests.words, 4, max_seconds=45, max_shards=2, now=now)
     assert json.dumps(shards_a) == json.dumps(shards_b) and 1 <= len(shards_a) <= 2
-    assert all(shard["full_seconds"] <= 45 * 4 for shard in shards_a)
+    assert all(planned_work([shard]) <= 45 * 4 for shard in shards_a)
     selected_45 = {arg for shard in shards_a for arg in shard["full"]}
     assert "tests/test_part_0.py::test_0" not in selected_45 and "tests/test_part_0.py::test_1" not in selected_45
     assert any(arg.startswith("tests/test_part_39.py::") for arg in selected_45)
     assert "tests/test_browser_page.py::test_page_0" in selected_45
 
     shards_60 = ci_first_stage.plan_canary(sel, changed, edited, {"version": 1, "runs": heavy_runs}, checkout, history, ci_select_tests.words, 4, max_seconds=120, max_shards=2, now=now)
-    assert all(shard["full_seconds"] <= 60 * 4 for shard in shards_60)
+    assert all(planned_work([shard]) <= 60 * 4 for shard in shards_60)
     selected_60 = {arg for shard in shards_60 for arg in shard["full"]}
     assert "tests/test_part_0.py::test_0" in selected_60 and "tests/test_part_0.py::test_1" not in selected_60
 
@@ -612,7 +612,7 @@ def test_base_zero_catch_vs_head_ten_of_ten_shared_ledger_canary(tmp_path):
         base_catches += int(any(f"{path}::{name}" in base_args for path, name in actual))
 
         head_shards = ci_first_stage.plan(2, selection, {CHANGED}, edited, shared_dir, repo, history, ci_select_tests.words, 4, now=now, branch=f"pr-{idx}")
-        assert 1 <= len(head_shards) <= 2 and all(shard["full_seconds"] <= 45 * 4 for shard in head_shards)
+        assert 1 <= len(head_shards) <= 2 and all(planned_work([shard]) <= 45 * 4 for shard in head_shards)
         head_args = {arg for shard in head_shards for arg in shard["full"]}
         head_catches += int(any(f"{path}::{name}" in head_args for path, name in actual))
     assert base_catches == 0 and head_catches == 10

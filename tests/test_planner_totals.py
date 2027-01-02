@@ -192,14 +192,14 @@ def test_split_quota_fallback_scales_with_report_rows(client_modules):
       let reads=0;
       const rows=Array.from({length:200},(_,n)=>i.rows.map(r=>({...r,
         get person_id(){reads++;return 'p'+n;},scope:r.scope?{person_ids:['p'+n]}:{}}))).flat();
-      const lookup=t.indexQuotas(rows,i.days,rows[0]),built=reads;
+      const lookup=t.indexQuotas(rows,i.days,rows[0]),indexReads=reads;
       const amounts=Array.from({length:200},(_,n)=>lookup('p'+n,'hours')?.row?.amount);
-      return [rows.length,built,reads-built,amounts];
+      return [rows.length,indexReads,reads-indexReads,amounts];
     })()""", {'rows': rows, 'days': DAYS})
-    count, built, repeated, amounts = got
+    count, index_reads, lookup_reads, amounts = got
     assert amounts == [8] * 200
-    assert repeated == 0
-    assert built <= 10 * count
+    assert lookup_reads == 0
+    assert index_reads <= 10 * count
 
 
 def test_split_fallback_keeps_policy_order_measure_and_unsettled_limits(client_modules):

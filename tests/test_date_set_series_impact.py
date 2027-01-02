@@ -513,7 +513,11 @@ def test_predecessor_outside_the_editors_reach_still_hides_details(h, editor, li
     with read_only_preview(h):
         impact, = preview(h, move(dates, '2026-10-14'), editor)['impacts']
     assert impact['date_effect_counts'] == {'suspend': 1}
-    assert not impact.keys() & {'date_effects', 'date_people', 'proposed_validation'}
+    assert not impact.keys() & {'date_effects', 'date_people', 'proposed_validation',
+                                'before_quota_report', 'saved_draft_validation', 'recited'}
+    assert all(set(f) == {'severity', 'message'} for f in impact['introduced'] + impact['resolved'])
+    if limit == 'person':
+        assert hidden not in str(impact)
 
 
 def test_restored_predecessor_duty_shows_a_rolling_breach_in_the_later_draft(h, editor):

@@ -821,8 +821,6 @@ def test_cancel_hijri_year_and_restore_from_saved_set(browser, live_server, h):
 
 
 def test_calendar_preview_shows_draft_sources_and_holds_before_saving(browser, live_server, h):
-    from functools import partial
-
     from packages.contracts.schemas import DateSetRecord
 
     from .test_date_set_calendars import date_set as single_day
@@ -844,7 +842,15 @@ def test_calendar_preview_shows_draft_sources_and_holds_before_saving(browser, l
             dialog.locator('.ds-entry').first.get_by_label(label, exact=True).fill('2026-10-04')
         dialog.get_by_label('Change reason', exact=True).fill('Review recurring staff')
 
-        def incomplete(route, *, missing):
+        cases = ('counts', 'date', 'rows', 'participants')
+        pending, seen = list(cases), []
+
+        def incomplete(route):
+            if not pending:
+                route.continue_()
+                return
+            missing = pending.pop(0)
+            seen.append(missing)
             result = route_fetch(route).json()
             impact, = result['impacts']
             if missing == 'counts':
@@ -858,12 +864,18 @@ def test_calendar_preview_shows_draft_sources_and_holds_before_saving(browser, l
                 del impact['date_effects'][0]['before_participants']
             route.fulfill(json=result)
 
+        pattern_url = '**/api/catalogue/preview'
+        # One persistent route avoids Playwright's times=1 teardown racing the next page.route()
+        # in setNetworkInterceptionPatterns.
+        page.route(pattern_url, incomplete)
         save = dialog.get_by_role('button', name='Save version', exact=True)
-        for missing in ('counts', 'date', 'rows', 'participants'):
-            page.route('**/api/catalogue/preview', partial(incomplete, missing=missing), times=1)
+        for expected in cases:
             with page.expect_response(lambda r: r.url.endswith('/api/catalogue/preview')):
                 save.click()
+            assert seen[-1:] == [expected]
             expect(dialog.get_by_text('The date check was incomplete.', exact=False)).to_be_visible()
+        page.unroute(pattern_url, incomplete)
+        assert not pending and seen == list(cases)
         save.click()
         summary = dialog.locator('.configuration-impact-comparison summary')
         expect(summary).to_contain_text('1 held for review')

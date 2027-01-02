@@ -3929,6 +3929,8 @@ class BlockQuota(Schema):
     comparison: Literal["maximum", "minimum", "target", "range"]
     amount: float = Field(ge=0, le=QUOTA_AMOUNT_MAX)
     maximum_amount: float | None = Field(default=None, ge=0, le=100000)
+    # A mandatory duty range may reserve the capacity above its minimum for unavoidable shortages.
+    shortage_only: bool = Field(default=False, strict=True, exclude_if=lambda value: not value)
     # An optional advisory aim within the limits ("at least 6, at most 8, aim for 7"): scored, never a constraint.
     target_amount: float | None = Field(default=None, ge=0, le=100000)
     target_strength: Strength | None = None  # empty: the rule's strength
@@ -3988,13 +3990,19 @@ class BlockQuota(Schema):
                 raise ValueError('Each occurrence has its own dates and fixed bounds. Clear day counts, proration and adjustments')
         self.explicit_proration_errors()
         self.adjustment_errors()
+        if self.shortage_only and (self.metric != 'duties' or self.comparison == 'target'
+                                   or self.target_amount is not None or self.adjust_mode or self.workload_mode):
+            raise ValueError('Shortage-only staffing needs a duty range without a target or conditional adjustment')
+        if self.shortage_only and self.independent_minimum:
+            # Separate credits stop at each minimum, so they can never show the duties above it.
+            raise ValueError('Shortage-only staffing cannot use separate duties per occurrence')
         if self.paired_windows and (
                 self.metric != 'duties' or self.comparison != 'range' or self.amount <= 0
                 or self.amount != self.maximum_amount or self.target_amount is not None
                 or self.repeat or self.window_days or self.window_alignment != 'rolling'
                 or self.prorate_department_days or self.proration_bounds or self.workload_mode
                 or self.proration_weekdays or self.proration_basis != DEFAULT_QUOTA_PRORATION_BASIS
-                or self.adjust_mode):
+                or self.adjust_mode or self.shortage_only):
             raise ValueError('Paired windows need one positive exact duty range in a single block without proration or adjustments')
         length = (self.ends_on - self.starts_on).days if self.ends_on else None
         if not self.repeat and (length is None or not 0 < length <= BLOCK_QUOTA_MAX_DAYS):
@@ -5049,7 +5057,7 @@ class CatalogueRule(Schema):
 
     @model_validator(mode='after')
     def known(self, info: ValidationInfo):
-        from .rule_catalogue import apply_deficit_issue, catalogue_entry, entry_kinds, exact_line_issue, slot_for_number
+        from .rule_catalogue import apply_deficit_issue, catalogue_entry, entry_kinds, workload_line_issue, slot_for_number
         entry = catalogue_entry(self.id, self.catalogue_version)
         if entry is None:
             raise ValueError('Not a rule in the catalogue')
@@ -5139,8 +5147,9 @@ class CatalogueRule(Schema):
             if line.apply_max_deficit is not None and (issue := apply_deficit_issue(entry, measured_slots, line.numbers)):
                 path, message = issue
                 _setting_errors([(path, 'invalid_apply_max_deficit', message)], ('lines', n - 1))
-            if issue := exact_line_issue(entry, self.settings, line):
-                _setting_errors([(('numbers',), 'invalid_exact_workload', f'Line {n}: {issue}')], ('lines', n - 1))
+            if issue := workload_line_issue(entry, self.settings, line):
+                code, message = issue
+                _setting_errors([(('numbers',), code, f'Line {n}: {message}')], ('lines', n - 1))
             if not (info.context or {}).get('historical'):
                 if refused := _range_refusals(n, line):
                     _setting_errors([*refused, *self._refused_after(entry, n, info)])
@@ -6144,6 +6153,10 @@ class PolicyDefinition(Schema):
             if (isinstance(self.rule, BlockQuota) and self.rule.model_fields_set.intersection(QUOTA_PRORATION_FIELDS)
                     or isinstance(self.rule, CatalogueRule) and has_quota_policy(self.rule.model_dump())):
                 raise ValueError(QUOTA_PRORATION_READ_ONLY)
+        if isinstance(self.rule, BlockQuota) and self.rule.shortage_only:
+            if self.severity != 'mandatory' or self.exception_allowed or (
+                    self.rule.comparison != 'range' and not context.get('resolved_catalogue_line')):
+                raise ValueError('Shortage-only staffing needs a mandatory minimum and maximum without exceptions')
         if isinstance(self.rule, BlockQuota) and self.rule.relief_date_set_id is not None:
             if issue := workload_relief_issue(
                     self.rule.model_dump(),
@@ -12194,6 +12207,7 @@ GENERATION_STOP_REASONS = {'optimal': 'proven best for these priorities', 'time_
 # The name of each priority stage a run searches, in the receipt's words (cp_sat objectives rows, `name`). A fill stage
 # ('fill:<group>:<order>') takes its group's name; the engine's first tiers are those groups' own stages.
 GENERATION_STAGE_LABELS = {'mandatory_cover': 'Required cover', 'mandatory_quota': 'Minimum quotas',
+    'shortage_only': 'Fewest duties above base',
     'desired': 'Desired cover', 'staffing_targets': 'Staffing targets', 'staffing': 'Requested work',
     'requested_cover_at_source': 'Cover targets on the source rota before weekly redistribution',
     'requested_work_at_source': 'Workload targets on the source rota before weekly redistribution',

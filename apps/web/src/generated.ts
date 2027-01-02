@@ -1063,6 +1063,7 @@ export type BulkAmbiguous = {
 
 export type BulkApply = {
   "overlap_acknowledgement"?: string | null;
+  "draft_grid"?: DraftGridMerge | null;
   "item_kind"?: "membership.withdraw" | "membership.restore" | "eligibility.withdraw" | "eligibility.restore" | "programme_membership.withdraw" | "programme_membership.restore" | "rotation.remove" | "rotation.restore" | "person.anonymise" | "job.cancel" | "catalogue.create" | "catalogue.undo_create" | "catalogue.update" | "catalogue.bulk_update" | "tag.members" | "closure.create" | "closure.update" | "closure.remove" | "planning_group.update" | "planning_group.rollback" | "membership.create" | "membership.bulk_create" | "membership.end" | "membership.update_dates" | "membership.undo_create" | "eligibility.create" | "eligibility.bulk_create" | "eligibility.programme" | "eligibility.extend" | "eligibility.end" | "eligibility.update_dates" | "eligibility.undo_create" | "grant.create" | "grant.bulk_create" | "grant.revoke" | "grant.restore" | "grant.update_dates" | "grant.undo_create" | "availability.record" | "availability.undo_create" | "availability.update" | "availability.undo_update" | "availability.retract" | "availability.restore" | "request.decide" | "request.decide_many" | "request.undo" | "availability_pattern.propose" | "availability_pattern.decide" | "availability_pattern.end" | "availability_pattern.undo" | "availability_pattern.restore" | "rule.propose" | "policy.decline" | "policy.restore_proposal" | "policy.activate" | "policy.activate_many" | "policy.retire" | "policy.restore" | "exception.create" | "exception.create_many" | "exception.approve" | "exception.end" | "exception.undo" | "role.grant" | "role.revoke" | "role.restore" | "identity.disable" | "identity.enable" | "wish.create" | "wish.update" | "wish.withdraw" | "wish.restore" | "shift.create" | "shift.update" | "shift.action" | "shift.copy" | "shift.undo_batch" | "issues.resolve" | "person.workload.propose" | "person.workload.activate" | "person.workload.decline" | "person.workload.restore_proposal" | "person.workload.retire" | "person.workload.undo" | "person.overtime.propose" | "person.overtime.activate" | "person.overtime.decline" | "person.overtime.restore_proposal" | "person.overtime.retire" | "person.overtime.undo" | "calendar.protection.propose" | "calendar.protection.activate" | "calendar.protection.decline" | "calendar.protection.restore_proposal" | "calendar.protection.retire" | "calendar.protection.undo" | null;
   "common"?: Record<string, unknown>;
   "items"?: Array<BulkItem>;
@@ -2365,6 +2366,55 @@ export type DraftEditQuotas = {
   "source_state"?: string | null;
   "empty_policy_ids"?: Array<string> | null;
   "absent"?: boolean;
+};
+
+export type DraftGridChange = {
+  "cell_ref": string;
+  "reference": string;
+  "action": "add" | "replace" | "remove";
+  "date": string;
+  "duty": string;
+  "location": string;
+  "services": string;
+  "hours": string;
+  "before": string | null;
+  "after": string | null;
+  "item_index": number;
+};
+
+export type DraftGridChoice = {
+  "reference": string;
+  "covering_id": string | null;
+};
+
+export type DraftGridInput = {
+  "source": ScheduleExportDraft;
+  "range": ScheduleExportRange;
+};
+
+export type DraftGridIssue = {
+  "code": string;
+  "message": string;
+  "cell_ref": string | null;
+};
+
+export type DraftGridMerge = {
+  "source": ScheduleExportDraft;
+  "range": ScheduleExportRange;
+  "snapshot": string;
+  "edits": Array<DraftGridChoice>;
+};
+
+export type DraftGridPreview = {
+  "source": ScheduleExportDraft;
+  "range": ScheduleExportRange;
+  "source_name": string;
+  "timezone": string;
+  "unchanged": number;
+  "changed": Array<DraftGridChange>;
+  "issues": Array<DraftGridIssue>;
+  "warnings": Array<DraftGridIssue>;
+  "command": Command | null;
 };
 
 export type DraftMove = {
@@ -10245,6 +10295,10 @@ export const SCHEDULE_SESSIONS_MAX_DAYS = 92 as const;
 export const MAX_DUTY_DURATION_MINUTES = 2160 as const;
 export const AVAILABILITY_RANGE_MAX_DAYS = 366 as const;
 export const SCHEDULE_EXPORT_PATH = "/api/schedule/export" as const;
+export const DRAFT_GRID_DOWNLOAD_PATH = "/api/schedule/draft-grid/download" as const;
+export const DRAFT_GRID_PREVIEW_PATH = "/api/schedule/draft-grid/preview" as const;
+export const DRAFT_GRID_MAX_DAYS = 31 as const;
+export const DRAFT_GRID_REMOVE = "[REMOVE]" as const;
 export const SCHEDULE_EXPORT_MAX_SHIFTS = 2000 as const;
 export const TAG_FIELDS: Readonly<Record<string, string>> = {"assignment_type_ids": "assignment_types", "eligible_service_ids": "services", "location_ids": "locations", "person_ids": "people", "programme_ids": "programmes", "service_ids": "services", "usual_assignee_ids": "people"};
 export const INDEPENDENT_ACTIONS = ["rota.approve", "rule.activate", "exception.approve", "request.decide", "route.decide", "skills.self"] as const;

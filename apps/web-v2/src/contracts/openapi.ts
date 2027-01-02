@@ -113,6 +113,10 @@ export type DepartmentRulesExplainedResponse = { "at": string; "conflicts"?: Arr
 export type DirectoryContact = { "can_edit": boolean; "contact_type_id": string; "dial_parts"?: Array<ContactDialPart> | null; "dial_target"?: string | null; "icon": string; "id"?: string | null; "kind": string; "legacy_field"?: string | null; "name": string; "revision"?: number | null; "sort_order": number; "value": string; };
 export type DirectoryPerson = { "contacts"?: Array<DirectoryContact> | null; "directory_order": number; "directory_section": string; "display_name": string; "family_name": string; "given_name": string; "id": string; "pager"?: string | null; "title": string; "work_email"?: string | null; "work_extension"?: string | null; "work_phone"?: string | null; };
 export type DirectoryResponse = { "people": Array<DirectoryPerson>; };
+export type DraftGridChange = { "action": "add" | "replace" | "remove"; "after": string | null; "before": string | null; "cell_ref": string; "date": string; "duty": string; "hours": string; "item_index": number; "location": string; "reference": string; "services": string; };
+export type DraftGridInput = { "range": ScheduleExportRange; "source": ScheduleExportDraft; };
+export type DraftGridIssue = { "cell_ref": string | null; "code": string; "message": string; };
+export type DraftGridPreview = { "changed": Array<DraftGridChange>; "command": Command | null; "issues": Array<DraftGridIssue>; "range": ScheduleExportRange; "source": ScheduleExportDraft; "source_name": string; "timezone": string; "unchanged": number; "warnings": Array<DraftGridIssue>; };
 export type DutyRelativeDateNotice = { "catalogue_id"?: string | null; "correction": string; "effect": "never" | "never_met" | "every_date" | "no_effect" | "no_number" | "runs_out" | "ran_out" | "damaged" | "unreadable" | "advice_only"; "ends_on"?: string | null; "line"?: number | null; "line_id"?: string | null; "mandatory": boolean; "message": string; "name"?: string | null; "opens"?: boolean | null; "person_id"?: string | null; "rule_id": string; "source_kind": "policy" | "fact"; "starts_on"?: string | null; "status"?: string | null; "workspace_id"?: string | null; };
 export type DutySeriesDefinition = { "anchor": string; "attributes"?: { [key: string]: unknown; }; "capacity_slot_absence_closure"?: boolean; "close_when_all_usual_unavailable"?: boolean; "days": Array<SeriesDay>; "default_person_ids"?: Array<string>; "excluded_date_set_ids"?: Array<string>; "excluded_dates"?: Array<string>; "interval_weeks"?: number; "month_occurrence"?: -1 | 1 | 2 | 3 | 4 | 5 | null; "schema_version"?: 1; "service_ids"?: Array<string>; "suspend_default_date_set_ids"?: Array<string>; "time_overrides"?: { [key: string]: unknown; }; "timezone"?: string; "usual_assignees_fixed"?: boolean; };
 export type DutyTurnaround = { "consecutive_duty_days": number; "rest_after_hours"?: number | null; "rest_before_hours"?: number | null; "tight_turnaround"?: boolean; };
@@ -1234,6 +1238,12 @@ export interface ApiPaths {
   };
   "/api/schedule/days": {
     GET: { parameters: Array<{ [key: string]: unknown; }>; request: undefined; response: HTTPValidationError; };
+  };
+  "/api/schedule/draft-grid/download": {
+    POST: { parameters: Array<{ [key: string]: unknown; }>; request: DraftGridInput; response: HTTPValidationError; };
+  };
+  "/api/schedule/draft-grid/preview": {
+    POST: { parameters: Array<{ [key: string]: unknown; }>; request: undefined; response: DraftGridPreview; };
   };
   "/api/schedule/export": {
     POST: { parameters: Array<{ [key: string]: unknown; }>; request: ScheduleExportInput; response: HTTPValidationError; };

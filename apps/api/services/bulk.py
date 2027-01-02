@@ -224,17 +224,21 @@ def _payload_fits(payload):
     return len(json.dumps(json_value(payload), separators=(",", ":")).encode()) <= BULK_PAYLOAD_BYTES
 
 
-def prepare(db, actor, payload, settings, *, fingerprint=None):
+def prepare(db, actor, payload, settings, *, fingerprint=None, grid=None):
     """Resolve a selection once and preserve its exact record revisions for staging and execution."""
     require(_payload_fits(payload),
             "BULK_PAYLOAD_LIMIT", f"Bulk changes must fit within {BULK_PAYLOAD_BYTES // (1024 * 1024)} MB", 413)
     validated = s.BulkApply.model_validate(payload)
     value = validated.model_dump(mode="json", exclude_none=True)
+    if validated.draft_grid is not None:
+        from . import draft_grid
+        batch = draft_grid.rebuild(db, actor, validated, grid=grid)
+        value.update(batch.model_dump(mode="json", exclude_none=True))
     if validated.selection is not None:
         value["selection"] = validated.selection.model_dump(mode="json", exclude_none=True, exclude_unset=True)
     maximum = _limits(db, actor, settings)["bulk_max_items"]
     items = value.get("items", [])
-    token = None
+    token = validated.draft_grid.snapshot if validated.draft_grid else None
     collection, records = None, None
     if value.get("selection"):
         from .bulk_selection import resolve_targets
@@ -739,6 +743,8 @@ def _preload(db, actor, items, value):
                     continue  # Dispatch owns row diagnostics.
                 reference_ids[m.Person].update(item.id for item in people.items)
             if action == 'shift.update':
+                if isinstance(part.get('shift_id'), str):
+                    ids[m.Shift].add(part['shift_id'])
                 duty = db.info.get('bulk_workspace_sources', {}).get(('sessions', item.get('target_id')), {})
                 booked = part.get('participants', duty.get('participants'))
                 reference_ids[m.Person].update(
@@ -2769,15 +2775,16 @@ def _check_rows(db, actor, value, items, settings, only=None, undo_source=None, 
 def _impact_sources(db, actor, value, items, *, cover=None):
     from . import catalogue_preview
     from apps.api.snapshots import domain_snapshot, snapshot_inputs, workspace_content
-    impactful, creation_targets, checked, draft_edits = [], {}, {}, {}
-    creation_only = _session_creation(value, items)
+    impactful, session_targets, checked, draft_edits = [], {}, {}, {}
+    # A workbook edits exactly one known draft, including private and past drafts outside the forward catalogue.
+    direct = _session_creation(value, items) or value.get('draft_grid') is not None
     for item in items:
         try:
             if _impactful(value, [item]):
                 source = _source_row(db, actor, item, value, checked)
                 if isinstance(source, m.Workspace):
-                    if creation_only:
-                        creation_targets[source.id] = source
+                    if direct:
+                        session_targets[source.id] = source
                     if source.id not in draft_edits and source.status == 'draft' and any(
                             kind in {'shift.create', 'shift.update'} for kind, _ in _intended_commands(item, value)):
                         draft_edits[source.id] = workspace_content(db, source)
@@ -2789,12 +2796,12 @@ def _impact_sources(db, actor, value, items, *, cover=None):
         targets, totals = catalogue_preview.scope(db, actor, cover_only=not impactful or cover['cover_limited'])
         cover['cover_partial'] = totals['partial']
     else:
-        targets = list(creation_targets.values()) if creation_only else catalogue_preview.candidates(db, actor) if impactful else []
-    extra = creation_targets.keys() - {w.id for w in targets}
+        targets = list(session_targets.values()) if direct else catalogue_preview.candidates(db, actor) if impactful else []
+    extra = session_targets.keys() - {w.id for w in targets}
     if extra:
         # Draft edits still report findings when their rota period has already ended.
-        targets.extend(creation_targets[identity] for identity in sorted(extra))
-    if creation_only or extra:
+        targets.extend(session_targets[identity] for identity in sorted(extra))
+    if direct or extra:
         max_workspaces, max_sessions = catalogue_preview.limits(db)
         require(len(targets) <= max_workspaces, 'CONFIG_IMPACT_LIMIT',
                 'The complete batch impact exceeds the workspace limit; split the batch', 409)
@@ -3208,12 +3215,12 @@ def read_reply(db, actor, result, *, receipt=None):
     return result
 
 
-def preview(db, actor, command, settings):
+def preview(db, actor, command, settings, *, grid=None):
     from apps.api.commands import command_roles
     require_role(actor, *command_roles(command))
     from .bulk_staged import authorize_payload, project_result
     payload = authorize_payload(db, actor, command.payload) if command.payload.get("staged_id") else command.payload
-    value, items, token = prepare(db, actor, payload, settings)
+    value, items, token = prepare(db, actor, payload, settings, grid=grid)
     undo_source = _authorize_undo(db, actor, value)
     loaded = _preload(db, actor, items, value)
     fingerprint = _fingerprint(db, actor, value, items, token)

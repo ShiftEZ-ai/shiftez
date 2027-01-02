@@ -152,7 +152,7 @@ class BodyLimitMiddleware:
             elif path == "/api/score-imports" or (
                     path.startswith("/api/score-imports/") and path.endswith("/sources")):
                 maximum = s.SCORE_CHECK_LIMITS["upload_body_bytes"]
-            elif path == "/api/bulk/leave-file":
+            elif path in ("/api/bulk/leave-file", s.DRAFT_GRID_PREVIEW_PATH):
                 maximum = s.SCORE_CHECK_LIMITS["file_bytes"] + 64 * 1024
             elif path == "/api/system/monitor-events":
                 maximum = s.MONITOR_LIMITS["body_bytes"]
@@ -1529,6 +1529,32 @@ def create_app(settings: Settings | None = None, engine=None):
             return Response(status_code=304, headers={"ETag": tag})
         from .serialization import fast_json_response
         return fast_json_response(body, headers={"ETag": tag})
+
+    @app.post(s.DRAFT_GRID_DOWNLOAD_PATH, response_class=Response, responses={200: {"content": {
+        XLSX_MEDIA: {"schema": {"type": "string", "format": "binary"}}
+    }}})
+    def draft_grid_download(request: Request, value: s.DraftGridInput):
+        from .services import draft_grid
+        limit_exports(request)
+        admit_before_writer(request, csrf=True)
+        require(not request.query_params, "SCHEMA_INVALID", "Put the download scope in the request body")
+        reader = engine.execution_options(isolation_level="REPEATABLE READ") if engine.dialect.name == "postgresql" else engine
+        with transaction(reader, write=True, serialize=False) as db:
+            return draft_grid.download(db, actor_for(request, db, write=True), value, request.state.correlation_id)
+
+    @app.post(s.DRAFT_GRID_PREVIEW_PATH, response_model=s.DraftGridPreview,
+              openapi_extra={"requestBody": {"required": True, "content": {
+                  "multipart/form-data": {"schema": s.ContinuityUpload.model_json_schema()}}}})
+    async def draft_grid_preview(request: Request):
+        from .services import continuity, draft_grid
+
+        def preview(data):
+            prepared = draft_grid.prepare(data)
+            return retry_write(engine, lambda db: draft_grid.review(db, actor_for(request, db, write=True), prepared, settings))
+
+        await run_in_threadpool(bulk_read_limit, request, permission="planning.draft")
+        require(not request.query_params, "SCHEMA_INVALID", "Upload only the workbook")
+        return await run_in_threadpool(preview, await continuity.upload(request))
 
     @app.post(s.SCHEDULE_EXPORT_PATH, response_class=Response, responses={200: {"content": {
         media: {"schema": {"type": "string", "format": "binary"}} for media in (CSV_MEDIA, XLSX_MEDIA)
@@ -6571,10 +6597,12 @@ def create_app(settings: Settings | None = None, engine=None):
         # Render that JSON off the event loop as well as computing the command.
         return await run_in_threadpool(JSONResponse, result)
 
-    def bulk_read_limit(request, *, write=True, scope="bulk-preview"):
+    def bulk_read_limit(request, *, write=True, scope="bulk-preview", permission=None):
         from .services import bulk_settings
         with transaction(engine) as db:
             actor = actor_for(request, db, write=write)
+            if permission is not None:
+                require_permission(actor, permission)
             rate = bulk_settings.limits(db, actor, settings)["rate_bulk_preview_per_minute"]
             preview_subject = actor.session_id
         enforce(engine, scope, [preview_subject], rate, 60,

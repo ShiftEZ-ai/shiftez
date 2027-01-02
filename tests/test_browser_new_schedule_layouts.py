@@ -252,7 +252,10 @@ def test_a_month_and_a_coverage_offer_what_the_week_does(browser, live_server, h
         page.keyboard.press('Escape')
         expect(menu).to_have_count(0)
         # A published day around the draft is grey and read-only.
-        expect(page.locator('.wl-day.wl-ctx .wl-line.wl-ctx').first).to_be_visible()
+        published = page.locator('.wl-day.wl-ctx .wl-line.wl-ctx').first
+        expect(published).to_be_visible()
+        # The menu for the read-only line still follows its content.
+        expect(published.locator(':scope > * + .pchip-more')).to_have_count(1)
         # The session's card names when, where and the rules; a modifier adds the session to the selection.
         page.mouse.move(2, 2)
         line.hover()
@@ -328,7 +331,9 @@ def test_year_never_says_that_a_published_day_with_somebody_away_is_well(browser
     key = page.get_by_role('list', name='Key')
     old = page.get_by_role('region', name='Year view')
     try:
-        show_new(page, 'schedule/year/2026-10-04?edit=none')
+        with page.expect_request('**/api/schedule/days?*') as year:
+            show_new(page, 'schedule/year/2026-10-04?edit=none')
+        assert '&include_warnings=false' in year.value.url
         if role == 'staff':
             for n in (4, 6):
                 expect(day(n)).to_have_accessible_name(f'{n} Oct 2026, published, 1 session')

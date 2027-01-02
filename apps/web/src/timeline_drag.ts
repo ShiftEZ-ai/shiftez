@@ -73,14 +73,14 @@ export function focusOwed(root:HTMLElement){
   owed=null;if(bar&&focusFree(o.was))bar.focus();
 }
 // ---- One gesture at a time: its ghost, its tip and its verdict ----
-type Session={g:Geometry;c:Change;ghost:HTMLElement;tip:HTMLElement;verdict:Promise<Verdict>|null;asked:string;
+type Session={g:Geometry;c:Change;ghost:HTMLElement;tip:HTMLElement;paint:()=>void;
   release?:(drawn:HTMLElement)=>void;key:(e:KeyboardEvent)=>void;end:(apply:boolean)=>Promise<void>};
 let session:Session|null=null;
 
 function begin(g:Geometry,c:Change):Session{
   const ghost=el('div',{class:'tl-bar tl-ghost','aria-hidden':'true'}),tip=el('div',{class:'tl-drag-tip',role:'status'});
-  let timer=0,seq=0;
-  const s:Session={g,c,ghost,tip,verdict:null,asked:'',key:()=>{},end:async apply=>{
+  let timer=0,painted:Change|undefined,verdict:Promise<Verdict>|undefined;
+  const s:Session={g,c,ghost,tip,paint,key:()=>{},end:async apply=>{
     window.clearTimeout(timer);
     if(!apply){session=null;ghost.remove();tip.remove();return;}
     // The gesture holds the board until its change is saved and the replacement board draws: a gesture started
@@ -99,30 +99,45 @@ function begin(g:Geometry,c:Change):Session{
     try{await g.spec.apply(s.c,()=>{saved=true;s.release=release;});}
     finally{s.release=undefined;clear();
       if(s.c.bar&&saved&&(!released||!session&&was&&!was.isConnected&&focusFree(was)))refocus(s.c.bar,was);}}};
-  // Asked once per landing place (debounced while moving); the last answer wins.
-  const ask=()=>{const key=JSON.stringify(s.c);if(s.asked!==key||!s.verdict){s.asked=key;const n=++seq;
-    s.verdict=g.spec.preview(s.c).catch(e=>({ok:false,lines:[{text:(e as Error).message,tone:'error' as const}]}));
-    void s.verdict.then(v=>{if(n===seq&&session===s)paintTip(v);});}return s.verdict;};
+  // A drop shares the current preview, even while it is still in flight.
+  const ask=()=>{
+    if(verdict)return verdict;
+    const request=g.spec.preview(s.c).catch(e=>({ok:false,lines:[{text:(e as Error).message,tone:'error' as const}]}));
+    verdict=request;
+    void request.then(v=>{if(request===verdict&&session===s)paintTip(v);});
+    return request;};
   const paintTip=(v?:Verdict)=>{
     tip.replaceChildren(el('b',{},spanWords(s.c.start,s.c.end)),` · ${lengthWords(s.c.start,s.c.end)}`,
       ...(v?v.lines.map(l=>el('div',{class:'tl-gov '+l.tone},icon(l.tone==='error'?'alert':'clock'),l.text)):[el('div',{class:'tl-gov'},'Checking…')]));
     tip.classList.toggle('blocked',!!v&&!v.ok);ghost.classList.toggle('blocked',!!v&&!v.ok);};
-  s.key=()=>{};
-  // Draw where the change lands, on its row (drawn rows only: a row scrolled away keeps its ghost hidden).
-  (s as Session&{paint:()=>void}).paint=()=>{
+  function paint(){
+    // The bar or chip and action are fixed for this gesture. Only its row and dates can change.
+    const last=painted,mounted=last?.row===s.c.row&&ghost.isConnected&&tip.isConnected;
+    if(!mounted||last.start!==s.c.start||last.end!==s.c.end){
+      // Invalidate now: the old answer can arrive during the next debounce, even on a return trip.
+      verdict=undefined;painted=s.c;
+      if(!mounted)mount();
+      if(ghost.isConnected){
+        const total=g.span[1]-g.span[0],start=dayNumber(s.c.start),l=(start-g.span[0])/total*100,w=(dayNumber(s.c.end)-start)/total*100;
+        ghost.style.setProperty('--l',l.toFixed(3));ghost.style.setProperty('--w',Math.max(w,0.4).toFixed(3));
+        tip.style.setProperty('--l',Math.min(l+w,100).toFixed(3));
+        paintTip();
+      }
+    }
+    if(verdict)return;
+    window.clearTimeout(timer);
+    if(ghost.isConnected)timer=window.setTimeout(()=>void ask(),220);
+  }
+  // Drawn rows only: a row scrolled away keeps its ghost hidden.
+  function mount(){
     const lane=g.root.querySelector<HTMLElement>(`[data-row="${CSS.escape(s.c.row)}"] .tl-lane`);if(!lane){ghost.remove();tip.remove();return;}
-    const total=g.span[1]-g.span[0],l=(dayNumber(s.c.start)-g.span[0])/total*100,w=(dayNumber(s.c.end)-dayNumber(s.c.start))/total*100;
-    ghost.style.setProperty('--l',l.toFixed(3));ghost.style.setProperty('--w',Math.max(w,0.4).toFixed(3));
     const own=s.c.bar&&s.c.action!=='copy'?lane.querySelector<HTMLElement>(`[data-bar="${CSS.escape(s.c.bar)}"]`):null;
     ghost.style.setProperty('--t',own?.style.getPropertyValue('--t')||lane.dataset.main||'7');
     ghost.replaceChildren(el('span',{class:'tl-lbl'},s.c.drop?.label||''));
     if(s.c.drop?.hue)ghost.className=`tl-bar tl-ghost duty-${s.c.drop.hue}`;
-    tip.style.setProperty('--l',Math.min(l+w,100).toFixed(3));
-    if(ghost.parentElement!==lane)lane.append(ghost,tip);
-    paintTip();window.clearTimeout(timer);timer=window.setTimeout(()=>void ask(),220);};
+    lane.append(ghost,tip);}
   session=s;return s;
 }
-const paint=(s:Session)=>(s as Session&{paint:()=>void}).paint();
 
 /** The day under the pointer on a row, or null off every timeline row. */
 function at(x:number,y:number):{g:Geometry;row:string;day:number}|null{
@@ -141,7 +156,7 @@ function pointerDrag(e:PointerEvent,g:Geometry,c:Change){
     const delta=p.day-from.day;
     if(c.action==='resize'){const end=Math.max(snap(dayNumber(c.end)+delta,g.zoom),dayNumber(c.start)+1);s.c={...c,end:dayOf(end)};}
     else{const start=snap(dayNumber(c.start)+delta,g.zoom);s.c={...c,start:dayOf(start),end:dayOf(start+len)};}
-    paint(s);};
+    s.paint();};
   // Every way out (let go, Escape) removes all three listeners, so a cancelled drag keeps nothing of the board alive.
   const stop=()=>{document.removeEventListener('pointermove',move);document.removeEventListener('pointerup',up);document.removeEventListener('keydown',esc,true);
     document.body.classList.remove('tl-dragging');};
@@ -155,15 +170,15 @@ function pointerDrag(e:PointerEvent,g:Geometry,c:Change){
 
 /** A keyboard gesture from a bar or a chip: arrows move it, Enter applies, Escape or leaving cancels. */
 function keyboard(from:HTMLElement,g:Geometry,c:Change):Session{
-  const s=begin(g,c);paint(s);
+  const s=begin(g,c);s.paint();
   const step=(e:KeyboardEvent,dir:1|-1)=>{const unit=e.shiftKey?'months':'weeks',by=(day:string)=>unit==='weeks'?plusDays(day,7*dir):byMonths(day,dir);
     if(s.c.action==='resize'){const end=by(s.c.end);if(end>s.c.start)s.c={...s.c,end};}
     else{const start=by(s.c.start);s.c={...s.c,start,end:plusDays(start,dayNumber(s.c.end)-dayNumber(s.c.start))};}};
   const rows=()=>[...g.root.querySelectorAll<HTMLElement>('.tl-row[data-row]')].map(r=>r.dataset.row!);
   s.key=e=>{
-    if(e.key==='ArrowLeft'||e.key==='ArrowRight'){e.preventDefault();step(e,e.key==='ArrowLeft'?-1:1);paint(s);
+    if(e.key==='ArrowLeft'||e.key==='ArrowRight'){e.preventDefault();step(e,e.key==='ArrowLeft'?-1:1);s.paint();
       announce(`${spanWords(s.c.start,s.c.end)}. Enter applies, Escape cancels.`);}
-    else if((e.key==='ArrowUp'||e.key==='ArrowDown')&&s.c.drop){e.preventDefault();const list=rows(),i=list.indexOf(s.c.row),next=list[i+(e.key==='ArrowUp'?-1:1)];if(next){s.c={...s.c,row:next};paint(s);}}
+    else if((e.key==='ArrowUp'||e.key==='ArrowDown')&&s.c.drop){e.preventDefault();const list=rows(),i=list.indexOf(s.c.row),next=list[i+(e.key==='ArrowUp'?-1:1)];if(next){s.c={...s.c,row:next};s.paint();}}
     else if(e.key==='Enter'){e.preventDefault();stop();void s.end(true);}
     else if(e.key==='Escape'){e.preventDefault();e.stopPropagation();stop();void s.end(false);announce('Cancelled');}};
   const keys=(e:KeyboardEvent)=>s.key(e),blur=()=>{stop();if(session===s)void s.end(false);};
@@ -181,7 +196,7 @@ if(typeof document!=='undefined'){
     const move=(m:PointerEvent)=>{if(!s&&Math.hypot(m.clientX-x0,m.clientY-y0)<5)return;chip.classList.add('dragging');document.body.classList.add('tl-dragging');
       const p=at(m.clientX,m.clientY);if(!p){if(s){s.ghost.remove();s.tip.remove();}return;}
       const start=dayOf(snap(p.day,p.g.zoom)),c:Change={action:drop.kind==='template'?'template':'create',row:p.row,start,end:dropEnd(start,drop),drop};
-      if(!s||s.g!==p.g){s?.ghost.remove();s?.tip.remove();s=begin(p.g,c);}else s.c=c;paint(s);};
+      if(!s||s.g!==p.g){s?.ghost.remove();s?.tip.remove();s=begin(p.g,c);}else s.c=c;s.paint();};
     const stop=()=>{document.removeEventListener('pointermove',move);document.removeEventListener('pointerup',up);document.removeEventListener('keydown',esc,true);
       chip.classList.remove('dragging');document.body.classList.remove('tl-dragging');};
     const up=(u:PointerEvent)=>{stop();if(s)void s.end(!!at(u.clientX,u.clientY));};

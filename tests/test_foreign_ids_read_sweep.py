@@ -28,7 +28,8 @@ WINDOW = {"starts_on": START, "ends_on": END}
 NO_ID = set("""action active_only archived archived_only as_of at background boot bucket context context_before
     copy_starts_on counts_only current_only day days decided details diagnostic_index duty_day effective end ends_on entry_name events
     field fingerprint fold for_me format from full group group_by grouping hide hide_leave_types include include_archived
-    include_colleagues include_evidence include_hidden include_history include_inactive include_trace include_unresolved kind known layers layout
+    include_colleagues include_evidence include_hidden include_history include_inactive include_trace include_unresolved
+    include_warnings kind known layers layout
     level limit limits lines local metric mine mode month offset on once open_limit open_offset outcome page page_size pairing part partial
     people people_scope phase proof q remediation_type revision search search_options section self_approved sort sort_by
     sort_direction source source_family start starts_on state status table table_key time to tool trainees_only type undo_revision unread
@@ -78,6 +79,7 @@ QUERY = {
     ("/api/people/{person_id}/timeline", "workspace_id"): "other_workspace_id",
     ("/api/people/{person_id}/timeline", "filter"): ("category_id", filtered("category_ids")),
     ("/api/planning-groups", "group_id"): "group",
+    ("/api/policies", "policy_id"): "policy_id",
     ("/api/policies/applies", "person_id"): "person_id",
     ("/api/policies/applies", "workspace_id"): "workspace_id",
     ("/api/policies/applies", "service_id"): "service_id",
@@ -149,6 +151,7 @@ QUERY = {
         ("assignment_type_ids", "assignment_type_id"), ("service_ids", "service_id"), ("location_ids", "location_id"))},
 }
 UNPROBED = {
+    ("/api/console/overview", "after_id"): "Exclusive lower bound on the operator's organisation page; test_operator_console.py",
     ("/api/admin/branding/history", "before"): "A version of the installation's own branding, which no organisation owns",
     ("/api/agent-calls", "cursor"): "Signed position, not a record lookup. Cross-scope replay tested in "
                                      "test_audit_siem_dev_portal.py::test_agent_calls_scoping_filtering_pagination_and_rbac",

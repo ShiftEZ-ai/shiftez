@@ -9,6 +9,44 @@
 from tests.test_client_empty_state_actions import run
 
 
+def test_requests_person_filter_reads_each_selection_once_and_uses_current_names(client_modules):
+    got = run(client_modules, r"""
+const tv=await mod('table_view.js'), req=await mod('requests.js');
+let visits=0, reads=0;
+const names=['Same','Other','Same','Last',...Array.from({length:20},(_,i)=>'Staff '+i)];
+const people=names.map((_,i)=>({id:'p'+i,get display_name(){visits++;return names[i];}}));
+const selected=['Last','Same','Missing'];
+const person=new Proxy(selected,{get(a,k){if(typeof k==='string' && /^\d+$/.test(k))reads++;return a[k];}});
+const c={...ctx,me:{...ctx.me,roles:['coordinator'],identity_id:'me'},catalogues:{people}};
+const queries=[];
+globalThis.fetch=async url=>{
+  if(!String(url).includes('/api/requests/all'))return json({views:[],defaults:{}});
+  // Count work only up to dispatch. Drawing the picker also reads the catalogue.
+  queries.push([String(url).split('?')[1],visits,reads]);
+  return json({items:[],total:0,limit:100,offset:0,has_more:false,counts:{to_decide:0,stages:{}}});
+};
+const hooks={query:new URLSearchParams(),setQuery(){},showDay(){}};
+tv.openFiltered('requests',{person},'A & B');
+await req.requestsPage(c,document.body,hooks);
+names[0]='Renamed';names[2]='Renamed';selected[0]='Gone';
+visits=reads=0;
+await req.refreshRequests();
+tv.openFiltered('requests',{});
+visits=reads=0;
+await req.refreshRequests();
+tv.openFiltered('person-requests',{person});
+visits=reads=0;
+await req.requestsPage(c,document.body,hooks,people[1]);
+console.log(JSON.stringify(queries));
+""")
+    assert got == [
+        ['q=A+%26+B&person_ids=p0%2Cp2%2Cp3&limit=100&offset=0', 24, 3],
+        ['q=A+%26+B&person_ids=00000000-0000-0000-0000-000000000000&limit=100&offset=0', 24, 3],
+        ['limit=100&offset=0', 0, 0],
+        ['person_id=p1&limit=100&offset=0', 0, 0],
+    ]
+
+
 def test_person_column_and_search_wording_follow_capability_across_roles(client_modules):
     got = run(client_modules, r"""
 const dom = await import(DOM_URL);

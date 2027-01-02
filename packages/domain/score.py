@@ -814,6 +814,7 @@ def placement_effects(data, validation, shift_id, person_ids, options=None, *, b
     rules, shapes and goals depend on the assignment. One baseline plus one shared scoring pass per candidate;
     the caller bounds the work. No stability baseline is invented for saved rotas.
     `trial_cache`: the caller's own, when it scores several sessions of the same rota (see `evaluate`)."""
+    from .allocation_score import _PlacementSessions
     from .conditions import EvaluationSnapshot
     from .date_sets import prepare_date_sets
     from .fairness import rota_dates
@@ -822,8 +823,8 @@ def placement_effects(data, validation, shift_id, person_ids, options=None, *, b
     from .validation_scope import edit_scope
     # Retained assignments keep their times/segments throughout these add/remove trials.
     data = EvaluationSnapshot(prepare_assignment_trials(data))
-    data.update(_participation_cache={}, _assignment_presence_cache={}, _categories_cache={},
-                _capabilities_cache={}, _scope_matches_cache={}, _restriction_interval_cache={})
+    data.update(_placement_sessions=_PlacementSessions(), _participation_cache={}, _assignment_presence_cache={},
+                _categories_cache={}, _capabilities_cache={}, _scope_matches_cache={}, _restriction_interval_cache={})
     shift_idx, shift = next((i, s) for i, s in enumerate(data['shifts']) if s['id'] == shift_id)
     if data.get('_date_set_cache') is None:
         data['_date_set_cache'] = prepare_date_sets(data)

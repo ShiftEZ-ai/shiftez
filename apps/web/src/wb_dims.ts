@@ -11,7 +11,7 @@ import {timeOfDayAt} from './times_of_day.js';
 import {isDim,personTags,priorityTag} from './schedule_dimensions.js';
 import type {Conditions,TimeOfDay} from './generated.js';
 import type {Row,WorkspaceData} from './types.js';
-import type {WbIcon} from './wb_icons.js';
+import type {WbIcon} from './icons.js';
 import type {ScheduleView,SortField,WbDim,WbStatus} from './wb_view.js';
 import {OPEN_NAMED,STATUS_GROUPS,STATUS_OF_PERSON,wbDim} from './wb_dim_defs.js';
 export {OPEN_NAMED,STATUS_FILTERS,STATUS_GROUPS,takenBy,WB_DIMS,wbDim,type WbDimension} from './wb_dim_defs.js';

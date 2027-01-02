@@ -383,8 +383,9 @@ def test_authenticated_unsafe_rows_refused_before_read_or_restore(settings, name
 
 
 def test_new_credential_columns_must_be_excluded_or_cleared():
+    excluded = recovery._non_portable_tables()
     for name, table in recovery._inventory().items():
-        if name in recovery._NON_PORTABLE:
+        if name in excluded:
             continue
         declared = getattr(tenancy.TABLES[name], "secret_columns", ())
         for column in recovery._archive_columns(table):

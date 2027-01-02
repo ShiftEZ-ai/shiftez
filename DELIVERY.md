@@ -386,3 +386,28 @@ A release from before this rule accepts only its own revision. Updating from suc
 - **After a restore, remove former staff details again:** A backup holds the personal details of everyone whose details were removed after it was taken. Before the restored system is opened to users, repeat each of those removals on People: mark the person as left if the backup still has them active, then use Remove personal details. Keep the list of removals (person ID and date, no names) outside the database, because the restored audit log ends at the backup. Published rotas are kept unchanged as the record of what was issued, while pages and downloads show "Former staff member" instead of the name.
 - **Schema-pinned rollback:** Because migrations are additive and images are immutable by digest, application rollbacks redeploy the previous verified `@sha256:...` digest without destructive database downgrades whenever the prior digest's recorded schema revision matches the current database (`PRIOR_SCHEMA_REV == SCHEMA_REV_AFTER` and no schema migration was applied). After a migration, `scripts/deploy_digest.sh` asks the prior image itself, before it replaces any container, whether it accepts the exact current revision. Without that answer, or without a recorded schema pin, it refuses automatic downgrade and fails loudly for roll-forward.
 - **Known limitation (first administrator recovery):** `python scripts/manage.py reissue-first-admin` works only on installations initialised with v0.1.2 or later (which record verifiable bootstrap setup evidence). On older installations, the command refuses with: "No unique pending first administrator with verifiable setup evidence. Use the original setup link if it still works. Otherwise ask the installation owner for verified recovery before upgrading."
+
+### Apply one approved PostgreSQL revision
+
+Use an immutable release and an independent approval bound to that release, the exact source and target revision IDs, and the target row's `sha256` in `migrations/safety_declarations.json`. This is the SHA-256 of the target Python source read as UTF-8 text and re-encoded as UTF-8, as in `migrations.safety.declaration`. Never derive approval from the candidate or the live head. Keep the same database and schema throughout. Run the usual read-only preflight, verify the backup, then run as the migration owner with `DATABASE_URL` or `DATABASE_URL_FILE`.
+
+```sh
+python scripts/manage.py migrate-approved --source-revision "$SRC" --target-revision "$DST" --declaration-sha256 "$HEX"
+```
+
+Append `--confirm-destructive "$DST"` exactly once for a reviewed destructive advance only. The database must record just `SRC`, and the release must have just one head, `DST`. An advance must be one pending step directly from `SRC`. An approved equal pair requires zero pending steps and the same checksum checks. It runs no migration or grants. Fresh setup and legacy multi-step upgrades use the ordinary migration commands separately.
+
+All online PostgreSQL Alembic commands in this release take the same database-wide session lock through commit and disconnect, including across legacy autocommit blocks. Use a dedicated direct psycopg connection. Transaction or statement pooling and shared backend sessions cannot guarantee this lifetime. The approved path also locks `alembic_version` with `ACCESS EXCLUSIVE NOWAIT` so an older writer cannot read a predecessor and start DDL before updating the version row. An existing reader can cause immediate refusal. New schema reads, including request checks, wait until transaction end. Drain traffic as needed. Stop incompatible clients and other writers before starting, including earlier clients already past their version read. Arbitrary SQL, separate connections and offline scripts are outside this protocol.
+
+Approved migrations must use Alembic's bound SQLAlchemy connection and one transaction. During the step, the connection refuses direct driver access (including raw psycopg connections, named cursors and COPY), autocommit and explicit transaction endings. SQL and batches are checked before the cursor sends them. This protects the supported migration APIs and assumes reviewed Python code in the immutable release. Ordinary upgrades retain their usual driver access.
+
+The command rechecks the exact final singleton inside that transaction. Exit zero with `MIGRATION_POST_HEAD_VERIFIED` confirms this step after commit. On failure stop, inspect the recorded head and resolve any uncertain commit before recovery. Never fall back to an unrestricted upgrade or assume a downgrade is safe.
+
+Keep other migration writers stopped between commands. After any separately authorized grant step, require **both** checks to exit zero, even for an equal pair. Use the API configuration and login for the first command and the worker configuration and login for the second.
+
+```sh
+python scripts/preflight.py --connect --require-production --target-revision "$DST"
+python scripts/preflight.py --connect --require-production --target-revision "$DST" --worker
+```
+
+Each checks the release and recorded head against the approval and runs the normal read-only runtime permission checks under a shared lock. The owner step alone cannot establish runtime access. Stop before cutover if either check fails.

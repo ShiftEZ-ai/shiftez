@@ -145,6 +145,17 @@ def _statements(tokens):
     return [statement for statement in statements if statement]
 
 
+def transaction_control(sql):
+    """Reject explicit transaction endings, including those in a batch, outside routine bodies."""
+    if not re.search(r'\b(COMMIT|END|ABORT|ROLLBACK|PREPARE)\b', sql, re.IGNORECASE):
+        return False
+    # PostgreSQL doesn't have SQLite's unquoted CREATE TRIGGER ... BEGIN ... END
+    # body. A function named begin must never hide a later statement.
+    tokens = _tokens(sql)
+    return any(token in {'COMMIT', 'END', 'ABORT', 'ROLLBACK'} or tokens[i:i + 2] == ['PREPARE', 'TRANSACTION']
+               for i, token in enumerate(tokens) if i == 0 or tokens[i - 1] == ';')
+
+
 def _identifier(token):
     return token[1:-1].replace('""', '"') if token.startswith('"') else token.lower()
 

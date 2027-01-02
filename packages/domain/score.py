@@ -336,8 +336,15 @@ def schedule_score(data, validation, options=None, baseline=None, limit=12, *, a
                 'rule_source_id': source_id}
 
     def policy_provenance(policy):
-        return provenance({'id': policy['id'], **policy['definition'], **(policy.get('template_line') or {}),
-                           'strength': policy['definition'].get('strength', 'medium')}) if policy else provenance()
+        if not policy:
+            return provenance()
+        definition = policy['definition']
+        line = policy.get('template_line') or {}
+        # Privacy checks resolve policy ownership by rule_source_id. A line ID is local to its policy.
+        return provenance({**definition, **line, 'policy_id': policy['id'],
+                           'line_id': line.get('line_id') or line.get('id'),
+                           'strength': definition.get('strength', 'medium')})
+
     assigned = defaultdict(list)  # person -> [(shift, participant)]
     for shift in shifts.values():
         for p in shift['participants']:

@@ -1,4 +1,4 @@
-import {abortSlot, latestSignal, request} from './api.js';
+import {abortSlot, latestSignal, onSessionReset, request} from './api.js';
 import {byLabel, distinct, el, readFailed, select, type Choice} from './dom.js';
 import {skeleton} from './loading.js';
 import {showDay} from './date_picker.js';
@@ -60,9 +60,9 @@ export function searchChoices(
  *  can check its draft again. */
 export function peoplePickerScope(workspace?: string, localChoices?: (day?: string) => Choice[], shift?: string,
   settled?: () => void) {
-  const fields = new Set<{draw: () => void; sharedPick: () => SharedPick | undefined}>();
+  const fields = new Set<{draw: () => void; sharedPick: () => SharedPick | undefined; dispose: () => void}>();
   const status = el('div', {class: 'hint span-2'});
-  let day: string | undefined, state: 'empty' | 'loading' | 'ready' | 'failed' = 'empty', failure: unknown;
+  let day: string | undefined, state: 'empty' | 'loading' | 'ready' | 'failed' | 'disposed' = 'empty', failure: unknown;
   let choices: Choice[] = [], choiceById = new Map<string, Choice>(), optionsTemplate: DocumentFragment | null = null;
   let sharing = false, pending: AbortController | undefined, reading: Promise<void> | undefined;
   let retained = new Map<string, string>(), savedNames: Record<string, string> = {}, hasSavedNames = false;
@@ -113,6 +113,7 @@ export function peoplePickerScope(workspace?: string, localChoices?: (day?: stri
   };
 
   function load(on?: string): Promise<void> {
+    if (state === 'disposed') return Promise.resolve();
     if (day === on && (state === 'loading' || state === 'ready')) return reading ?? Promise.resolve();
     const mine: Promise<void> = read(on).finally(() => { if (reading === mine) reading = undefined; });
     return reading = mine;
@@ -210,6 +211,8 @@ export function peoplePickerScope(workspace?: string, localChoices?: (day?: stri
       const kept = activeSavedNonmember();
       if (!sharing && !kept) return undefined;
       return async query => {
+        // The debounce may outlive this field or the whole form.
+        if (!fields.has(tracked)) return {choices: [], more: false};
         if (!meetsSearchMinimum(query)) { abortSlot(searchSlot); return {choices: [], more: false}; }
         if (!sharing) return {choices: searchChoices([], kept?.id, kept, query), more: false};
         const {people, has_more} = await request<PeoplePickerPage>(url(0, query), {signal: latestSignal(searchSlot)});
@@ -297,6 +300,7 @@ export function peoplePickerScope(workspace?: string, localChoices?: (day?: stri
     });
     const tracked = {
       draw: drawField,
+      dispose: () => { abortSlot(searchSlot); closePicker(); fields.delete(tracked); },
       sharedPick: () => sharedPick || (!controlled && !isSavedCurrent() && current && !choiceById.has(current) && field.input.selectedOptions[0]
         ? {id: current, name: field.input.selectedOptions[0].label} : undefined),
     };
@@ -321,7 +325,7 @@ export function peoplePickerScope(workspace?: string, localChoices?: (day?: stri
       explain();
       return refusal();
     };
-    return {...field, control, closePicker, ended, dispose: () => { abortSlot(searchSlot); closePicker(); fields.delete(tracked); }};
+    return {...field, control, closePicker, ended, dispose: tracked.dispose};
   }
 
   const ready = (on?: string) => state === 'ready' && on === day;
@@ -330,8 +334,16 @@ export function peoplePickerScope(workspace?: string, localChoices?: (day?: stri
     if (!ready(on)) throw new Error(state === 'failed' ? 'Retry the people list before saving.' : 'Load the people list before saving.');
   }
 
+  function dispose() {
+    if (state === 'disposed') return;
+    state = 'disposed';
+    offReset();
+    pending?.abort();
+    for (const field of fields) field.dispose();
+  }
   draw();
-  return {picker, load, status, ready, requireReady,
+  const offReset = onSessionReset(dispose);
+  return {picker, load, status, ready, requireReady, dispose,
     // For a save that comes sooner than the list (needed_read.ts).
     pending: () => reading, failed: () => state === 'failed' ? failure ?? new Error() : undefined, again: () => load(day)};
 }

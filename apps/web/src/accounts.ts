@@ -1,6 +1,6 @@
 /** Sign-in accounts: the public invitation / password-reset page, changing your own password, and the admin's
  *  invitation, one-time link and session-limit dialogs (Access & roles). Passwords only ever go to the API. */
-import {signedOutCard,collator,el,field,area,check,multi,button,note,formDialog,showDialog,notify,formatDate,type Choice,CAPABILITY,roleForCapability,armed,badge,bidi,plural,type Tone,download as save,syncProblem,validationSummary} from './dom.js';
+import {signedOutCard,collator,el,field,area,check,multi,button,note,formDialog,formInto,showDialog,notify,formatDate,type Choice,CAPABILITY,roleForCapability,armed,badge,bidi,plural,type Tone,download as save,syncProblem,validationSummary} from './dom.js';
 import {documentTitle} from './brand.js';
 import {request,command,ApiError} from './api.js';
 import {dataTable} from './table_view.js';
@@ -152,11 +152,12 @@ export function signInNameField(email:HTMLInputElement){
 /** `roles`: every role, those this person may not give disabled with why (role_grants.ts, maintenance). The invitation
  *  grants roles, so it takes a reason like every other grant (maintenance): the access history records it. */
 export function inviteDialog(choices:Choice[],refresh:()=>Promise<void>,roles:Choice[]){
-  formDialog('Invite a person','They get a sign-in to this app. You give them a one-time link; they choose their own password. You never see or set it.',form=>{
+  showDialog('Invite a person','They get a sign-in to this app. You give them a one-time link; they choose their own password. You never see or set it.',(body,close,tryClose,onClose)=>formInto(body,close,tryClose,form=>{
     const name=field('Name shown in the app','text','',{required:true,maxLength:160});
     const email=field('Email','email','',{required:true,maxLength:254,autocomplete:'off'});
     const username=signInNameField(email.input);
     const people=peoplePickerScope(undefined,()=>choices);
+    onClose(people.dispose);
     const person=people.picker('Their staff profile',{required:false,emptyLabel:'None (not on rotas)'});
     void people.load();
     const picked=multi('Access roles',roles,[roleForCapability(CAPABILITY.STAFF)]),reason=area('Reason');reason.input.required=true;
@@ -166,7 +167,7 @@ export function inviteDialog(choices:Choice[],refresh:()=>Promise<void>,roles:Ch
       const result=await command('account.invite',{display_name:name.input.value,email:email.input.value.trim(),username:username.input.value,person_id:person.input.value||null,roles:picked.values(),is_test:test.input.checked,reason:reason.input.value.trim()});
       await refresh();linkDialog('Invitation link',name.input.value,result);
     };
-  },'Create invitation');
+  },'Create invitation'));
 }
 
 /** A sign-in name from an email's local part, within the Username contract; '' when too little is left. */

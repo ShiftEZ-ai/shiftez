@@ -432,14 +432,27 @@ def test_two_workers_recover_a_lost_run_once(lost, monkeypatch):
     assert lost.state(lost.broken) == lost.state(lost.other) == ('succeeded', True)
 
 
-def test_a_person_can_end_a_run_on_its_pause_and_start_again(lost, breaks):
+@pytest.mark.parametrize('running_cap', [1, 2])
+def test_a_person_can_end_a_run_on_its_pause_and_start_again(lost, breaks, running_cap):
     breaks('unexpected')
-    worker.claim_pending(lost.engine)
+    assert worker.claim_pending(lost.engine)['id'] == lost.waiting
+    if running_cap == 2:
+        # The first claim cached the default policy. A settings change advances the organisation revision.
+        with transaction(lost.owner, write=True) as db:
+            org = db.get(m.Organisation, lost.h.seed['organisation_id'])
+            db.add(m.OrganisationSettings(organisation_id=org.id, values={
+                'worker_fair_share': {'heavy_running_cap': running_cap}}))
+            org.revision += 1
     lost.h.command('coordinator', 'job.create', {'workspace_id': lost.draft['id'], 'kind': 'generation'},
                    revision=lost.draft['revision'], status=409)  # one run a rota, as for any run
     lost.h.command('coordinator', 'job.cancel', {'reason': 'Synthetic cancel'}, lost.broken)
     again = lost.start('coordinator', lost.draft)
     lost.offset[0] += 60
+    if running_cap == 1:
+        # The other live solve in this organisation still holds its one slot.
+        assert worker.claim_pending(lost.engine) is None
+        assert lost.state(again)[0] == 'queued'
+        lost.h.command('coordinator', 'job.cancel', {'reason': 'Synthetic cancel'}, lost.waiting)
     assert worker.claim_pending(lost.engine)['id'] == again
     assert lost.state(lost.broken)[0] == 'cancelled'
 

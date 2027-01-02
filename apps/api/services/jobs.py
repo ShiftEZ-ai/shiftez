@@ -18,7 +18,7 @@ from apps.api.snapshots import (currency_hint, currency_match, domain_snapshot,
                                 preparation_stamp, prepared_event_currency_matches,
                                 publication_score_baseline, recorded_toolchain, snapshot_hash, workspace_content)
 from .common import scoped, expected
-from .job_slots import CHECK_NOT_STARTED, expire_validation
+from .job_slots import CHECK_NOT_STARTED, expire_validation, require_heavy_queue_room, is_heavy_kind
 from .planning import draft, changed, chunks, assignment_source
 from .generation_resume import (clear_candidate_evidence, clear_generation_resume,
                                 generation_created_at, resume_current, resume_expired,
@@ -76,6 +76,7 @@ def enqueue_catalogue_proof(db, actor, candidate):
     require(not candidate['blocked'], 'CONVERSION_BLOCKED', 'Resolve the department conversion blockers first',
             409, candidate['blocked'])
     require(candidate['bindings'], 'NOTHING_TO_MOVE', 'No legacy sources remain to convert', 409)
+    require_heavy_queue_room(db, actor.department_id)
     rotas = list(db.scalars(select(m.Workspace.id).where(m.Workspace.department_id == actor.department_id,
         shared_clause(),
         m.Workspace.status.in_(['draft', 'submitted', 'approved'])).order_by(m.Workspace.id)))
@@ -263,6 +264,10 @@ def _legacy_proposal_engine(db, actor, workspace):
 
 def create_job(db, actor, command, settings):
     value, workspace = _job_request(db, actor, command)
+    # The generation admission reader is intentionally read-only. The writer repeats this locked check below;
+    # skipping it during the capture avoids issuing SELECT FOR UPDATE in that read transaction.
+    if is_heavy_kind(value.kind) and '_generation_admission_capture' not in db.info:
+        require_heavy_queue_room(db, workspace.department_id)
     if value.kind == 'generation':
         defaults, baseline = baseline_generation_context(db, workspace)
         options = resolve_generation_options(defaults, value.generation_options)
@@ -804,6 +809,7 @@ def continue_generation(db, actor, command, settings):
             'STALE_INPUTS', 'Scheduling population roles changed; start a fresh run', 409)
     if '_generation_admission_capture' in db.info:
         return {}
+    require_heavy_queue_room(db, workspace.department_id)
     snapshot['_generation_request'] = request
     if scope.get('_generation_authority_pending'):
         snapshot['_generation_authority_pending'] = True

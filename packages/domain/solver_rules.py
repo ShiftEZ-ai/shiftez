@@ -93,6 +93,7 @@ from .rule_serialization import stored_definition
 # 159: exact regular workload exemptions use nominal days and skip exempt credits (#6248).
 # 160: count duties once per date-set occurrence (#6248).
 # 161: allocate separate credits only for opted-in occurrence minima (#6248).
+# 168: compile weekly limits against the rank, programme or skill held on each side of midnight (#5398).
 # 170: own kept places already over consecutive-days overtime extension or per-supervisor duty limits no longer force INFEASIBLE when nothing new worsens them (#5029).
 COMPILER_VERSION = 'cp-sat-170'
 PLANNING_LIMITS = {'max_sessions': 1500, 'max_people': 500, 'max_period_days': 31}

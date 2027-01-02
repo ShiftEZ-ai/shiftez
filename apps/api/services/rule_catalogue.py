@@ -1145,6 +1145,7 @@ def _people_table(data, explained, actor, lo, hi, *, captured=False):
         occurrence_set = quota.get('date_set_id')
         signature = json.dumps([where, overtime, quota.get('window_alignment'), quota.get('window_days'),
                                 *([occurrence_set] if occurrence_set else []),
+                                *(['independent_minimum'] if quota.get('independent_minimum') else []),
                                 scope.get('assignment_type_ids') or scope.get('assignment_type_id')],
                                sort_keys=True, default=str)
         key = f"{rule['rule_id']}:{hashlib.sha256(signature.encode()).hexdigest()[:12]}"
@@ -1161,6 +1162,8 @@ def _people_table(data, explained, actor, lo, hi, *, captured=False):
         if occurrence_set:
             name = data.get('date_sets', {}).get(occurrence_set, {}).get('name', 'date set')
             label += f' per occurrence of {name}'
+            if quota.get('independent_minimum'):
+                label += ' (separate minimum)'
         elif quota.get('window_alignment') == 'calendar_month':
             label += ' per month'
         elif quota.get('window_alignment') == 'calendar_week':

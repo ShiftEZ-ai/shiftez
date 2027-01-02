@@ -51,6 +51,21 @@ def test_a_note_on_an_unchanged_session_without_a_conflict_says_that_nobody_got_
 
 
 @pytest.mark.parametrize('worker', [False, True])
+def test_new_times_with_a_reason_nobody_needs_report_that_nobody_got_an_exception(h, worker):
+    from tests.test_be18_command_latency import worker_up
+    people = h.seed['people'][:2]
+    w, shift, _ = assigned(h)
+    if worker:
+        worker_up(h)
+    start, end = '2026-10-04T13:00:00+02:00', '2026-10-04T17:00:00+02:00'
+    saved = h.command('coordinator', 'shift.update', payload(
+        h, w, shift, start=start, end=end, people=people, override_reason=REASON), revision=w['revision'])
+    assert saved['override_applied'] is False and 'No person' in saved['override_notice']
+    [moved] = h.detail(w)['shifts']
+    assert moved['start'] != shift['start'] and {p['override_reason'] for p in moved['participants']} == {None}
+
+
+@pytest.mark.parametrize('worker', [False, True])
 def test_a_preview_refuses_an_untargeted_reason_while_somebody_has_a_conflict(h, worker):
     from apps.worker.main import process_one
     from tests.test_planner_preview_async import enqueue
@@ -68,7 +83,7 @@ def test_a_preview_refuses_an_untargeted_reason_while_somebody_has_a_conflict(h,
 
 
 def test_a_worker_preview_admits_the_reasoned_replacement_that_the_save_admits(h):
-    """The preview enforces its check after the trial ended; it must still know whom the reason was given for."""
+    """The old person was over the same limit: leaving the session gives them nothing that needs a reason."""
     from apps.worker.main import process_one
     from tests.test_planner_preview_async import enqueue
     from tests.test_replace_person_admission import (FRIDAY, MONDAY, THURSDAY, TUESDAY, WEDNESDAY, WEEKLY, replacing, rota,

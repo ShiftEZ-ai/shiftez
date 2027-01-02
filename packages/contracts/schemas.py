@@ -3899,6 +3899,7 @@ class BlockQuota(Schema):
     # calendar_week / calendar_month: each week (from the department's first weekday) or month, cut at the rule's dates.
     window_alignment: Literal["rolling", "fixed", "calendar_week", "calendar_month", "date_set_occurrence"] = "rolling"
     date_set_id: ID | None = _optional_setting()
+    independent_minimum: bool = Field(default=False, strict=True, exclude_if=lambda value: not value)
     window_anchor_on: date | None = None
     prorate_partial_windows: bool = False
     prorate_department_days: bool = False
@@ -3935,6 +3936,8 @@ class BlockQuota(Schema):
         occurrence = self.window_alignment == 'date_set_occurrence'
         if occurrence != (self.date_set_id is not None):
             raise quota_setting_error('date_set_id', 'Choose a date set only when counting per date-set occurrence')
+        if self.independent_minimum and not occurrence:
+            raise quota_setting_error('independent_minimum', 'Only a date-set occurrence can require separate duties')
         if occurrence:
             if self.metric != 'duties' or self.comparison == 'target' or self.target_amount is not None:
                 raise ValueError('Count duties per occurrence with a minimum or maximum, without a separate target')
@@ -4747,6 +4750,7 @@ if set(COMBINING_OPERATOR_BY_KIND) != set(get_args(PrimitiveKind)):
 class WorkloadPeriod(Schema):
     kind: Literal['day', 'calendar_week', 'calendar_month', 'rolling', 'fixed', 'block', 'date_set_occurrence']
     date_set_id: ID | None = _optional_setting()
+    independent_minimum: bool = Field(default=False, strict=True, exclude_if=lambda value: not value)
     days: int | None = Field(default=None, ge=1, le=BLOCK_QUOTA_MAX_DAYS, strict=True)
     starts_on: date | None = None
     ends_on: date | None = None
@@ -4758,6 +4762,8 @@ class WorkloadPeriod(Schema):
     def configured(self):
         if (self.kind == 'date_set_occurrence') != (self.date_set_id is not None):
             raise ValueError('Choose a date set only when counting per date-set occurrence')
+        if self.independent_minimum and self.kind != 'date_set_occurrence':
+            raise ValueError('Only a date-set occurrence can require separate duties')
         if (self.kind in ('rolling', 'fixed')) != (self.days is not None):
             raise ValueError('Only rolling/fixed periods take a required number of days')
         if self.starts_on and self.ends_on and self.ends_on <= self.starts_on:

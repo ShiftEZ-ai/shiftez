@@ -979,6 +979,7 @@ export type BlockQuota = {
   "window_days"?: number | null;
   "window_alignment"?: "rolling" | "fixed" | "calendar_week" | "calendar_month" | "date_set_occurrence";
   "date_set_id"?: string | null;
+  "independent_minimum"?: boolean;
   "window_anchor_on"?: string | null;
   "prorate_partial_windows"?: boolean;
   "prorate_department_days"?: boolean;
@@ -9899,6 +9900,7 @@ export type WorkerSummary = {
 export type WorkloadPeriod = {
   "kind": "day" | "calendar_week" | "calendar_month" | "rolling" | "fixed" | "block" | "date_set_occurrence";
   "date_set_id"?: string | null;
+  "independent_minimum"?: boolean;
   "days"?: number | null;
   "starts_on"?: string | null;
   "ends_on"?: string | null;

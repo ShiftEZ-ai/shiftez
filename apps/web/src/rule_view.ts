@@ -122,7 +122,7 @@ const windowWords=(rule:Row)=>rule.window==='rolling'?runWords(Number(rule.windo
 /** A quota's period: "each week", "each month", "every 14 days", "in any 7 calendar days", "over the whole period". */
 export function quotaPeriod(rule:Row):string{
   const days=Number(rule.window_days);
-  if(rule.window_alignment==='date_set_occurrence')return 'per date-set occurrence';
+  if(rule.window_alignment==='date_set_occurrence')return 'per date-set occurrence'+(rule.independent_minimum?' (separate minimum)':'');
   if(rule.window_alignment==='calendar_week')return 'each week';
   if(rule.window_alignment==='calendar_month')return 'each month';
   if(!rule.window_days)return 'over the whole period';

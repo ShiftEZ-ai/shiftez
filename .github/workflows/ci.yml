@@ -280,6 +280,7 @@ jobs:
       # Main seeds a compressed, checksummed archive. PRs can only consume it, never publish it.
       - name: Restore optional PR interpreter
         id: pr_python_cache
+        timeout-minutes: 1
         if: >-
           vars.CI_PR_STANDALONE_PYTHON == 'true' &&
           (github.event_name == 'pull_request' ||
@@ -298,6 +299,10 @@ jobs:
           (github.ref == 'refs/heads/main' && github.job == 'tests' && matrix.shard == 1 &&
           steps.pr_python_cache.outputs.cache-hit != 'true'))
         run: python scripts/ci_pr_python.py
+
+      - name: Log main shard SQLite version
+        if: vars.CI_PR_STANDALONE_PYTHON == 'true' && github.ref == 'refs/heads/main' && steps.pr_python.outcome == 'skipped'
+        run: python -c "import sqlite3; print('Using setup-python, SQLite', sqlite3.sqlite_version)"
 
       - name: Save verified PR interpreter
         if: github.ref == 'refs/heads/main' && steps.pr_python.outputs.verified == 'true'

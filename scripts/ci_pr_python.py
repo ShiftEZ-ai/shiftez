@@ -34,8 +34,10 @@ def prepare(archive):
 def activate(archive):
     """Leave setup-python first on PATH until all checks, including the interpreter probe, pass."""
     verify(archive)
-    dest = Path(tempfile.mkdtemp(dir=archive.parent))
+    # The score-check worker starts this interpreter under a different UID. RUNNER_TEMP can be under a private home.
+    dest = Path(tempfile.mkdtemp(prefix="pr-python-", dir="/tmp"))
     subprocess.run(["tar", "-xzf", archive, "-C", dest], check=True, timeout=30)
+    dest.chmod(0o755)
     bin_dir = dest / "python/bin"
     probe = subprocess.run(
         [bin_dir / "python", "-I", "-c",
@@ -45,6 +47,12 @@ def activate(archive):
     version, sqlite, openssl = probe.stdout.strip().split(maxsplit=2)
     if version != VERSION:
         raise ValueError("standalone Python version mismatch")
+    launcher = ["sudo", "-n"] if os.geteuid() else []
+    subprocess.run(
+        [*launcher, "setpriv", "--reuid=nobody", "--regid=nogroup", "--clear-groups", "--",
+         bin_dir / "python", "-I", "-B", "-c", "import encodings, sqlite3, ssl"],
+        cwd="/tmp", env={}, capture_output=True, check=True, timeout=10,
+    )
     with Path(os.environ["GITHUB_PATH"]).open("a", encoding="utf-8") as path:
         print(bin_dir, file=path)
     print(f"Using python-build-standalone {version}+{RELEASE}, SQLite {sqlite}, {openssl}")

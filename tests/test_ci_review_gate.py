@@ -93,7 +93,7 @@ def test_a_routine_pull_request_passes_without_reading_any_review(gate):
 @pytest.mark.parametrize("path", [
     ".github/workflows/ci.yml", "migrations/versions/0001_synthetic.py", CRITICAL, "packages/contracts/tenancy.py",
     "packages/contracts/schemas.py", "infra/compose.yml", "scripts/ci_review_gate.py", "scripts/deploy_digest.sh",
-    "scripts/ci_static.py",
+    "scripts/ci_static.py", "scripts/ci_pr_python.py",
     "apps/api/auth.py", "apps/api/db.py", "apps/api/services/access.py", "apps/api/services/feature_flags.py"])
 def test_a_critical_path_waits_for_a_verdict(gate, path):
     code, output, summary, _ = gate(files=[ROUTINE, path])

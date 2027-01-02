@@ -1,5 +1,6 @@
 """The optional PR interpreter never replaces the default on a failed download or probe."""
 import hashlib
+import os
 from pathlib import Path
 import sqlite3
 import subprocess
@@ -34,7 +35,9 @@ def test_pr_checks_every_cache_read_before_extracting_or_running_anything(runner
     assert "Using setup-python" in message and sqlite3.sqlite_version in message
 
 
-@pytest.mark.parametrize("result", ["ok", "wrong version", "broken tar", "broken probe", "timeout"])
+@pytest.mark.parametrize("result", [
+    "ok", "wrong version", "broken tar", "broken probe", "timeout", "worker denied",
+])
 def test_pr_activates_only_an_extracted_and_probed_interpreter(runner, result, monkeypatch, capsys):
     runner.write_bytes(b"verified")
     calls = []
@@ -47,23 +50,42 @@ def test_pr_activates_only_an_extracted_and_probed_interpreter(runner, result, m
             if result == "broken tar":
                 raise subprocess.CalledProcessError(2, args)
             return
-        assert args[0] == calls[0][-1] / "python/bin/python"
+        python = calls[0][-1] / "python/bin/python"
+        if len(calls) == 3:
+            launcher = ["sudo", "-n"] if os.geteuid() else []
+            assert args[:args.index(python)] == [*launcher, "setpriv", "--reuid=nobody", "--regid=nogroup",
+                                                 "--clear-groups", "--"]
+            assert kwargs["env"] == {} and kwargs["cwd"] == "/tmp"
+            if result == "worker denied":
+                raise subprocess.CalledProcessError(1, args)
+            return
+        assert args[0] == python
         if result == "broken probe":
             raise subprocess.CalledProcessError(1, args)
         if result == "timeout":
             raise subprocess.TimeoutExpired(args, timeout)
-        version = runtime.VERSION if result == "ok" else "3.14.0"
+        version = "3.14.0" if result == "wrong version" else runtime.VERSION
         return subprocess.CompletedProcess(args, 0, stdout=f"{version} 3.55.0 OpenSSL test\n")
 
     monkeypatch.setattr(subprocess, "run", run)
-    runtime.main()
+    runner.parent.chmod(0o700)
+    try:
+        runtime.main()
+        if result == "ok":
+            dest = calls[0][-1]
+            assert dest.parent == Path("/tmp")
+            assert dest.stat().st_mode & 0o777 == 0o755
+            assert runner.parent.stat().st_mode & 0o777 == 0o700
+            assert len(calls) == 3
+    finally:
+        calls[0][-1].rmdir()
     path = runner.parent / "path"
     message = capsys.readouterr().out
     if result == "ok":
         assert path.read_text().splitlines() == [str(calls[1][0].parent)]
         assert "Using python-build-standalone" in message and "SQLite 3.55.0" in message
     else:
-        assert not path.exists() and "Using setup-python" in message
+        assert not path.exists() and "::warning::" in message and "Using setup-python" in message
     assert not (runner.parent / "output").exists()
 
 
@@ -106,6 +128,9 @@ def test_only_shards_opt_in_and_only_main_can_save_the_archive():
         steps = workflow["jobs"][name]["steps"]
         restore, prepare, save = [step for step in steps if "PR interpreter" in step.get("name", "")]
         assert restore["with"] == save["with"]
+        assert restore["timeout-minutes"] == 1
+        log = next(step for step in steps if "sqlite3.sqlite_version" in step.get("run", ""))
+        assert "github.ref == 'refs/heads/main'" in log["if"] and "steps.pr_python.outcome == 'skipped'" in log["if"]
         assert restore["continue-on-error"] and save["continue-on-error"]
         for step in (restore, prepare):
             assert step["if"].startswith("vars.CI_PR_STANDALONE_PYTHON == 'true' &&")

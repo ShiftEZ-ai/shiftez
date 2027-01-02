@@ -267,6 +267,7 @@ def test_a_moved_bar_comes_back_with_undo(browser, live_server, all_roles, schem
         context.close()
 
 
+@pytest.mark.full_browser  # The shell reports alerts as denied, and the settings then show other controls.
 def test_an_unrelated_message_during_a_slow_refresh_cannot_take_a_drops_undo(browser, live_server, all_roles):
     """Review maintenance: a chip dropped on the board, the refresh after it is held, then Account › Notifications › Turn off (tab alerts). The
     saved rotation keeps its own Undo; "Desktop alerts are off." offers none (its Undo would have removed the rotation)."""

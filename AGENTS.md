@@ -26,7 +26,7 @@ Define every shared concept once across backend and frontend—never duplicate d
 
 - **Setup:**
   - `npm ci --ignore-scripts`
-  - `pip install --require-hashes -r requirements/build.lock -r requirements/test.lock -r requirements/postgres.lock -r requirements/policy.lock -r requirements/hosted-lint.lock` (Linux x86-64, Python 3.13; otherwise see README)
+  - `pip install --require-hashes -r requirements/build.lock -r requirements/test.lock -r requirements/postgres.lock -r requirements/policy.lock -r requirements/hosted-lint.lock` (Linux x86-64/aarch64, Python 3.13; otherwise see README)
 - **Build web:** `npm run build` (the compiled modules are in `.run/web-build/modules`; the build also adds one file per module, such as `dom.js`, so a browser test can import the running app's own modules. The app never loads those files, and the image has none)
 - **Run API + worker (dev):** `python scripts/dev.py` (requires `npm run build` first; initialize local DB with `python scripts/manage.py migrate` or `python scripts/manage.py init-demo`)
 - **Seed a synthetic department (local):** `python -m scripts.golden_department --local http://127.0.0.1:8000 --size s --shape clinic --seed 0` (sizes, shapes and the test helper: README, Synthetic Departments)

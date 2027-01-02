@@ -2000,8 +2000,8 @@ def test_every_web_shard_uses_the_one_client_that_the_web_build_job_built():
     assert "cache" not in node["with"]
     assert npm_cache["with"] == {
         "path": "~/.npm",
-        "key": "npm-${{ runner.os }}-${{ hashFiles('package-lock.json') }}",
-        "restore-keys": "npm-${{ runner.os }}-",
+        "key": "npm-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('package-lock.json') }}",
+        "restore-keys": "npm-${{ runner.os }}-${{ runner.arch }}-\nnpm-${{ runner.os }}-\n",
     }
     # The stamp is written straight after the build it describes, and checked before the upload.
     assert build["run"].splitlines() == [

@@ -1623,6 +1623,11 @@ class FindingCauses:
             from .validation import workload_day_groups
             return frozenset(day.toordinal() for day in workload_day_groups(duties[pid], zone))
 
+        @cache
+        def _overlapping(sid):
+            start, end = live_times[sid]
+            return frozenset(other for other, (a, b) in live_times.items() if a < end and start < b)
+
         categories_map = fast_dict.get('categories') or {}
         duty_categories_map = fast_dict.get('_duty_categories') if '_duty_categories' in fast_dict else None
 
@@ -1931,7 +1936,7 @@ class FindingCauses:
                 'segments': [], 'fixed': False, 'team_lead': False,
                 'id': 'candidate-' + pid, 'shift_id': sid,
             }
-            near = {row['id'] for row in live if live_times[row['id']][0] < end and start < live_times[row['id']][1]}
+            near = _overlapping(sid)
             before = [d[0]['id'] for d in mine if d[2] < start][-1:]
             after = [d[0]['id'] for d in mine if d[2] > start][:1]
             own = {d[0]['id'] for d in mine}
@@ -2000,10 +2005,12 @@ class FindingCauses:
                     include_fairness_goals=has_mandatory_balance_goals,
                     session_focus=session_focus,
                     _skip_rounds=True,
+                    _errors_only=True,
                 )
                 errors = []
                 if base_check is not None:
-                    new = with_unresolved_quotas(new_candidate_findings(base_check, trial), trial, base_check)
+                    new = with_unresolved_quotas(
+                        new_candidate_findings(base_check, trial, errors_only=True), trial, base_check)
                     errors = [row for row in new if row.get('severity') == 'error']
                     if not errors:
                         return []
@@ -2049,10 +2056,11 @@ class FindingCauses:
                         include_fairness_goals=has_mandatory_balance_goals,
                         session_focus=session_focus,
                         _skip_rounds=True,
+                        _errors_only=True,
                     )
                     errors = [
                         row for row in with_unresolved_quotas(
-                            new_candidate_findings(unchanged_check, trial), trial, unchanged_check
+                            new_candidate_findings(unchanged_check, trial, errors_only=True), trial, unchanged_check
                         )
                         if row.get('severity') == 'error'
                     ]

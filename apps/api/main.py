@@ -2564,7 +2564,7 @@ def create_app(settings: Settings | None = None, engine=None):
                 command = s.Command(kind='generation.apply', expected_revision=revision,
                                     payload=value.model_dump(mode='json'))
                 inputs = read_selection(db, actor, command, full_check=True)
-            plan = solve_selection(**inputs)
+            plan = solve_selection(**inputs, preview_only=True)
             with transaction(reader) as db:
                 if not postgres:
                     db.execute(text('BEGIN'))
@@ -2596,7 +2596,7 @@ def create_app(settings: Settings | None = None, engine=None):
                 from packages.domain.generation import effective_engine
                 require(effective_engine(inputs['frozen'], settings.generation_engine) == 'cp_sat',
                         'SOLVER_UNAVAILABLE', 'Continuation checks require the constraint scheduler', 409)
-            plan = solve_selection(**inputs)
+            plan = solve_selection(**inputs, preview_only=True)
             with transaction(reader) as db:
                 if not postgres:
                     db.execute(text('BEGIN'))

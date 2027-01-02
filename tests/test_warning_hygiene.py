@@ -124,6 +124,7 @@ def test_worker_describe_handles_missing_payload_ids_without_null_pk_warnings():
         engine.dispose()
 
 
+@pytest.mark.own_statements
 @pytest.mark.integration
 def test_workspace_graph_criteria_concurrent_cold_cache_never_leaks_private_drafts(tmp_path, monkeypatch):
     """Concurrent coordinators hitting cold SQLAlchemy lambda caches must never leak private-draft rows."""

@@ -1,14 +1,18 @@
 """Compiled client unit tests (Node, no browser) verifying that the Rotation board hides its timeline toolbar when the
 department has no active programmes, while keeping the full toolbar whenever programmes exist (including empty windows
-and zero-match searches) or for a trainee's own board."""
+and zero-match searches) or for a trainee's own board.
+Check drag eligibility when filtering the board to a single trainee."""
 import json
 import subprocess
+
+import pytest
 
 from .test_client_menu_keep import SELECTORS
 from .test_client_toast_save import FAKE_DOM
 
 
-def _run_rotation_board_scenarios(client_modules):
+@pytest.fixture(scope='module')
+def board_scenarios(client_modules):
     board_url = (client_modules / 'rotation_board.js').as_uri()
     script = FAKE_DOM + SELECTORS + f"""
 for (const k of ['HTMLInputElement', 'HTMLSelectElement', 'HTMLTextAreaElement', 'HTMLFormElement', 'HTMLFieldSetElement']) {{
@@ -204,8 +208,39 @@ enterAgain.key = 'Enter';
 again.dispatchEvent(enterAgain);
 await frames();
 out.searchedBeforeSignOut = inspect(left.host);
-(await import({json.dumps((client_modules / 'api.js').as_uri())})).clearSessionState();
+const api = await import({json.dumps((client_modules / 'api.js').as_uri())});
+api.clearSessionState();
 out.nextPerson = (await mount(populatedBoard, {{ programmes: activeProgramme }})).snap;
+
+// 8. Repainting one trainee must not read another trainee's rotation ID.
+const {{ mock }} = await import('node:test');
+mock.timers.enable({{ apis: ['Date'], now: Date.UTC(2026, 9, 1) }});
+const dates = {{ starts_on: '2026-10-01', ends_on: '2026-11-01' }};
+const mounting = mount({{
+  ...populatedBoard,
+  rotations: populatedBoard.people.map(p =>
+    ({{ ...dates, id: 'rot-' + p.id, person_id: p.id }})),
+  changes: [{{ id: 'c', person_id: 'p-2', rotation_id: 'rot-p-2', proposed: dates }}],
+  leave: [{{ ...dates, person_id: 'p-2', kind: 'leave', label: 'Leave',
+    stage: 'approved' }}],
+}}, {{ programmes: activeProgramme }});
+// Join the board's in-flight read to count ID accesses on the actual decoded record.
+const path = fetched.find(p => p.startsWith('/api/rotation-board'));
+const [other] = (await api.get(path)).rotations;
+let reads = 0;
+const id = other.id;
+Object.defineProperty(other, 'id', {{ get() {{ reads++; return id; }} }});
+const {{ host }} = await mounting;
+out.initialReads = reads;
+reads = 0;
+const filter = host.querySelector('.dt-search');
+filter.value = 'Two';
+filter.dispatchEvent(new Event('input'));
+filter.dispatchEvent(Object.assign(new Event('keydown'), {{ key: 'Enter' }}));
+await frames();
+out.bars = Object.fromEntries(host.querySelectorAll('.tl-bar[data-bar]').map(b =>
+  [b.getAttribute('data-bar'), b.classList.contains('movable')]));
+out.hiddenReads = reads;
 
 console.log(JSON.stringify(out));
 process.exit(0);
@@ -215,8 +250,8 @@ process.exit(0);
     return json.loads(proc.stdout)
 
 
-def test_empty_rotation_board_hides_toolbar_until_a_programme_exists(client_modules):
-    got = _run_rotation_board_scenarios(client_modules)
+def test_empty_rotation_board_hides_toolbar_until_a_programme_exists(board_scenarios):
+    got = board_scenarios
 
     for key in ('editorZeroPeople', 'editorWithDeptPeopleAndRetiredProgramme'):
         snap = got[key]
@@ -299,7 +334,19 @@ def test_empty_rotation_board_hides_toolbar_until_a_programme_exists(client_modu
     assert mine['controls']['newProgramme'] is False
 
 
-def test_a_sign_out_forgets_the_board_of_the_person_who_left(client_modules):
-    got = _run_rotation_board_scenarios(client_modules)
+def test_a_sign_out_forgets_the_board_of_the_person_who_left(board_scenarios):
+    got = board_scenarios
     assert got['searchedBeforeSignOut']['emptyHeading'] == 'No one matches'
     assert got['nextPerson']['emptyHeading'] == ''
+
+
+def test_drag_handles_only_check_rotations_of_the_drawn_trainee(board_scenarios):
+    got = board_scenarios
+    assert got['bars'] == {
+        'rot-p-2': True,
+        'change:c': False,
+        'leave:p-2:0': False,
+        'plan:p-2:2026-11-01': False,
+    }
+    assert got['initialReads'] > 0
+    assert got['hiddenReads'] == 0

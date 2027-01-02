@@ -1981,7 +1981,7 @@ def test_leave_workbook_rows_and_day_grid_share_review_and_undo(browser, live_se
         expect(lines.get_by_role('columnheader').first).to_have_text('File row')
         expect(lines.get_by_text('Not found', exact=True)).to_have_count(1)
         expect(lines.get_by_text('No leave type named like this.')).to_have_count(1)
-        expect(lines.get_by_text('2 matches', exact=True)).to_have_count(1)
+        expect(lines.get_by_text('Person: “Twin (test)” names more than one person. Use a staff number.')).to_have_count(1)
         expect(lines.get_by_text('Already there', exact=True)).to_have_count(1)
         expect(lines.get_by_role('row').filter(has_text='10977').get_by_text('Overlapping leave')).to_be_visible()
         expect(lines.get_by_text('New', exact=True)).to_have_count(0)

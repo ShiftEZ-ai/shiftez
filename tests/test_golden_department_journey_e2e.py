@@ -16,7 +16,7 @@ from tests.test_mandatory_order_lifecycle import generated
 from tests.test_p0_quota_context_bounds_typeerror import block, line, quota
 from tests.test_rule_catalogue_api import approve, propose
 
-pytestmark = pytest.mark.invariant(guards=(
+pytestmark = [pytest.mark.integration, pytest.mark.invariant(guards=(
     "packages/domain/",
     "packages/contracts/",
     "apps/api/main.py",
@@ -31,7 +31,7 @@ pytestmark = pytest.mark.invariant(guards=(
     "tests/conftest.py",
     "pyproject.toml",
     "requirements/",
-))
+))]
 
 START, CHANGE, END = "2026-10-04", "2026-10-07", "2026-10-11"
 

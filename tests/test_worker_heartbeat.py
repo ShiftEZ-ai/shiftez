@@ -250,3 +250,23 @@ def test_long_running_job_pings_from_its_valid_database_lease(h, monkeypatch, mo
 
     assert worker.process_one(h.app.state.engine, scheduler=scheduler)
     assert len(monitor[0]) == 1
+
+
+def test_alive_file_failure_does_not_stop_work_or_disclose_path_and_recovers(monkeypatch, tmp_path, caplog):
+    monkeypatch.setattr(worker, '_alive_file_retry_at', None, raising=False)
+    alive = tmp_path / 'private-mount' / 'worker-alive'
+    monkeypatch.setattr(worker, 'ALIVE_FILE', str(alive))
+    moment = [0]
+    monkeypatch.setattr(worker, 'time', SimpleNamespace(monotonic=lambda: moment[0]))
+    for _ in range(2):
+        worker.heartbeat(None, record_worker=False)
+    assert [(r.message, r.error_code) for r in caplog.records] == [('worker_alive_file_failed', 'FileNotFoundError')]
+    assert 'private-mount' not in repr([r.__dict__ for r in caplog.records])
+    alive.parent.mkdir()
+    moment[0] += 60
+    monkeypatch.setattr(worker.organisation_faults, 'lasting', lambda: True)
+    worker.heartbeat(None, record_worker=False)
+    assert not alive.exists()
+    monkeypatch.setattr(worker.organisation_faults, 'lasting', lambda: False)
+    worker.heartbeat(None, record_worker=False)
+    assert alive.read_text()

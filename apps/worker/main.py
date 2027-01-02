@@ -2866,15 +2866,27 @@ GENERATION_HEARTBEAT_SECONDS = 1
 # renewed. Both together stay below the silence after which the page says that the scheduler may have stopped (run_watch.ts).
 EVIDENCE_PORTION_SECONDS, EVIDENCE_SECONDS = 10, 60
 ALIVE_FILE = os.getenv("ROTA_WORKER_ALIVE_FILE", "")
+_alive_file_retry_at = None
 _beat = WeakKeyDictionary()  # per database engine
 _app_beat = WeakKeyDictionary()
 
 
 def _touch_alive_file():
     """Tell the container's health check that the worker is well. It is not while the database refuses its work for long."""
-    if ALIVE_FILE and not organisation_faults.lasting():
+    global _alive_file_retry_at
+    if not ALIVE_FILE or organisation_faults.lasting():
+        return
+    if _alive_file_retry_at is not None and time.monotonic() < _alive_file_retry_at:
+        return
+    try:
         with open(ALIVE_FILE, 'w') as handle:
             handle.write(m.now().isoformat())
+        _alive_file_retry_at = None
+    except OSError as exc:
+        # A broken mount must not stop database work. Report once per outage and recover without a restart.
+        if _alive_file_retry_at is None:
+            log.warning("worker_alive_file_failed", extra={"error_code": type(exc).__name__})
+        _alive_file_retry_at = time.monotonic() + 10
 
 
 def ping_app_heartbeat(engine):
@@ -4784,7 +4796,7 @@ def _wake_job_waiter(notification, wake, *, wake_scope=live.WORKER_JOB_WAKE_SCOP
         payload = json.loads(notification.payload)
     except (AttributeError, TypeError, ValueError):
         return
-    if payload.get('scope') == wake_scope:
+    if isinstance(payload, dict) and payload.get('scope') == wake_scope:
         wake.set()
 
 
@@ -4797,21 +4809,43 @@ def notification_loop(engine, settings, stopped, wake=None, *, dispatch=True):
     ``dispatch=False`` makes this a listener-only wake bridge for push-only workers; every committed notification
     wakes their main loop, which owns dispatch, keep-alive refreshes and the bounded polling fallback.
     """
+    postgres = getattr(getattr(engine, 'dialect', None), 'name', None) == 'postgresql'
     listener = None
-    if getattr(getattr(engine, 'dialect', None), 'name', None) == 'postgresql':
-        try:
-            import psycopg
-            from sqlalchemy.engine import make_url
-            conninfo = make_url(settings.database_url).set(drivername='postgresql').render_as_string(hide_password=False)
-            listener = psycopg.connect(conninfo, autocommit=True)
-            listener.execute(f"LISTEN {live.CHANNEL}")
-        except Exception as exc:
-            log.warning('notification_listener_unavailable', extra={'error_code': type(exc).__name__})
-            if listener is not None:
+    reconnect_at = None
+    delay = 1
+
+    def close_listener():
+        nonlocal listener
+        if listener is not None:
+            try:
                 listener.close()
+            except Exception as exc:
+                log.warning('notification_listener_close_failed', extra={'error_code': type(exc).__name__})
+            finally:
                 listener = None
+
+    def retry_listener(message, exc):
+        nonlocal reconnect_at, delay
+        log.warning(message, extra={'error_code': type(exc).__name__, 'retry_seconds': delay})
+        close_listener()
+        reconnect_at = time.monotonic() + delay
+        delay = min(delay * 2, 60)
+
     try:
         while not stopped.is_set():
+            # Check before dispatch: a busy outbox may never reach the idle wait below.
+            if postgres and listener is None and (reconnect_at is None or time.monotonic() >= reconnect_at):
+                try:
+                    import psycopg
+                    from sqlalchemy.engine import make_url
+                    url = make_url(settings.database_url).set(drivername='postgresql')
+                    listener = psycopg.connect(url.render_as_string(hide_password=False), autocommit=True,
+                                               connect_timeout=settings.db_pool_timeout_seconds)
+                    listener.execute(f"LISTEN {live.CHANNEL}")
+                except Exception as exc:
+                    retry_listener('notification_listener_unavailable', exc)
+                if stopped.is_set():
+                    break
             timeout = settings.worker_notification_poll_seconds
             if dispatch:
                 try:
@@ -4822,12 +4856,16 @@ def notification_loop(engine, settings, stopped, wake=None, *, dispatch=True):
                 except Exception as exc:
                     log.warning('notification_dispatch_failed', extra={'error_code': type(exc).__name__})
                     worked = False
+                if stopped.is_set():
+                    break
                 if worked:
-                    if listener is None or stopped.is_set():
+                    if listener is None:
                         continue
                     # Give job wakes a turn without delaying the next outbox batch.
                     timeout = 0
             if listener is None:
+                if reconnect_at is not None:
+                    timeout = min(timeout, max(0, reconnect_at - time.monotonic()))
                 stopped.wait(timeout)
                 continue
             try:
@@ -4835,13 +4873,11 @@ def notification_loop(engine, settings, stopped, wake=None, *, dispatch=True):
                 for notification in listener.notifies(timeout=timeout, stop_after=1):
                     _wake_job_waiter(notification, wake,
                                      wake_scope=live.WORKER_JOB_WAKE_SCOPE if dispatch else None)
+                delay = 1
             except Exception as exc:
-                log.warning('notification_listener_reconnect', extra={'error_code': type(exc).__name__})
-                listener.close()
-                listener = None
+                retry_listener('notification_listener_reconnect', exc)
     finally:
-        if listener is not None:
-            listener.close()
+        close_listener()
 
 
 _CGROUP_ROOT = Path('/sys/fs/cgroup')

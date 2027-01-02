@@ -2,6 +2,7 @@
 from collections import defaultdict
 from contextvars import ContextVar
 from datetime import datetime
+from itertools import batched
 
 from sqlalchemy import and_, case, func, or_, select, update
 from apps.api import models as m
@@ -9,7 +10,7 @@ from apps.api.errors import require
 from apps.api.serialization import json_value, record
 from packages.contracts import schemas as s
 from . import audiences, duty_reminders, event_delivery, former_staff, published_cover_alerts
-from .common import expected
+from .common import expected, query_in_chunks
 
 
 def _scope(db, actor):
@@ -98,16 +99,16 @@ def with_pairs(db, items):
                                     for side, rows in item['duty_changes'].items()}
 
 
-def _revision_guard(model, pairs, *, chunk_size=250):
-    """Build compact index-friendly `(revision = r AND id IN (...))` predicates for optimistic locking."""
-    by_rev = defaultdict(list)
-    for ident, rev in pairs:
-        by_rev[rev].append(ident)
-    clauses = []
-    for rev, ids in by_rev.items():
-        for start in range(0, len(ids), chunk_size):
-            clauses.append(and_(model.revision == rev, model.id.in_(ids[start:start + chunk_size])))
-    return or_(*clauses)
+def _update_at_revisions(db, model, pairs, statement):
+    """Bound each statement, not just each IN clause. A stale batch rolls back the whole command."""
+    for batch in batched(pairs, 250):
+        by_rev = defaultdict(list)
+        for ident, rev in batch:
+            by_rev[rev].append(ident)
+        guard = or_(*(and_(model.revision == rev, model.id.in_(ids)) for rev, ids in by_rev.items()))
+        changed = db.execute(statement.where(guard)).rowcount
+        require(changed == len(batch), "STALE_REVISION",
+                "Another session changed this record; reload and reconcile", 409)
 
 
 def _requests(db, actor, payloads):
@@ -310,22 +311,14 @@ def command(db, actor, value):
         require(len(receipts) <= s.NOTIFICATION_UNDO_LIMIT, "NOTIFICATION_UNDO_LIMIT",
                 f"Mark all as read supports up to {s.NOTIFICATION_UNDO_LIMIT:,} changed receipts at once", 409)
         # Exactly the selected set changes, at the revisions read, or nothing does.
-        if receipts:
-            receipt_guard = _revision_guard(R, ((row["id"], row["revision"]) for row in receipts))
-            changed_receipts = db.execute(update(R).where(receipt_guard, R.read_at.is_(None))
-                                          .values(read_at=at, revision=R.revision + 1)).rowcount
-            require(changed_receipts == len(receipts), "STALE_REVISION",
-                    "Another session changed this record; reload and reconcile", 409)
-        changed = 0
-        if previous:
-            notice_guard = _revision_guard(N, ((row["id"], row["revision"]) for row in previous))
-            changed = db.execute(update(N).where(notice_guard,
-                N.read_at.is_(None) | (routine & N.acknowledged_at.is_(None))).values(
-                    read_at=func.coalesce(N.read_at, at),
-                    acknowledged_at=case((routine, func.coalesce(N.acknowledged_at, at)), else_=N.acknowledged_at),
-                    revision=N.revision + 1)).rowcount
-            require(changed == len(previous), "STALE_REVISION",
-                    "Another session changed this record; reload and reconcile", 409)
+        _update_at_revisions(db, R, ((row["id"], row["revision"]) for row in receipts),
+            update(R).where(R.read_at.is_(None)).values(read_at=at, revision=R.revision + 1))
+        _update_at_revisions(db, N, ((row["id"], row["revision"]) for row in previous),
+            update(N).where(N.read_at.is_(None) | (routine & N.acknowledged_at.is_(None))).values(
+                read_at=func.coalesce(N.read_at, at),
+                acknowledged_at=case((routine, func.coalesce(N.acknowledged_at, at)), else_=N.acknowledged_at),
+                revision=N.revision + 1))
+        changed = len(previous)
         # Keep the old reply key for existing callers; it now counts items marked read.
         ids = [row["id"] for row in previous]
         return {"acknowledged": changed, "read": changed, "notification_ids": ids,
@@ -407,11 +400,8 @@ def command(db, actor, value):
             pending = pending | N.acknowledged_at.is_(None)
         pending_siblings = [row for row in sibling_rows if row.id != getattr(note, "id", None)
                             and (row.read_at is None or (acknowledging and row.acknowledged_at is None))]
-        if pending_siblings:
-            sibling_guard = _revision_guard(N, ((row.id, row.revision) for row in pending_siblings))
-            changed_siblings = db.execute(update(N).where(sibling_guard, pending).values(**values)).rowcount
-            require(changed_siblings == len(pending_siblings), "STALE_REVISION",
-                    "Another session changed this record; reload and reconcile", 409)
+        _update_at_revisions(db, N, ((row.id, row.revision) for row in pending_siblings),
+                             update(N).where(pending).values(**values))
     db.flush()
     projected = _rows(db, actor, N.id == note.id, scope=scope) if note is not None else []
     return {**({"notification": projected[0]} if projected else {}),
@@ -450,12 +440,13 @@ def unack(db, actor, value):
         return {"undo_of": source.id, "notification_ids": [], "unread": 0, "unread_total": unread_total(db, actor)}
     N, R = m.Notification, m.AnnouncementReceipt
     scope = _scope(db, actor)
-    notes = dict(db.execute(select(N.id, N.revision).join(m.Outbox).where(
-        *scope, N.id.in_(value.notification_ids))).all()) if value.notification_ids else {}
+    # Leave room for the visibility predicates on SQLite builds with a 999-variable limit.
+    size = 500 if db.get_bind().dialect.name == "sqlite" else None
+    notes = dict(query_in_chunks(db, select(N.id, N.revision).join(m.Outbox).where(*scope),
+                                 N.id, value.notification_ids, size=size))
     receipt_before = source.result.get("previous_receipts", [])
-    receipt_ids = [item["id"] for item in receipt_before]
-    receipts = dict(db.execute(select(R.id, R.revision).where(
-        R.identity_id == actor.identity_id, R.id.in_(receipt_ids))).all()) if receipt_ids else {}
+    receipts = dict(query_in_chunks(db, select(R.id, R.revision).where(R.identity_id == actor.identity_id),
+                                    R.id, (item["id"] for item in receipt_before), size=size))
     require(len(notes) == len(previous) and len(receipts) == len(receipt_before),
             "NOT_FOUND", "Notification not found", 404)
     for before, revisions in ((previous, notes), (receipt_before, receipts)):
@@ -473,40 +464,20 @@ def unack(db, actor, value):
             continue
         read_at_val = datetime.fromisoformat(read_at_raw) if read_at_raw else None
         ack_at_val = datetime.fromisoformat(ack_at_raw) if ack_at_raw else None
-        for start in range(0, len(pairs), 250):
-            chunk = pairs[start:start + 250]
-            restored = db.execute(
-                update(N).where(_revision_guard(N, chunk)).values(
-                    read_at=read_at_val, acknowledged_at=ack_at_val, revision=N.revision + 1,
-                )
-            ).rowcount
-            require(restored == len(chunk), "STALE_REVISION",
-                    "Another session changed this record; reload and reconcile", 409)
-    for start in range(0, len(varied_notes), 100):
-        chunk = varied_notes[start:start + 100]
+        _update_at_revisions(db, N, pairs, update(N).values(
+            read_at=read_at_val, acknowledged_at=ack_at_val, revision=N.revision + 1))
+    for chunk in batched(varied_notes, 100):
         read_cases = [(N.id == ident, datetime.fromisoformat(r_raw) if r_raw else None)
                       for ident, _, r_raw, _ in chunk]
         ack_cases = [(N.id == ident, datetime.fromisoformat(a_raw) if a_raw else None)
                      for ident, _, _, a_raw in chunk]
-        restored = db.execute(
-            update(N).where(_revision_guard(N, [(ident, rev) for ident, rev, _, _ in chunk])).values(
-                read_at=case(*read_cases, else_=N.read_at),
-                acknowledged_at=case(*ack_cases, else_=N.acknowledged_at),
-                revision=N.revision + 1,
-            )
-        ).rowcount
-        require(restored == len(chunk), "STALE_REVISION",
-                "Another session changed this record; reload and reconcile", 409)
-    if receipt_before:
-        receipt_pairs = [(item["id"], item["revision"] + 1) for item in receipt_before]
-        for start in range(0, len(receipt_pairs), 250):
-            chunk = receipt_pairs[start:start + 250]
-            restored = db.execute(
-                update(R).where(_revision_guard(R, chunk), R.identity_id == actor.identity_id)
-                .values(read_at=None, revision=R.revision + 1)
-            ).rowcount
-            require(restored == len(chunk), "STALE_REVISION",
-                    "Another session changed this record; reload and reconcile", 409)
+        _update_at_revisions(db, N, ((ident, rev) for ident, rev, _, _ in chunk), update(N).values(
+            read_at=case(*read_cases, else_=N.read_at),
+            acknowledged_at=case(*ack_cases, else_=N.acknowledged_at),
+            revision=N.revision + 1,
+        ))
+    _update_at_revisions(db, R, ((item["id"], item["revision"] + 1) for item in receipt_before),
+                         update(R).where(R.identity_id == actor.identity_id).values(read_at=None, revision=R.revision + 1))
     return {"undo_of": source.id, "notification_ids": value.notification_ids,
             "unread": sum(item["read_at"] is None for item in previous),
             "unread_total": unread_total(db, actor, scope=scope)}

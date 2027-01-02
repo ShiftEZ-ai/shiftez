@@ -1,9 +1,10 @@
 """People-view persistence and receipt-bound Undo for mark-all-read."""
-from datetime import timedelta
+from datetime import date, timedelta
+from sqlite3 import SQLITE_LIMIT_VARIABLE_NUMBER
 
 import pytest
 from pydantic import ValidationError
-from sqlalchemy import insert, select
+from sqlalchemy import event, func, insert, select
 
 from apps.api import models as m
 from apps.api.db import transaction
@@ -211,6 +212,45 @@ def test_notification_unack_contract_and_api_reject_invalid_or_unbounded_ids(h):
         assert h.command('staff', 'notification.unack', value, status=422)['error']['code'] == 'SCHEMA_INVALID'
     h.command('staff', 'notification.unack', payload, status=404)
     h.command('staff', 'notification.unack', {'notification_ids': []}, status=422)
+
+
+def test_mark_all_undo_checks_and_restores_large_notification_and_receipt_sets(h):
+    engine = h.app.state.engine
+    staff = h.seed['identities']['staff']
+    department = h.seed['department_id']
+    ids = [m.uid() for _ in range(1001)]
+    with transaction(engine, write=True) as db:
+        db.execute(insert(m.DepartmentContent), [
+            dict(id=key, department_id=department, name='Synthetic announcement', starts_on=date(2020, 1, 1))
+            for key in ids])
+        db.execute(insert(m.Outbox), [
+            dict(id=key, department_id=department, event_key=key, kind='announcement', payload={'content_id': key})
+            for key in ids])
+        db.execute(insert(m.Notification), [
+            dict(outbox_id=key, identity_id=staff, source_kind='department_content', source_id=key,
+                 title='Synthetic announcement', message='Bounded Undo') for key in ids])
+        db.execute(insert(m.AnnouncementReceipt), [dict(content_id=key, identity_id=staff) for key in ids])
+
+    limits = {}
+
+    def limit(connection, *_):
+        limits.setdefault(connection, connection.getlimit(SQLITE_LIMIT_VARIABLE_NUMBER))
+        connection.setlimit(SQLITE_LIMIT_VARIABLE_NUMBER, 999)
+
+    event.listen(engine, 'checkout', limit)
+    try:
+        marked = h.command('staff', 'notification.ack_all')
+        assert len(marked['previous_receipts']) == marked['read'] == len(ids)
+        restored = undo(h, marked)
+        assert limits and restored['unread'] == restored['unread_total'] == len(ids)
+        with transaction(engine) as db:
+            for model in (m.Notification, m.AnnouncementReceipt):
+                assert db.scalar(select(func.count()).select_from(model).where(
+                    model.identity_id == staff, model.read_at.is_(None), model.revision == 3)) == len(ids)
+    finally:
+        event.remove(engine, 'checkout', limit)
+        for connection, previous in limits.items():
+            connection.setlimit(SQLITE_LIMIT_VARIABLE_NUMBER, previous)
 
 
 def test_mark_all_bound_fails_before_writing_any_notification(h):

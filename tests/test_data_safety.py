@@ -2298,6 +2298,7 @@ ALLOWED_BULK = {'Assignment', 'ShiftService', 'Shift', 'PublicationChangeList', 
                 'AgentCall',  # bounded expiry of agent call metadata under the deployment retention setting
                 'AuthLoginEvent'}  # explicit owner-approved security review: bounded authentication-only retention, at least one day; other audit evidence never expires
 ALLOWED_ROW = {'apps/api/services/catalogue.py': 3,      # Audited unchanged creations/rotation attachments, and their provenance links; definition history is retained. A location closure taken back (a planning input; its values stay in audit_events)
+               'apps/api/services/display_timezones.py': 1,  # Undo of a first time zone choice: a preference; command_receipts keep its value, definition_history its removal
                'apps/api/services/github_integrations.py': 1,  # owner-requested credential revocation; receipts/audit remain
                'apps/api/services/planner_tools.py': 1,  # owner deletes a saved planner view
                'apps/api/services/planning.py': 1,       # series reconcile in a draft; selected draft removal uses the reviewed bulk Shift/Assignment/ShiftService path above

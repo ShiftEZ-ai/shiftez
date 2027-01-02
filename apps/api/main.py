@@ -1147,7 +1147,7 @@ def create_app(settings: Settings | None = None, engine=None):
         return response
 
     @app.get("/api/settings/timezone", response_model=s.EffectiveDisplayTimezone)
-    def display_timezone(request: Request, scope_type: s.TenantSettingScope = "user", scope_id: s.ID | None = None):
+    def display_timezone(request: Request, scope_type: s.TenantSettingScope | None = None, scope_id: s.ID | None = None):
         from .services import display_timezones
         with transaction(engine, snapshot=True) as db:
             actor = actor_for(request, db)

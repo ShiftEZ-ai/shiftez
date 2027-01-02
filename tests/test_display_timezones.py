@@ -18,6 +18,8 @@ from packages.contracts import schemas as s
 from .conftest import TEST_PASSWORD, grant_branding_editor
 from .test_hierarchical_settings import _active_floor, _login
 from .test_organisation_isolation import OTHER, runtime, tenants  # noqa: F401
+from .test_platform_organisations import harbour, platform  # noqa: F401
+from .test_support_access import inside  # noqa: F401
 
 PATH = "/api/settings/timezone"
 ZONE = "Etc/GMT-11"
@@ -68,8 +70,16 @@ def test_read_scopes_need_a_bound_personal_reader_and_no_database_queries():
         db.info["workspace_actor"] = actor
         assert sorted(display_timezones.read_scopes(db, actor, False)) == expected
 
-    for actor in (admin, replace(admin, agent_grant_id=m.uid()), replace(admin, support_grant_id=m.uid()),
-                  replace(admin, session_id=""), replace(admin, roles=frozenset({s.BILLING_ROLE}))):
+    support = replace(admin, support_grant_id=m.uid())
+    db.info["workspace_actor"] = support
+    assert display_timezones.read_scopes(db, support, True) == ["department", "location"]
+    for scope in ("organisation", "user"):
+        with pytest.raises(Problem) as denied:
+            display_timezones.authorize(db, support, scope, None)
+        assert denied.value.status == 403
+
+    for actor in (admin, replace(admin, agent_grant_id=m.uid()), replace(admin, session_id=""),
+                  replace(admin, roles=frozenset({s.BILLING_ROLE}))):
         db.info["workspace_actor"] = replace(admin, session_id=m.uid()) if actor is admin else actor
         assert display_timezones.read_scopes(db, actor, True) == []
         for scope in get_args(s.TenantSettingScope):
@@ -120,6 +130,45 @@ def test_roles_and_scope_controls(h):
     h.command("admin", "settings.override", {**body, "scope_type": "system"}, dept, 1, status=422)
     h.command("admin", "settings.override", {**body, "state": "locked"}, dept, 1, status=422)
     assert read(h, "department")["requested_state"] is None
+
+
+def test_support_reads_the_department_clock_and_no_personal_or_organisation_setting(inside):
+    _, organisation, admin, _, support = inside
+    me = admin.get("/api/me").json()
+    dept = me["department"]["id"]
+    for scope, ident, value in (("department", dept, ZONE), ("user", me["identity_id"], OTHER_ZONE)):
+        saved = admin.post("/api/commands", headers={"idempotency-key": str(uuid4())}, json={
+            "kind": "settings.override", "target_id": dept, "expected_revision": 1,
+            "payload": {"scope_type": scope, "scope_id": ident, "state": "override", "value": value, "reason": REASON}})
+        assert saved.status_code == 200, saved.text
+    seen = support.get("/api/me").json()
+    assert seen["support"] and seen["display_timezone_read_scopes"] == ["department", "location"]
+    shown = support.get(PATH)
+    assert shown.status_code == 200, shown.text
+    assert shown.json() == support.get(PATH, params={"scope_type": "department"}).json()
+    assert (shown.json()["requested_scope_type"], shown.json()["requested_scope_id"]) == ("department", dept)
+    assert shown.json()["value"] == seen["display_timezone"] == ZONE and shown.json()["allowed_actions"] == []
+    for params in ({"scope_type": "user"}, {"scope_type": "user", "scope_id": me["identity_id"]},
+                   {"scope_type": "organisation"}, {"scope_type": "organisation", "scope_id": organisation}):
+        refused = support.get(PATH, params=params)
+        assert refused.status_code == 403 and refused.json()["error"]["code"] == "FORBIDDEN"
+
+
+def test_undo_that_removes_a_setting_keeps_its_value_and_removal_as_evidence(h):
+    dept = h.seed["department_id"]
+    change = save(h, "department", dept, ZONE)
+    undone = h.command("admin", "settings.override", change["previous"], dept, 2)
+    with transaction(h.app.state.engine) as db:
+        assert db.get(m.HierarchicalSetting, change["setting_id"]) is None
+        made, removed = (db.get(m.CommandReceipt, result["receipt_id"]).result["_timezone_previous"]
+                         for result in (change, undone))
+        assert made["before"] is None and made["after"] == removed["before"] and removed["after"] is None
+        assert (removed["before"]["state"], removed["before"]["value"]) == ("override", ZONE)
+        history = db.scalars(select(m.DefinitionHistory).filter_by(kind="timezone", object_id=dept)).one()
+        assert history.object_revision == 3 and history.actor_id == h.seed["identities"]["admin"]
+        assert history.snapshot == {"removed_setting_id": change["setting_id"], "scope_type": "department"}
+        events = db.scalars(select(m.AuditEvent).filter_by(target_id=change["setting_id"])).all()
+        assert sorted(event.action for event in events) == ["settings.override", "settings.reset"]
 
 
 def configure_organisation(h, installation):

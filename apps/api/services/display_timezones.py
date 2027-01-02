@@ -12,39 +12,43 @@ from .common import expected, scoped
 from .organisation_settings import require_editor
 
 
-def _require_reader(db, actor):
-    require(db.info.get("workspace_actor") == actor and actor.session_id
-            and actor.agent_grant_id is None and actor.support_grant_id is None,
+DEPARTMENT_SCOPES = ("department", "location")
+
+
+def _require_reader(db, actor, scope_type):
+    # Support access reads what the department shares, never a person's or the organisation's own setting.
+    shared = scope_type in DEPARTMENT_SCOPES
+    require(db.info.get("workspace_actor") == actor and actor.session_id and actor.agent_grant_id is None
+            and (shared or actor.support_grant_id is None),
             "FORBIDDEN", "Use your own signed-in session", 403)
     require_permission(actor, "settings.override")
+    if shared:
+        require_catalogue_read(actor)
 
 
 def read_scopes(db, actor, organisation_editor: bool) -> list[s.TenantSettingScope]:
     """Use /me's existing editor decision. No record lookups or lock checks here."""
     scopes: list[s.TenantSettingScope] = []
-    try:
-        _require_reader(db, actor)
-        scopes.append("user")
-        if organisation_editor:
-            scopes.append("organisation")
-        require_catalogue_read(actor)
-        scopes.extend(("department", "location"))
-    except Problem as error:
-        if error.status != 403:
-            raise
+    for scope in ("user", *(("organisation",) if organisation_editor else ()), *DEPARTMENT_SCOPES):
+        try:
+            _require_reader(db, actor, scope)
+        except Problem as error:
+            if error.status != 403:
+                raise
+        else:
+            scopes.append(scope)
     return scopes
 
 
 def authorize(db, actor, scope_type, scope_id, *, write=False):
     """Derive the chain from this session. A supplied identifier is a precondition, never authority."""
-    _require_reader(db, actor)
+    _require_reader(db, actor, scope_type)
     if scope_type == "organisation":
         require_editor(db, actor)
         ident = actor.organisation_id
     elif scope_type == "user":
         ident = actor.identity_id
     else:
-        require_catalogue_read(actor)
         if write:
             require(actor.permits("admin"), "FORBIDDEN", "Only a department administrator may change this setting", 403)
         if scope_type == "location":
@@ -111,13 +115,13 @@ def _floor(db, actor, winner, active):
     return s.SettingFloorValidity(id=floor.id, starts_on=floor.starts_on, ends_on=floor.ends_on, active=active)
 
 
-def _absent_revision(db, actor, scope, ident):
+def _absent_revision(db, actor, ident):
     # Undo of a first write removes the row to restore live inheritance. Its revision
     # survives across all departments of this tenant, including for a shared user.
     history = m.DefinitionHistory
     return db.scalar(select(func.max(history.object_revision)).join(
         m.Department, m.Department.id == history.department_id).where(
-        m.Department.organisation_id == actor.organisation_id, history.kind == f"timezone.{scope}",
+        m.Department.organisation_id == actor.organisation_id, history.kind == "timezone",
         history.object_id == ident)) or 1
 
 
@@ -135,7 +139,7 @@ def _view(db, actor, scope_type, ident, row):
         overridden_at=aware(effective.overridden_at) if effective.overridden_at else None,
         requested_scope_type=scope_type, requested_scope_id=ident,
         requested_state=row.state if row else None,
-        revision=row.revision if row else _absent_revision(db, actor, scope_type, ident),
+        revision=row.revision if row else _absent_revision(db, actor, ident),
         source=source, inherited_from=None if local else source,
         legacy_fallback=effective.scope_type == "organisation" and (winner is None or winner.state == "inherit"),
         floor=_floor(db, actor, winner, locked),
@@ -144,6 +148,8 @@ def _view(db, actor, scope_type, ident, row):
 
 
 def read(db, actor, scope_type, scope_id):
+    # Without a scope, answer with the setting /me shows this session: support access has no preference of its own.
+    scope_type = scope_type or ("department" if actor.support_grant_id else "user")
     ident = authorize(db, actor, scope_type, scope_id)
     return _view(db, actor, scope_type, ident, _row(db, actor, scope_type, ident))
 
@@ -168,8 +174,8 @@ def _restore(db, actor, value, row, revision):
     prior = source["before"]
     if prior is None:
         db.add(m.DefinitionHistory(department_id=actor.department_id, actor_id=actor.identity_id, reason=value.reason,
-                                   kind=f"timezone.{value.scope_type}", object_id=value.scope_id,
-                                   object_revision=revision + 1, snapshot={"removed_setting_id": row.id}))
+                                   kind="timezone", object_id=value.scope_id, object_revision=revision + 1,
+                                   snapshot={"removed_setting_id": row.id, "scope_type": value.scope_type}))
         db.delete(row)
         return None
     if row is None:

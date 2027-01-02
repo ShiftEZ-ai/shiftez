@@ -14,7 +14,7 @@ from apps.api.snapshots import snapshot_hash, shift_records, frozen_series_state
 from packages.contracts import schemas as s
 from packages.domain.overlap import evaluate_overlaps, merged_windows, overlap_envelope, per_session_overlaps
 from packages.domain.recurrence import (MAX_PREVIEW_DAYS, expand_dated, occurrence_endpoints, occurrence_timing,
-                                       series_edit_defaults, stored_series_definition)
+                                       occurrence_snapshot, series_date_sets, series_edit_defaults, stored_series_definition)
 from packages.domain.validation import maximum_duration_minutes
 from packages.domain.time import (LocalTimeUnresolved, aware, configured_duration_matches, configured_duration_refusal, configured_wall_duration, duration_refusal,
                                   local_midnight, local_minute_instants, local_stamp, repeated_time, within_duty_duration_limit)
@@ -448,13 +448,14 @@ def preview_many(db, actor, items, *, disclose=True, check_on=None, retained_ids
             if saved and all(row.get('cancelled') for row in saved):
                 continue
             sid = f'series:{template.id or ("preview" if len(items) == 1 else "preview-" + str(index))}:{day}'
+            snapshot = occurrence_snapshot({'name': template.name, 'definition': definition.model_dump(mode='json')}, occurrence)
             row = {'id': sid, 'series_id': template.id, 'occurrence_on': day, 'workspace_id': None,
                 'assignment_type_id': template.assignment_type_id, 'location_id': template.location_id,
                 'service_ids': definition.service_ids, 'attributes': definition.attributes,
                 'type_snapshot': data['types'][template.assignment_type_id],
-                'series_snapshot': {'name': template.name, 'definition': definition.model_dump(mode='json')},
+                'series_snapshot': snapshot,
                 **interval, 'participants': [
-                    {'person_id': pid, **interval} for pid in definition.default_person_ids]}
+                    {'person_id': pid, **interval} for pid in snapshot['definition']['default_person_ids']]}
             virtual.append(row)
             if focal:
                 focuses[index].append(sid)
@@ -511,7 +512,9 @@ def preview_many(db, actor, items, *, disclose=True, check_on=None, retained_ids
         by_session = per_session_overlaps(context, found, focus_ids=own)
         grouped.append([conflict for sid in ids for conflict in by_session.get(sid, [])])
     conflicts.sort(key=lambda row: (row['date'], row['person_id'], row['shift_id'], row['other_shift_id'] or '', row['availability_id'] or ''))
+    references = {sid for template in proposed for sid in series_date_sets(template.definition)}
     token = snapshot_hash({'department_id': actor.department_id,
+        **({'date_sets': {sid: data['date_sets'][sid]['revision'] for sid in references}} if references else {}),
         'items': [item.model_dump(mode='json') for item in items], 'conflicts': conflicts,
         **({'extra_occurrences': json_value(extra_evidence)} if any(extra_evidence) else {})})
     for rows in grouped:
@@ -561,6 +564,7 @@ def validate_pending(db, actor, items, *, ignore_invalid=False, inherited_overri
     context['rows'] = [row for cls, keys in (
         (m.RecurringSeries, ids), (m.AssignmentType, {item.value.assignment_type_id for item in items}),
         (m.Location, {item.value.location_id for item in items}),
+        (m.DateSet, {sid for item in items for sid in series_date_sets(vars(item.value.definition))}),
         (m.Service, {sid for item in items for sid in item.value.definition.service_ids})) if keys
         for row in db.scalars(select(cls).where(cls.department_id == actor.department_id, cls.id.in_(keys)))]
     if any('timezone' not in item.value.definition.model_fields_set for item in items):

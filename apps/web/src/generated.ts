@@ -2375,6 +2375,8 @@ export type DutySeriesDefinition = {
   "usual_assignees_fixed"?: boolean;
   "close_when_all_usual_unavailable"?: boolean;
   "capacity_slot_absence_closure"?: boolean;
+  "excluded_date_set_ids"?: Array<string>;
+  "suspend_default_date_set_ids"?: Array<string>;
   "time_overrides"?: Record<string, SeriesTimeOverride>;
 };
 
@@ -8389,6 +8391,7 @@ export type SeriesPreviewOccurrence = {
   "start": string;
   "end": string;
   "occurrence_on": string;
+  "defaults_suspended"?: boolean;
 };
 
 export type SeriesReconcile = {

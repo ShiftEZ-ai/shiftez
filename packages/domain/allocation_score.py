@@ -438,8 +438,9 @@ def allocation_score_items(data, choices=None, participants=None, pairings=None,
         items.append({'person_id': pid, 'policy': policy, 'label': label, 'weight': weight, 'loss': loss, 'active': active})
 
     positive = defaultdict(list)
-    base_ceilings = defaultdict(Fraction)
-    person_ceilings = defaultdict(Fraction)
+    # All ceilings share the positive medium strength as denominator. Sum and compare numerators only.
+    base_ceilings = defaultdict(int)
+    person_ceilings = defaultdict(int)
     zone_name = data['organisation']['timezone']
     tz = zone_info(zone_name)
     shift_time_sigs = {}
@@ -459,7 +460,7 @@ def allocation_score_items(data, choices=None, participants=None, pairings=None,
                  lb.weekday(), lb.hour, lb.minute, lb.second, lb.utcoffset(), b - a))
         return sig
 
-    sig_ceilings = defaultdict(Fraction)
+    sig_ceilings = defaultdict(int)
 
     for policy in policies:
         check()
@@ -471,7 +472,7 @@ def allocation_score_items(data, choices=None, participants=None, pairings=None,
         multiplier = Fraction(weight, strengths['medium'])
         positive_priority = max(0, base, base + extra)
         positive_coefficients = multiplier * max(0, base), multiplier * max(0, base + extra)
-        ceiling = multiplier * positive_priority
+        ceiling = weight * positive_priority
         named = named_people(scope)
         policy_people = people if named is None else sorted(set(people) & named)
         if not policy_people:
@@ -683,19 +684,20 @@ def allocation_score_items(data, choices=None, participants=None, pairings=None,
     if base_ceilings or person_ceilings or sig_ceilings:
         # One fixed opportunity ceiling preserves priority differences between sessions.
         def _base_at(sid):
-            total_c = base_ceilings.get(sid, Fraction(0))
+            total_c = base_ceilings.get(sid, 0)
             if sig_ceilings:
                 s_sig = _shift_sig(sid, shifts[sid])[2]
                 if s_sig in sig_ceilings:
                     total_c = total_c + sig_ceilings[s_sig]
             return total_c
 
-        best = max(sig_ceilings.values(), default=Fraction(0))
+        best_numerator = max(sig_ceilings.values(), default=0)
         if base_ceilings:
-            best = max(best, max(_base_at(sid) for sid in base_ceilings))
+            best_numerator = max(best_numerator, max(_base_at(sid) for sid in base_ceilings))
         if person_ceilings:
-            best = max(best, max(_base_at(sid) + extra for (sid, _), extra in person_ceilings.items()))
+            best_numerator = max(best_numerator, max(_base_at(sid) + extra for (sid, _), extra in person_ceilings.items()))
         positive_people = {pid for _, pid in positive}
+        best = Fraction(best_numerator, strengths['medium'])
         best_num, best_den = best.numerator, best.denominator
         for pid in people if math is not None else sorted(assigned_sessions):
             check()

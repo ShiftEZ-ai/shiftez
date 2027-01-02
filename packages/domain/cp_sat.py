@@ -24,7 +24,8 @@ from ortools.sat.python import cp_model
 
 from .assignment_override import booking_stays_allowed
 from .candidate_evidence import PrepareCandidateEvidence, candidate_evidence, direct_coverage_shortages, focused_candidate_people
-from . import leadership
+from . import candidate_evidence as evidence_module
+from . import leadership, validation
 from .handover import handover_issue, handovers
 from .validation import (_authority_intervals, _midnight, answers_for_rest, chosen_role, effective_type_definition, forbidden_transition_pairs, is_open_extra_cover, pair_matches, pair_scope, role_on_duty,
                          staffing_peers, staffing_policy_key)
@@ -34,7 +35,7 @@ from .generation import (COVERAGE_CODES, allocation_index, allocation_overtime_a
                          replacement_summary, citation_finding_key, coverage_findings,
                          companion_pairing_required, companion_selectors, recorded_pair_fixed,
                          lead_options, generation_protection, has_supervisor_preference, repair_minima)
-from .time import DEFAULT_TIME_ZONE, aware, duration_hours, overlaps, zone_info
+from .time import DEFAULT_TIME_ZONE, aware, duration_hours, merge_intervals, overlaps, zone_info
 from .conditions import (COUNTED, EvaluationSnapshot, counting_views, cover_trigger_ids, eligible_supervisors, is_universal_scope, policy_rule_ids, reads_count_buckets, reported_rule_id,  # noqa: E501
                          safety_scope_inputs, scope_matches_throughout, scope_tree, with_older_limits)
 from .validation import attached_to, evaluate, finding_observations, capabilities_for, categories_for, exception_for, named_people, person_free, policy_applies, applicable_restriction_intervals, scope_intervals, session_matches, session_scope, type_department, within_dates, qualified_supervisor, lead_qualified, rule_coverage_people
@@ -63,6 +64,12 @@ from .rule_lines import protected_transition_conflicts, protected_transition_sid
 from .staffing_combinations import union_requirements, membership_classes
 
 _DEFAULT_CANDIDATE_EVIDENCE = candidate_evidence
+_DEFAULT_SHIFT_READER = PrepareCandidateEvidence.shift_reader
+_DEFAULT_QUALIFIED = qualified
+_DEFAULT_FAILURES = validation.qualification_failures
+_DEFAULT_CACHED_FAILURES = validation._cached_qualification_failures
+_DEFAULT_ELIGIBILITIES = validation.active_eligibilities_for_shift
+_DEFAULT_ROTATION_GRANTS = validation.active_rotation_service_grants
 _DEFAULT_POPULATION_ALLOWS = population_allows
 _DEFAULT_SERIES_PLACEMENT_ALLOWED = series_placement_allowed
 _DEFAULT_CATEGORIES_FOR = categories_for
@@ -71,6 +78,34 @@ _DEFAULT_IS_TRAINEE = is_trainee
 _DEFAULT_PARTICIPATION_FOR = participation_for
 _DEFAULT_QUALIFIED_SUPERVISOR = qualified_supervisor
 _DEFAULT_POLICY_APPLIES = policy_applies
+
+
+def _can_share_mode_qualification(data):
+    """Only the two service grant readers use overtime (including effective extra cover).
+
+    Check both sources that person_rows can use, once after the immutable indexes are built.
+    Even one mode-specific row keeps both canonical lookups for the whole build.
+    """
+    index = data.get('_person_rows')
+    if not (isinstance(index, validation.PersonRowsIndex)
+            and validation.person_rows is person_rows
+            and qualified is validation.qualified is _DEFAULT_QUALIFIED
+            and PrepareCandidateEvidence.shift_reader is _DEFAULT_SHIFT_READER
+            and evidence_module.qualification_failures is validation.qualification_failures is _DEFAULT_FAILURES
+            and validation._cached_qualification_failures is _DEFAULT_CACHED_FAILURES
+            and validation.active_eligibilities_for_shift is _DEFAULT_ELIGIBILITIES
+            and validation.active_rotation_service_grants is _DEFAULT_ROTATION_GRANTS):
+        return False
+    sources = (data.get('eligibilities', ()), data.get('rotation_type_service_grants', ()))
+    indexed = index['eligibilities']
+    return all(isinstance(rows, (list, tuple)) and all(
+        isinstance(row, dict) and row.get('duty_mode', 'any') == 'any' for row in rows
+    ) for rows in chain(sources, indexed.values()))
+
+
+def _qualified_modes(data, person_id, mode_duties, definition, a, b):
+    return {overtime: qualified(data, person_id, duty, definition, a, b)
+            for overtime, duty in mode_duties.items()}
 
 
 def _intersect_date_windows(r_start, r_end, d_start, d_end):
@@ -1072,14 +1107,30 @@ def _proposal_checks(data, selected, tolerated, gap_before, *, editable=None):
     scope_from = min((aware(s['start']) for s in scope_shifts), default=None)
     scope_to = max((aware(s['end']) for s in scope_shifts), default=None)
 
+    @cache
+    def editable_windows():
+        return merge_intervals((s['start'], s['end']) for s in scope_shifts if s['id'] in editable)
+
+    def scope_anchor(f):
+        # A sole contribution identifies the credit, not the missing work. Rebalance temporarily
+        # removes movable seats, so the only credit left can be in a locked or linked session.
+        sid = f.get('shift_id')
+        if (f['code'] == 'QUOTA_BELOW_MINIMUM' and sid in by_id and sid not in editable
+                and f.get('start') and f.get('end')):
+            windows = editable_windows()
+            i = bisect_left(windows, (aware(f['end']),))
+            if i and windows[i - 1][1] > aware(f['start']):
+                return None
+        return sid
+
     def in_scope(f):
         detail = f.get('detail') or {}
         if f['code'] == leadership.LEAD_COUNT_CONFLICT:
             return not selected.isdisjoint(detail['affected_shift_ids'])
         if f['code'] == 'SUPERVISION_LEVEL' and detail.get('within') in {'calendar_week', 'week', 'rota'}:  # noqa: E501
             return not selected.isdisjoint(detail['affected_shift_ids'])
-        if f.get('shift_id') in by_id:
-            return f['shift_id'] in selected
+        if (sid := scope_anchor(f)) in by_id:
+            return sid in selected
         return not f.get('start') or not f.get('end') or scope_from is None or overlaps(
             aware(f['start']), aware(f['end']), scope_from, scope_to)
     def issue(f, *, classification='protected'):
@@ -1090,7 +1141,7 @@ def _proposal_checks(data, selected, tolerated, gap_before, *, editable=None):
                'message': (where(f) + ': ' if where(f) else '') + f['message'], 'detail': f['detail'], 'protected': True}
         if f['code'] == 'HANDOVER_OVERLAP' and in_scope(f) and editable.isdisjoint(f['detail']['affected_shift_ids']):
             row = {**handover_issue(data, by_id, editable, f), 'severity': severity}
-        if f.get('shift_id') in context_ids:
+        if scope_anchor(f) in context_ids:
             shift = by_id[f['shift_id']]
             month = aware(shift['start']).astimezone(local).strftime('%B')
             row['context'] = True
@@ -1118,7 +1169,7 @@ def _proposal_checks(data, selected, tolerated, gap_before, *, editable=None):
         previous = gap_before.get(citation_finding_key({**f, 'detail': {**detail, 'available': None}}))
         return previous is not None and detail.get('available', -1) >= previous
 
-    return in_scope, issues_where, kept_finding
+    return in_scope, issues_where, kept_finding, scope_anchor
 
 
 def _locked_supervision_keys(locked_staffing):
@@ -1163,7 +1214,7 @@ def _proposal_has_unexpected_errors(data, observations, kept_finding, locked_sup
 def checkpoint_has_unexpected_errors(snapshot, validation, prepared, diagnostic_proposal):
     """Check canonical errors against the translator's frozen baseline."""
     data = {**snapshot, 'policies': prepared['data']['policies']}
-    _, _, kept_finding = _proposal_checks(data, set(), prepared['tolerated'], prepared['gap_before'])
+    _, _, kept_finding, _ = _proposal_checks(data, set(), prepared['tolerated'], prepared['gap_before'])
     return _proposal_has_unexpected_errors(data, finding_observations(validation), kept_finding,
                                            _locked_supervision_keys(prepared['locked_staffing']), diagnostic_proposal)
 
@@ -1444,7 +1495,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
     fillable = {'COVERAGE_GAP', 'CAPABILITY_GAP', 'DISTINCT_PERSON_GAP', 'SCOPED_COVERAGE_GAP', 'QUOTA_BELOW_MINIMUM',
                 'SUPERVISION_PAIRING', 'SUPERVISION_GAP', 'LEAD_GAP', 'HANDOVER_OVERLAP', 'ALLOCATION_ORDER'}
     tolerated, gap_before = set(), {}
-    in_scope, issues_where, kept_finding = _proposal_checks(data, selected, tolerated, gap_before, editable=editable)
+    in_scope, issues_where, kept_finding, scope_anchor = _proposal_checks(data, selected, tolerated, gap_before, editable=editable)
     validation_started = time.monotonic()
     # Strict probes still need the fixed-context findings so unchanged
     # published/locked breaches can be reported without becoming a false model
@@ -1510,7 +1561,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
     protected_conflicts = [f for f in kept_findings if f['code'] != 'HANDOVER_OVERLAP'
         and in_scope(f) and not repairable_spread(f) and (
         f.get('person_id') and f['code'] not in fillable or f['code'] in assignment_limits
-        or f.get('shift_id') in selected_fixed)
+        or scope_anchor(f) in selected_fixed)
         and not (f['code'] == 'ATTACHMENT_PAIRING'
                  and (f['shift_id'], f['person_id']) in repairable_attachments)]
     if protected_conflicts or protected_handovers:
@@ -1538,7 +1589,8 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
         kept_sessions.update(s['id'] for s in shifts if s['id'] in selected
             and series_definition(s).get('usual_assignees_fixed') and s.get('usual_assignee_unavailability'))
     retained_gap_codes = {'COVERAGE_GAP', 'CAPABILITY_GAP', 'DISTINCT_PERSON_GAP', 'SCOPED_COVERAGE_GAP', 'LEAD_GAP'}
-    transition_sides = {} if feasibility_only else protected_transition_sides(data['policies'])
+    # A transition preference costs a placement only when both existing bookings are decisions.
+    transition_sides = {} if feasibility_only or keep_all else protected_transition_sides(data['policies'])
     original_validation = (evaluate({**snapshot, '_check_budget': control.check}, explain_findings=False, _skip_rounds=True)
                            if kept_sessions or transition_sides else None)
     transition_conflicts = (protected_transition_conflicts(transition_sides, original_validation)
@@ -1698,6 +1750,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
     shift_services = {shift['id']: tuple(shift['service_ids']) for shift in shifts}
     use_fast_evidence = candidate_evidence is _DEFAULT_CANDIDATE_EVIDENCE
     evidence_reader = PrepareCandidateEvidence(data) if use_fast_evidence else None
+    share_qualification = use_fast_evidence and _can_share_mode_qualification(data)
     use_role_index = (categories_for is _DEFAULT_CATEGORIES_FOR
                       and capabilities_for is _DEFAULT_CAPABILITIES_FOR
                       and is_trainee is _DEFAULT_IS_TRAINEE
@@ -1739,8 +1792,15 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
             candidate_people = sorted((minimum_repair_people | original.keys()) & candidate_people.keys())
         candidate_data = None
         restriction_filter = None
-        shift_evidence = (evidence_reader.shift_reader(shift, effective_definition, a, b, existing_people=original)
-                          if use_fast_evidence else None)
+        modes_by_person = {}
+        qualifications = {} if share_qualification and not _for_reconciliation else None
+        shift_evidence = None
+        if share_qualification:
+            shift_evidence = evidence_reader.shift_reader(
+                shift, effective_definition, a, b, existing_people=original, qualifications=qualifications,
+                proven_modes=modes_by_person if _for_reconciliation else None)
+        elif use_fast_evidence:
+            shift_evidence = evidence_reader.shift_reader(shift, effective_definition, a, b, existing_people=original)
         reports = {}
         # Admission predicates are invariant between the evidence pass and the
         # variable pass below.  Memoize per-duty answers while preserving Pass 1's
@@ -1760,7 +1820,6 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
             return series_allowed_cache[person_id]
 
         mode_duties = {overtime: {**shift, 'overtime': overtime} for overtime in (False, True)}
-        modes_by_person = {}
         extra_cover = definition.get('extra_cover', False)
         for pid in candidate_people:
             control.check()
@@ -1772,14 +1831,17 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                 continue
             # A proof or proposal may pin an overtime booking even on an ordinary
             # duty. Keep either qualified mode here and bind each choice below.
-            if sid in editable and pid not in fixed_people:
-                modes_by_person[pid] = {
-                    overtime: qualified(data, pid, duty, effective_definition, a, b)
-                    for overtime, duty in mode_duties.items()
-                }
+            report = reusable_evidence.get((sid, pid))
+            needs_modes = sid in editable and pid not in fixed_people
+            if needs_modes:
+                if not share_qualification or report is not None:
+                    modes_by_person[pid] = _qualified_modes(data, pid, mode_duties, effective_definition, a, b)
+                elif _for_reconciliation:
+                    # Reject before evidence, which can reuse this positive result.
+                    accepted = qualified(data, pid, shift, effective_definition, a, b)
+                    modes_by_person[pid] = {False: accepted, True: accepted}
             if _for_reconciliation and (pid not in modes_by_person or not any(modes_by_person[pid].values())):
                 continue
-            report = reusable_evidence.get((sid, pid))
             if (report is None or report.get('fixed') or report.get('start') != shift['start']
                     or report.get('end') != shift['end']):
                 if extra_cover:
@@ -1819,6 +1881,12 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                     report = candidate_evidence(evidence_data, pid, shift)
             else:
                 result['candidate_evidence_reused'] += 1
+            if needs_modes and pid not in modes_by_person:
+                # Only fresh evidence supplies a raw answer before other exclusions.
+                if qualifications is not None and pid in qualifications:
+                    modes_by_person[pid] = {False: qualifications[pid], True: qualifications[pid]}
+                else:
+                    modes_by_person[pid] = _qualified_modes(data, pid, mode_duties, effective_definition, a, b)
             if pid in fixed_people:
                 reason = ('PUBLISHED_ASSIGNMENT' if period.get('base_publication_id') or period.get('status') == 'published'
                           else 'SESSION_LOCKED' if shift['locked']
@@ -3176,14 +3244,22 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                 shift_staffing = []
         else:
             shift_staffing = []
+        # Within a duty, ordered person IDs identify the exact choice terms. Keep each
+        # interval's constraints and weights, but let both identity caches reuse the sum.
+        previous_present = previous_available = None
+        total = cover = 0
         for a, b in duty_intervals:
             minutes = max(1, (b - a) // timedelta(minutes=1))
             present = present_at(shift, a, b)
             available = present_at(shift, a, b, True)
-            total = cp_model.LinearExpr.sum([choices[sid, pid] for pid in present]) if present else 0
+            if present != previous_present:
+                total = cp_model.LinearExpr.sum([choices[sid, pid] for pid in present]) if present else 0
             # Availability filters the ordered present list, so equal length means the same terms.
-            cover = total if len(available) == len(present) else (
-                cp_model.LinearExpr.sum([choices[sid, pid] for pid in available]) if available else 0)
+            if len(available) == len(present):
+                cover = total
+            elif available != previous_available:
+                cover = cp_model.LinearExpr.sum([choices[sid, pid] for pid in available]) if available else 0
+            previous_present, previous_available = present, available
             capability_by_person = None
             selector_throughout_cache = {}
             for policy, selector, skey in shift_staffing:
@@ -4757,7 +4833,7 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
         # Install the bounded search budget before proposal validation can poll a stopped continuation.
         control.search_budget = time_budget_seconds
         control.poll()
-    in_scope, issues_where, kept_finding = _proposal_checks(data, selected, tolerated, gap_before, editable=editable)
+    in_scope, issues_where, kept_finding, scope_anchor = _proposal_checks(data, selected, tolerated, gap_before, editable=editable)
     shifts = [shift for shift in data['shifts'] if not inactive(shift)]
     from packages.contracts.schemas import AutoscheduleAnimationSettings
     animation = AutoscheduleAnimationSettings.model_validate(snapshot.get('autoschedule_animation', {}))
@@ -5714,7 +5790,7 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
     context_ids = {s['id'] for s in shifts if s['id'] not in editable and s.get('workspace_id') and workspace_id
                    and s['workspace_id'] != workspace_id}
     for finding in validation.get('findings', []):
-        if finding.get('shift_id') in context_ids:
+        if scope_anchor(finding) in context_ids:
             finding['context'] = True
             month = aware(next(s for s in shifts if s['id'] == finding['shift_id'])['start']).astimezone(
                 ZoneInfo(data['organisation']['timezone'])).strftime('%B')
@@ -5793,11 +5869,11 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
     if feasibility_only:
         # A strict probe reports unchanged fixed workload breaches but must still reject a locked coverage gap.
         blocking_validation = [f for f in validation_observations
-                               if f['severity'] == 'error' and f.get('shift_id') not in context_ids
+                               if f['severity'] == 'error' and scope_anchor(f) not in context_ids
                                and (citation_finding_key(f) in locked_staffing_keys or not kept_finding(f))]
     else:
         blocking_validation = [f for f in validation_observations
-                               if f['severity'] == 'error' and f.get('shift_id') not in context_ids]
+                               if f['severity'] == 'error' and scope_anchor(f) not in context_ids]
     validation_ok = validation['valid'] or not blocking_validation
     result['optimality_proven'] = (not diagnostic_proposal and not feasibility_only and not locked_staffing
                                    and compiled_score_complete and validation_ok and len(tiers) == objective_count and all(t['proven_optimal'] for t in tiers))

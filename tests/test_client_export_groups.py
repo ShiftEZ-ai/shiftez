@@ -91,3 +91,110 @@ console.log(JSON.stringify(out));""")
     # A saved view by its id, and the open one ('').
     assert shown == {'person': [True, True], 'timeline': [True, True], 'timeline_people_days': [True, True],
                      'timeline_duties': [False, False], 'timeline_hours': [False, False], 'week': [False, False]}
+
+
+def test_export_group_members_and_duty_decisions_use_visible_rows_once_per_static_view(client_modules):
+    app = (client_modules / 'app.js').read_text(encoding='utf-8')
+    export = (client_modules / 'schedule_export.js').read_text(encoding='utf-8')
+    model = '\n'.join((
+        cut(app, r'\n(function filtersOf\(.*?\n\})\n'),
+        cut(app, r'\n(function sessionTest\(tree\) \{.*?\nfunction exportGroups\(.*?\n\})\n'),
+        cut(export, r'\n(const EVERYONE = [^\n]*;)\n'),
+        cut(export, r'\n(function groupSources\(.*?\n\})\n'),
+    ))
+    result = node(f"""
+const {{joinFilter,holdsForSomeone:evaluate}}=await import({json.dumps((client_modules/'table_view.js').as_uri())});
+const {{activeOn}}=await import({json.dumps((client_modules/'dated_facts.js').as_uri())});
+const {{toLocal}}=await import({json.dumps((client_modules/'dom.js').as_uri())});
+let writes=0;
+class Set extends globalThis.Set {{add(value){{writes++;return super.add(value);}}}}
+""" + model + r"""
+import assert from 'node:assert/strict';
+import {queryObjects} from 'node:v8';
+let checks=0;
+const holdsForSomeone=(...args)=>{checks++;return evaluate(...args);};
+const zone=()=>'UTC',rows=kind=>catalogues[kind]||[];
+const days=['2026-10-04','2026-10-05'];
+const person=(id,tag='Red',active=true)=>({id,tags:[tag],active});
+const catalogues={
+  people:[person('idle'),person('a','Blue'),person('hidden'),person('b','Blue',false),
+          person('c'),person('expired','Red',false),person('b','RED',false)],
+  memberships:[{person_id:'b',category_id:'rank',starts_on:days[1]},
+               {person_id:'idle',category_id:'rank',starts_on:days[1]},
+               {person_id:'c',category_id:'rank',ends_on:days[1]}]
+};
+for(const p of catalogues.people)Object.defineProperty(p,'display_name',{get(){assert.fail('read a restricted name');}});
+const duty=(id,day,...ids)=>({id,start:day+'T08:00:00Z',service_ids:[id],participants:ids.map(person_id=>({person_id}))});
+const sessions=[duty('first',days[0],'b','a','hidden','b','unknown'),duty('second',days[1],'c','b','a'),
+  {...duty('off',days[1],'expired','idle','c'),cancelled:true}];
+const visible=new globalThis.Set(['a','b','c','unknown','idle','expired']);
+const view=(id,filters,conditions)=>({id,definition:{planner:{filters},conditions}});
+const red={tags:['red']};
+const views=[view('tag',red),view('nested',{}, {match:'any',conditions:[
+    {field:'person_ids',values:['unknown']},{match:'all',conditions:[
+      {field:'tags',values:['rEd']},{field:'person_ids',op:'none',values:['c']}]}]}),
+  {id:'one',definition:{planner:{person_id:'a'}}},view('all',{}),
+  view('dated',{...red,category_ids:['rank']}),view('service',{...red,service_ids:['first']})];
+const inputs={catalogues,views,sessions,days,visible},before=structuredClone(inputs);
+let plannerMemo={views};
+const g=exportGroups(sessions,days,visible);
+plannerMemo=null; // Saving a preset can clear the live views before the picker asks for sizes.
+assert.deepEqual([...g.everyone],['idle','a','c','b','unknown']);
+assert.deepEqual([...g.of('all').members],[...g.everyone]);
+assert.deepEqual([...g.of('missing').members],[]);
+assert.equal(checks,0);
+
+// Probe every pair, including hidden rows, cancelled duties and non-participants.
+const people=[...visible,'hidden'],duties=['first','second','off','missing'];
+function expect(group,id,members,kept){
+  const result=group.of(id);
+  assert.deepEqual([...result.members],members,id);
+  assert.equal(result.members.size,members.length);
+  assert.deepEqual(duties.flatMap(s=>people.filter(p=>result.keeps(s,p)).map(p=>[s,p])),kept,id);
+}
+expect(g,'tag',['b','c','idle'],[['first','b'],['second','b'],['second','c']]);
+expect(g,'nested',['b','unknown','idle'],[['first','b'],['first','unknown'],['second','b']]);
+expect(g,'one',['a'],[['first','a'],['second','a']]);
+const groupPage=(_src,_name,members)=>[...members];
+assert.deepEqual(groupSources([{group:g}],EVERYONE,'rest',['tag','tag']),[['a','unknown']]);
+assert.deepEqual(groupSources([{group:g}],EVERYONE,'rest',['tag','nested','one']),null);
+const staticChecks=checks;
+expect(g,'dated',['b','idle','c'],[['second','b']]);
+expect(g,'service',['b'],[['first','b']]);
+
+plannerMemo={views};
+expect(exportGroups(sessions,[],visible),'tag',['b','c'],[['first','b'],['second','b'],['second','c']]);
+for(const empty of [exportGroups([],days,visible),exportGroups(sessions.slice(2),days,visible),exportGroups(sessions,days,new Set())]){
+  assert.deepEqual([...empty.everyone],[]);
+  expect(empty,'tag',[],[]);
+}
+assert.deepEqual(inputs,before);
+// Same view and session IDs, fresh rows and participants. Earlier results must remain independent.
+plannerMemo={views:[view('tag',{person_ids:['a','hidden']})]};
+expect(exportGroups([duty('first',days[0],'hidden','a')],days,new Set(['a'])),'tag',['a'],[['first','a']]);
+expect(g,'tag',['b','c','idle'],[['first','b'],['second','b'],['second','c']]);
+
+// After indexing one view, overlapping static views should store members only, regardless of duty count.
+class SavedTags extends Array {}
+function extraWrites(n){
+  const sessions=Array.from({length:n},(_,i)=>duty('shift'+i,days[i%2],'a','b','hidden','a'));
+  plannerMemo={views:[view('prime',{person_ids:['a','b']}),view('second',{tags:['blue']})]};
+  const groups=exportGroups(sessions,days,visible);
+  groups.of('prime');
+  catalogues.people[1].tags=new SavedTags('Blue');
+  const before=writes,second=groups.of('second'),added=writes-before;
+  catalogues.people[1].tags=['Blue'];
+  assert.equal(queryObjects(SavedTags),0,'cached group retained the old tag catalogue');
+  assert.deepEqual([...second.members],['a']);
+  for(const s of sessions){
+    assert(second.keeps(s.id,'a'));
+    assert(!second.keeps(s.id,'b'));
+    assert(!second.keeps(s.id,'hidden'));
+    assert(!second.keeps('absent','a'));
+  }
+  return added;
+}
+assert.equal(extraWrites(28),extraWrites(1));
+console.log(JSON.stringify({staticChecks}));
+""")
+    assert result == {'staticChecks': 15}  # Five visible candidates × three static views, including picker re-reads.

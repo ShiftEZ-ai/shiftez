@@ -5,7 +5,7 @@ import {leaveShown} from './findings.js';
 import {get,background,ApiError,sessionChanged,onSessionReset,keptRead,keptAnswers,type KeptReadOptions} from './api.js';
 import {dockPanel} from './side_panel.js';
 import {skeleton} from './loading.js';
-import {timelineView,timelineAgenda,type Bar,type BarStyle,type Layer,type TimelineRow,type Zone} from './timeline.js';
+import {timelineView,timelineAgenda,agendaSections,type AgendaCandidate,type Bar,type BarStyle,type Layer,type TimelineRow,type Zone} from './timeline.js';
 import {timelineWindow,dayNumber,plusDays,plusMonths,spanWords,lengthWords} from './timeline_dates.js';
 import type {TableSpec,TimelineDraw} from './table_view.js';
 import {AWAY_KINDS,awayOf,type AwayKind} from './rota_availability.js';
@@ -166,13 +166,15 @@ export function peopleTimeline<T extends {id:string;display_name?:unknown}>(o:{o
   const layerOf=(kind:string)=>layers.find(l=>l.kind===kind);
   const styleOf=(kind:string)=>STYLES[layerOf(kind)?.style_key||'']||{style:'block' as const};
 
-  function itemBar(p:TimelinePerson,it:TimelineItem,end:string):Bar|null{
+  function itemBar(p:TimelinePerson,it:TimelineItem,end:string,keep?:(b:AgendaCandidate)=>boolean):Bar|null{
     const s=styleOf(it.kind);if(s.style==='heat'||s.style==='conflict')return null;
-    const last=it.ends_on||end,d=it.details||{},layer=layerOf(it.kind)?.label||it.kind,status=it.status&&it.status!=='active'?` · ${it.status.replace(/_/g,' ')}`:'';
-    const ref=String(d.rotation_type_id||d.service_id||d.programme_id||d.category_id||d.capability_id||it.kind);
+    const last=it.ends_on||end,d=it.details||{},external=d.department_available===false;
     const stop=s.style==='milestone'?plusDays(it.starts_on,1):last;
+    if(keep&&!keep({start:it.starts_on,end:stop,style:s.style,external}))return null;
+    const layer=layerOf(it.kind)?.label||it.kind,status=it.status&&it.status!=='active'?` · ${it.status.replace(/_/g,' ')}`:'';
+    const ref=String(d.rotation_type_id||d.service_id||d.programme_id||d.category_id||d.capability_id||it.kind);
     const rank=it.kind==='rank'&&d.category_id?String(d.category_id):'',hue=rank?rankColour(rank):s.hue||(s.style==='block'?hueOf(ref):undefined);  // a rank in its one tint (C21), named in the key
-    return {id:`${p.id}:${it.id}`,start:it.starts_on,end:stop,label:it.label,style:s.style,hue,external:d.department_available===false,
+    return {id:`${p.id}:${it.id}`,start:it.starts_on,end:stop,label:it.label,style:s.style,hue,external,
       keys:[{key:rank?'rank:'+rank:'layer:'+it.kind,mark:`tl-${s.style}${hue?' duty-'+hue:''}`,words:rank?`${layer} · ${it.label}`:layer,order:1}],
       meta:s.style==='block'?lengthWords(it.starts_on,last):undefined,marks:it.status==='submitted'||it.status==='waiting'?['clock']:[],
       aria:`${layer}: ${it.label}, ${spanWords(it.starts_on,last)}${status}`,
@@ -184,12 +186,19 @@ export function peopleTimeline<T extends {id:string;display_name?:unknown}>(o:{o
           body.append(el('section',{class:`rb-card ${c.severity==='error'?'err':'wait'}`},el('h3',{},c.message)));
       }})};
   }
-  function rowOf(r:T,p:TimelinePerson|undefined,t:TimelineDraw<T>):TimelineRow{
+  function rowOf(r:T,p:TimelinePerson|undefined,t:TimelineDraw<T>,agenda?:ReturnType<typeof agendaSections>):TimelineRow{
     const name=String(r.display_name||'');
-    const open=o.open?()=>o.open!(r):undefined;
-    if(!p)return {id:r.id,name,person:true,sub:t.sub(r),bars:[],open};
     const hidden=new Set(t.settings.hidden),on=(kind:string)=>!hidden.has(kind);
-    const bars=p.items.filter(it=>on(it.kind)).map(it=>itemBar(p,it,t.end)).filter((b):b is Bar=>!!b);
+    const bars:Bar[]=[];
+    // A bar can be first in two sections. Keep it once, in server order.
+    const keep=agenda?(b:AgendaCandidate)=>agenda.some(({matches})=>matches(b)&&!bars.some(matches)):undefined;
+    if(p)for(const it of p.items){
+      if(!on(it.kind))continue;
+      const bar=itemBar(p,it,t.end,keep);if(bar)bars.push(bar);
+    }
+    if(agenda)return {id:r.id,name,bars};
+    const open=o.open?()=>o.open!(r):undefined;
+    if(!p)return {id:r.id,name,person:true,sub:t.sub(r),bars,open};
     const zones:Zone[]=p.conflicts.map(c=>{const [a,b]=conflictDays(c,t.start,t.end,zone);return {start:a,end:b,label:c.message,tone:c.severity==='error'?'error':'approval'};});
     const errors=p.conflicts.filter(c=>c.severity==='error'&&c.shift_id).flatMap(c=>{const [a,b]=conflictDays(c,t.start,t.end,zone),out:string[]=[];for(let d=a;d<b;d=plusDays(d,1))out.push(d);return out;});
     // A density strip only where there is something to show (an empty strip says nothing), and then always with its key.
@@ -224,10 +233,12 @@ export function peopleTimeline<T extends {id:string;display_name?:unknown}>(o:{o
       const keyFor=()=>{const k=legend('Key');k.root.classList.add('tl-legend');return k;};
       const withKey=(k:ReturnType<typeof legend>,view:HTMLElement)=>[view,k.root];
        const paintLine=(data:TimelineResponse)=>{takeAreas(data);const people=new Map(data.people.map(p=>[p.id,p])),hueOf=areaHues(data.people),order=areaOrder(data.people);
+        // Expansion redraws the timeline. Closed groups still count their people but need no bars.
+        const collapsed=new Set(t.collapsed);
         const rows=groups.map(g=>({key:g.key,name:g.name,rows:g.rows.map((r):TimelineRow=>{const pp=people.get(r.id),name=String(r.display_name||''),sub=t.sub(r);
           // The name alone: the grade is the group's heading and in each stretch's card (approved v2).
           // On a phone too: the name opens the person's page, as every other name does (app.ts personDetails).
-          return {id:r.id,name,person:true,label:personName(r.id,name),open:o.open?()=>o.open!(r):undefined,bars:pp?personLine({...pp,display_name:name||pp.display_name},{full:t.settings.bar_label==='name',hueOf,sub,areaOrder:order}):[]};})}));
+          return {id:r.id,name,person:true,label:personName(r.id,name),open:o.open?()=>o.open!(r):undefined,bars:pp&&!collapsed.has(g.key)?personLine({...pp,display_name:name||pp.display_name},{full:t.settings.bar_label==='name',hueOf,sub,areaOrder:order}):[]};})}));
         // People, not rows: someone with two ranks is in both groups.
         const all=new Set(rows.flatMap(g=>g.rows.map(r=>r.id)));
         // A phone too: one person per row, the months swipe under the names (no list of cards).
@@ -235,9 +246,10 @@ export function peopleTimeline<T extends {id:string;display_name?:unknown}>(o:{o
         host.replaceChildren(...withKey(k,timelineView({label:'People timeline',start:t.start,end:t.end,zoom:t.zoom,density:t.settings.density,collapsed:t.collapsed,toggle:t.toggle,oneLine:true,
           fold:t.settings.hidden.includes('short'),legend:k,weekends:false,corner:el('span',{},el('b',{},String(all.size)),' ',all.size===1?'person':'people'),groups:rows})));};
       const paint=(data:TimelineResponse)=>{layers=data.layers;zone=data.timezone;if(line){paintLine(data);return;}const people=new Map(data.people.map(p=>[p.id,p])),today=departmentToday();
-        const rows=groups.map(g=>({...g,rows:g.rows.map(r=>rowOf(r,people.get(r.id),t))}));
+        const phone=phoneQuery.matches&&!full,agenda=phone&&!o.person?agendaSections(today):undefined;
+        const rows=groups.map(g=>({...g,rows:g.rows.map(r=>rowOf(r,people.get(r.id),t,agenda))}));
         const all=rows.flatMap(g=>g.rows);
-        if(phoneQuery.matches&&!full){const k=keyFor();host.replaceChildren(...withKey(k,timelineAgenda({label:'People',rows:all,start:t.start,end:t.end,mine:!!o.person,legend:k,full:()=>{full=true;paint(data);}})));return;}
+        if(phone){const k=keyFor();host.replaceChildren(...withKey(k,timelineAgenda({label:'People',rows:all,start:t.start,end:t.end,today,mine:!!o.person,legend:k,full:()=>{full=true;paint(data);}})));return;}
         const k=keyFor();
         host.replaceChildren(...withKey(k,timelineView({label:'People timeline',start:t.start,end:t.end,zoom:t.zoom,density:t.settings.density,weekends:t.settings.weekends,collapsed:t.collapsed,toggle:t.toggle,legend:k,
           corner:el('span',{},el('b',{},String(all.length)),' ',all.length===1?'person':'people'),

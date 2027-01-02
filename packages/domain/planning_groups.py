@@ -173,10 +173,6 @@ class GroupResolver:
         return result
 
 
-def primary_group(data, groups, person_id, shift, participant=None):
-    return GroupResolver(data, groups).primary(person_id, shift, participant)
-
-
 def attribute_cause(data, groups, *, person_ids, shift_ids, selected_group_id=None,
                     required_group_ids=(), complete=True):
     """A disjoint presentation projection; never removes or weakens a canonical finding."""

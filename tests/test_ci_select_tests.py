@@ -1530,7 +1530,7 @@ def test_the_workflow_fetches_the_web_client_only_where_needed_and_reads_jobs_on
                  "CI_PR_WEB_BLAST_THRESHOLD", "CI_PR_FULL_WEB_WORKERS"):
         assert step["env"][name] == f"${{{{ vars.{name} }}}}"
     assert [path.name for path in sorted((ROOT / ".github/workflows").iterdir())] == [
-        "ci.yml", "dependency-review.yml", "release-trigger.yml", "release.yml", "review-gate.yml"]
+        "ci.yml", "codeql.yml", "dependency-review.yml", "release-trigger.yml", "release.yml", "review-gate.yml"]
 
 
 def test_postgres_service_options_never_contain_server_c_flags():

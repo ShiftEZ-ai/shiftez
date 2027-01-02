@@ -1815,9 +1815,10 @@ def test_private_deploy_target_and_token_are_read_only_from_secrets():
 
 
 def test_release_jobs_use_free_runners_pinned_actions_and_no_inline_expressions():
-    assert sorted(path.name for path in (ROOT / ".github/workflows").iterdir()) == [
-        "ci.yml", "dependency-review.yml", "release-trigger.yml", "release.yml", "review-gate.yml"]
-    for name in ("ci.yml", "dependency-review.yml", "release-trigger.yml", "release.yml", "review-gate.yml"):
+    expected_workflows = [
+        "ci.yml", "codeql.yml", "dependency-review.yml", "release-trigger.yml", "release.yml", "review-gate.yml"]
+    assert sorted(path.name for path in (ROOT / ".github/workflows").iterdir()) == expected_workflows
+    for name in expected_workflows:
         workflow = _workflow(name)
         assert workflow["permissions"] == {"contents": "read"}, name
         for job_name, job in workflow["jobs"].items():
@@ -1827,7 +1828,10 @@ def test_release_jobs_use_free_runners_pinned_actions_and_no_inline_expressions(
             for step in job["steps"]:
                 assert "${{" not in step.get("run", ""), (job_name, step.get("name"))
                 if "uses" in step:
-                    assert re.fullmatch(r"(actions|docker)/[\w./-]+@[0-9a-f]{40}", step["uses"]), step["uses"]
+                    assert re.fullmatch(
+                        r"(actions|docker|github/codeql-action)/[\w./-]+@[0-9a-f]{40}",
+                        step["uses"],
+                    ), step["uses"]
 
 
 @pytest.mark.parametrize(

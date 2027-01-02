@@ -86,6 +86,13 @@ def test_advisory_extra_cover_never_becomes_a_mandatory_gap(client_modules):
     assert out['labels'] == ['Advisory gap'] and out['advisory'] is True
 
 
+def test_staged_cancellation_keeps_known_coverage_until_publish(client_modules):
+    out = project(client_modules, [
+        {'status': 'cancelled', 'required': 1, 'available_eligible': 1, 'places_open': 0},
+    ])
+    assert out['labels'] == ['Covered'] and out['known'] is True
+
+
 def test_scoped_finding_applies_only_to_authorized_affected_sessions(client_modules):
     finding = {
         'code': 'SCOPED_COVERAGE_GAP', 'severity': 'warning', 'shift_id': 'anchor',

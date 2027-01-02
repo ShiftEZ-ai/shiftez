@@ -123,8 +123,8 @@ from .request_leave_provenance import (
 # 159: count duties once per date-set occurrence (#6248).
 # 160: allocate separate credits only for opted-in occurrence minima (#6248).
 # 166: recheck weekly hours split by rank, programme or skill changes at midnight (#5398).
-# 161: bind rotation service grants to the current cohort and programme (#6248).
-ENGINE_VERSION = "manual-core-161"
+# 167: bind rotation service grants to the current cohort and programme (#6248).
+ENGINE_VERSION = "manual-core-167"
 STAFFING_RULE_KINDS = frozenset({'minimum_cover', 'maximum_participants'})
 LEAVE_BUFFER_KINDS = frozenset({'approved_leave', 'recorded_leave'})
 OVER_MAXIMUM = {"MAXIMUM_PARTICIPANTS", "SCOPED_PARTICIPANT_LIMIT"}

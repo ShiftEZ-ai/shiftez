@@ -1,4 +1,5 @@
 """Literal condition admission is independent of its legacy or typed representation."""
+from unittest.mock import patch
 from uuid import uuid4
 
 import pytest
@@ -71,6 +72,21 @@ def test_date_set_id_refusals_match_for_legacy_and_typed_shapes(values, message)
                       {'field': 'date_set_ids', 'op': 'is', 'value': {'kind': 'absolute', 'value': values}}):
         with pytest.raises(ValidationError, match=message):
             s.Condition.model_validate(condition)
+
+
+def test_date_set_conditions_reuse_the_adapter_but_revalidate_each_input():
+    values = [CLINIC, OTHER_CLINIC]
+    listed = {'field': 'date_set_ids', 'values': values}
+    typed = {'field': 'date_set_ids', 'op': 'is', 'value': {'kind': 'absolute', 'value': values}}
+    with patch.object(s, 'TypeAdapter', wraps=s.TypeAdapter) as build:
+        group = tree(listed, tree(typed))
+        assert s.Conditions.model_validate(group).model_dump(exclude_unset=True) == group
+        values[1] = 'bad-id'
+        for condition in (listed, typed):
+            with pytest.raises(ValidationError) as exc:
+                s.Condition.model_validate(condition)
+            assert [(e['loc'], e['type']) for e in exc.value.errors()] == [((1,), 'string_pattern_mismatch')]
+        build.assert_not_called()
 
 
 def test_count_each_stays_limited_to_bounded_legacy_literal_choices():

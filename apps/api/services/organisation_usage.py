@@ -5,12 +5,14 @@ from zoneinfo import ZoneInfo
 
 from sqlalchemy import func, literal, null, select
 
+from packages.contracts import schemas as s
 from packages.domain.entitlements import JOB_RESOURCES, evaluate_admission, quota_value, resource_for_job
 from packages.domain.time import aware, local_midnight
 from packages.domain.usage import JobUsage, summarise_usage
 
 from .. import models as m
 from ..db import bind_organisation
+from ..errors import Problem
 from . import billing
 
 
@@ -31,12 +33,21 @@ def _period(organisation, subscription, starts: date | None, ends: date | None, 
     else:
         starts = starts or today.replace(day=1)
         if ends is None:
+            if starts.year == date.max.year and starts.month == 12:
+                raise ValueError('The next month is outside the date range. Specify an end date or start earlier.')
             ends = date(starts.year + (starts.month == 12), 1 if starts.month == 12 else starts.month + 1, 1)
     if starts >= ends:
         raise ValueError('Usage period must end after it starts')
     if (ends - starts).days > 366:
         raise ValueError('Usage period is limited to 366 days')
     return starts, ends
+
+
+def _usage_midnight(day: date, zone: str) -> datetime:
+    try:
+        return local_midnight(day, zone)
+    except OverflowError:
+        raise ValueError('Local midnight falls outside the UTC date range. Choose a later usage start date.') from None
 
 
 def _queue_seconds(row) -> float | None:
@@ -57,8 +68,8 @@ def _queue_seconds(row) -> float | None:
 def _receipts(model, organisation, starts, ends, *columns):
     return select(*columns).select_from(model).join(m.Department, m.Department.id == model.department_id).where(
         m.Department.organisation_id == organisation.id,
-        model.created_at >= local_midnight(starts, organisation.timezone),
-        model.created_at < local_midnight(ends, organisation.timezone),
+        model.created_at >= _usage_midnight(starts, organisation.timezone),
+        model.created_at < _usage_midnight(ends, organisation.timezone),
         model.error_code.is_(None) | ~model.error_code.startswith('ENTITLEMENT_', autoescape=True))
 
 
@@ -104,6 +115,58 @@ def _job_count(db, organisation, resource, starts, ends, *, exclude_job_id=None)
             readings = readings.where(ai.id != exclude_job_id)
         total += db.scalar(readings)
     return total
+
+
+def _job_totals(db, organisation, starts, ends):
+    """All quota counters, including unlimited ones, in a single pass over each receipt table."""
+    job = m.Job
+    regular = _receipts(job, organisation, starts, ends, job.kind, func.count()).where(
+        job.kind.in_(JOB_RESOURCES)).group_by(job.kind)
+    readings = _receipts(m.ScoreCheckExtractionJob, organisation, starts, ends, literal('score_check'), func.count())
+    totals = dict.fromkeys(JOB_RESOURCES.values(), 0)
+    for kind, count in db.execute(regular.union_all(readings)):
+        totals[JOB_RESOURCES[kind]] += count
+    return totals
+
+
+def _agreement(subscription):
+    if subscription is None:
+        return None, s.PlanLimitValues()
+    # A missing limits object is invalid at admission. Only omitted individual limits are unbounded.
+    try:
+        limits = s.PlanLimitValues.model_validate(subscription.terms['limits'])
+        agreement = s.PlatformSubscription(
+            id=subscription.id, revision=subscription.revision, plan_id=subscription.plan_id,
+            interval=subscription.terms['interval'], started_on=subscription.started_on,
+            trial_ends_on=subscription.trial_ends_on, activated_on=subscription.activated_on,
+            ends_on=subscription.ends_on)
+    except (KeyError, TypeError, ValueError):
+        raise Problem(409, 'ENTITLEMENT_INVALID', 'The saved subscription terms are invalid') from None
+    return agreement, limits
+
+
+def _quota(used, limit, *, expired=False):
+    remaining = None if limit is None else max(0, limit - used)
+    return s.PlatformQuota(used=used, limit=limit, remaining=0 if expired else remaining)
+
+
+def entitlement_snapshot(db, organisation):
+    """The target transaction supplies one consistent view. Expiry blocks growth only, not job quotas."""
+    when = m.now()
+    today = aware(when).astimezone(ZoneInfo(organisation.timezone)).date()
+    row = billing._subscription(db, organisation.id)
+    agreement, limits = _agreement(row)
+    status = billing.status(row, today)
+    starts, ends = _period(organisation, row, None, None, when=when)
+    expired = row is not None and status not in billing.CURRENT
+    usage = {key: _quota(billing._count(db, organisation.id, key, today), getattr(limits, key), expired=expired)
+             for key in s.PLAN_LIMITS}
+    for key, used in _job_totals(db, organisation, starts, ends).items():
+        usage[key] = _quota(used, getattr(limits, key))
+    return s.PlatformEntitlements(
+        organisation_id=organisation.id, paused=organisation.paused_at is not None, today=today,
+        status=status, subscription=agreement, job_period_starts_on=starts, job_period_ends_on=ends,
+        usage=s.PlatformQuotaUsage(**usage))
 
 
 def admit_job(db, organisation_id: str, kind: str, *, when: datetime | None = None, exclude_job_id=None):

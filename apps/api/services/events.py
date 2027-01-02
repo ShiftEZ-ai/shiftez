@@ -493,15 +493,25 @@ def _reconcile_department(db, department):
         return False
     horizon = day + timedelta(days=department.event_horizon_days)
     actor = None
+    invalid = set()
     for row in db.scalars(select(m.Event).where(m.Event.department_id == department.id, m.Event.cancelled.is_(False))):
-        value = s.EventInput.model_validate({key: aware(getattr(row, key)) if key in {'start', 'end'} else getattr(row, key)
-            for key in s.EventInput.model_fields if hasattr(row, key)})
-        data = row.occurrence_data or {**value.model_dump(mode='json'),
-            'type': record(db.get(m.EventType, row.event_type_id)), 'timezone': timezone,
-            'repeat': None, 'repeat_until': None}
-        # Stored snapshots may predate input rules; only effective dates constrain extension.
-        effective = s.EffectiveInput.model_validate({key: data['type'][key] for key in s.EffectiveInput.model_fields if key in data['type']})
-        times = window_times(value, data['timezone'], horizon, effective.ends_on)
+        try:
+            value = s.EventInput.model_validate({key: aware(getattr(row, key)) if key in {'start', 'end'} else getattr(row, key)
+                for key in s.EventInput.model_fields if hasattr(row, key)})
+            data = row.occurrence_data or {**value.model_dump(mode='json'),
+                'type': record(db.get(m.EventType, row.event_type_id)), 'timezone': timezone,
+                'repeat': None, 'repeat_until': None}
+            # Stored snapshots may predate input rules; only effective dates constrain extension.
+            effective = s.EffectiveInput.model_validate({key: data['type'][key] for key in s.EffectiveInput.model_fields if key in data['type']})
+            if not isinstance(data['type'].get('blocks_duties'), bool):
+                raise ValueError('Invalid stored event type')
+            times = window_times(value, data['timezone'], horizon, effective.ends_on)
+        except (ValueError, TypeError, KeyError, AttributeError, OverflowError) as exc:
+            # Only malformed inputs are skipped. A failed write must leave the daily pass pending.
+            invalid.add(row.id)
+            log.warning('event_reconcile_event_failed', extra={'department_id': department.id,
+                                                               'event_id': row.id, 'error_code': type(exc).__name__})
+            continue
         created = materialise(db, row, value, times, data, update=True, extend_only=True)
         if not created:
             continue
@@ -520,6 +530,8 @@ def _reconcile_department(db, department):
     facts = audiences.recipient_facts(db, department.id) if near else None
     contexts = {}
     for occurrence in near:
+        if occurrence.event_id in invalid:
+            continue
         at = event_delivery.local_day(db, occurrence)
         if at not in contexts:
             contexts[at] = audiences.recipient_context(db, department.id, at, facts=facts)

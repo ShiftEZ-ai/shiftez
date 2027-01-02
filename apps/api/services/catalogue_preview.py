@@ -20,8 +20,8 @@ from packages.contracts.schemas import CATALOGUE_SCHEMAS, PERMISSIONS, PersonInp
 from packages.domain.conditions import safety_scope_uses_changes
 from packages.domain.date_sets import resolve_date_sets
 from packages.domain.feasibility import matching_supervision_sources
-from packages.domain.input_manifest import check_inputs
 from packages.domain.overlap import overlap_dates
+from packages.domain.rule_evaluator.adapters import evaluate_workspace_impact
 from packages.domain.time import aware, local_midnight
 from packages.domain.validation import evaluate
 from packages.domain.finding_causes import COVERAGE_CODES
@@ -591,8 +591,7 @@ def evaluate_preview(prepared, *, project_validation=None):
                               workload_hours_cache=hours, _skip_rounds=True)
             return project_validation(result) if project_validation else result
 
-        previous = check(w["before"])
-        proposed = previous if check_inputs(w["before"]) == check_inputs(w["after"]) else check(w["after"])
+        previous, proposed = evaluate_workspace_impact(w["before"], w["after"], evaluate=check)
         old, new = finding_index(previous), finding_index(proposed)
         equivalent = matching_supervision_sources(old, new)
         introduced = new.keys() - old.keys() - equivalent.keys()

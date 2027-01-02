@@ -704,3 +704,10 @@ def test_the_client_stays_within_its_size_budget(client_modules):
     assert total <= SCRIPT_BUDGET_BYTES, f'{total:,} bytes of client modules exceed {SCRIPT_BUDGET_BYTES:,}; largest: {largest}'
     style = (SRC.parent / 'public/assets/app.css').stat().st_size
     assert style <= STYLE_BUDGET_BYTES, f'app.css: {style:,} bytes exceed {STYLE_BUDGET_BYTES:,}'
+
+
+def test_svg_icon_paths_live_only_in_icons_module():
+    svg_path = re.compile(r'^[Mm][\d.,\s-]+[HhVvLlCcSsQqTtAaZzMm][\d.,\s\-HhVvLlCcSsQqTtAaZzMm]*$|^[Mm](?:-?\d+(?:\.\d+)?[ ,]+){3,}-?\d+(?:\.\d+)?$')
+    outside = {name: sum(1 for _, v in vals if svg_path.match(v)) for name, vals in web_literals().items() if name != 'icons.ts'}
+    outside = {name: n for name, n in outside.items() if n}
+    assert not outside, f'Raw SVG icon paths belong in apps/web/src/icons.ts only: {outside}'

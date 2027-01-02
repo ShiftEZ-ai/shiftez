@@ -10640,16 +10640,24 @@ let effectiveSources:Record<string,Row>={};
 let retiredVisit=0;
 const referencePolicy=(id:string)=>effectiveSources[id]||find('policies',id)||(retiredRules||[]).find(p=>p.id===id);
 const referenceContext=():Context=>({...ctx(),catalogues:{...catalogues,policies:rows('policies').map(p=>referencePolicy(p.id)||p)}});
-/** Retired and declined rules, read once per visit to the Rules page (History, and where a rule came from). */
-const loadRetired=async():Promise<Row[]>=>{
+/** Only an unfiltered read can populate History. A source sheet needs just its original and effective version. */
+const loadRetired=async(id?:string):Promise<Row[]>=>{
   if(retiredRules)return retiredRules;
   const visit=retiredVisit;
   // The shared API reader already deduplicates in-flight requests. Keep only this visit's resolved data.
-  // Retained history is paged (stable id order): read every page, merging each page's effective sources.
+  // Older servers ignore policy_id. Follow their unfiltered pages in stable id order as for History.
   const policies:Row[]=[],effective:Record<string,Row>={};
-  for(let more=true;more;){const page=await get<{policies:Row[];effective?:Record<string,Row>;has_more?:boolean}>('/api/policies?status=retired&effective=true'+(policies.length?`&offset=${policies.length}`:''));
+  const filter=id===undefined?'':`&policy_id=${encodeURIComponent(id)}`;
+  for(let more=true;more;){const page=await get<{policies:Row[];effective?:Record<string,Row>;has_more?:boolean}>('/api/policies?status=retired&effective=true'+(policies.length?`&offset=${policies.length}`:filter));
     policies.push(...page.policies);Object.assign(effective,page.effective);more=!!page.has_more&&page.policies.length>0;}
-  if(visit===retiredVisit){retiredRules=policies;effectiveSources=effective;}return policies;
+  if(visit!==retiredVisit)return policies;
+  if(id===undefined){retiredRules=policies;effectiveSources=effective;}
+  else{
+    if(retiredRules)return retiredRules;  // History completed while this source was in flight.
+    const original=policies.find(p=>p.id===id);
+    if(original)effectiveSources[id]=effective[id]||original;
+  }
+  return policies;
 };
 const isNotFound=(e:unknown)=>e instanceof ApiError&&e.status===404;
 const canViewPersonFacts=(personId:string)=>permits(CAPABILITY.FAIRNESS_READ_TEAM)||(permits(CAPABILITY.STAFF)&&!!me?.person_id&&me.person_id===personId);
@@ -10741,7 +10749,7 @@ async function openRuleSource(id:string,target?:string|(RuleSourceTarget&{quiet?
   }
   let policy=find('policies',id);
   if(!policy?.definition){catalogueDirty++;await ensureCatalogues();policy=find('policies',id);}
-  if(!policy?.definition)policy=(await loadRetired()).find(p=>p.id===id);
+  if(!policy?.definition)policy=(await loadRetired(id)).find(p=>p.id===id);
   if(!policy){
     const outcome=await openFact();
     if(outcome==='opened')return true;

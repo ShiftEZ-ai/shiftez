@@ -78,6 +78,7 @@ QUERY = {
     ("/api/people/{person_id}/timeline", "workspace_id"): "other_workspace_id",
     ("/api/people/{person_id}/timeline", "filter"): ("category_id", filtered("category_ids")),
     ("/api/planning-groups", "group_id"): "group",
+    ("/api/policies", "policy_id"): "policy_id",
     ("/api/policies/applies", "person_id"): "person_id",
     ("/api/policies/applies", "workspace_id"): "workspace_id",
     ("/api/policies/applies", "service_id"): "service_id",

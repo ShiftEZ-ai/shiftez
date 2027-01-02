@@ -4,7 +4,7 @@ from types import SimpleNamespace
 from urllib.parse import urlencode
 from zoneinfo import ZoneInfo
 
-from pydantic import TypeAdapter, ValidationError
+from pydantic import ValidationError
 from sqlalchemy import func, select
 
 from apps.api import models as m
@@ -15,8 +15,9 @@ from packages.contracts import schemas as s
 from packages.domain.email import build_message
 from packages.domain.time import aware
 from . import audiences
-from .common import scoped
+from .common import EMAIL_ADAPTER, scoped
 from .independence import today
+from .schedule import zone_of
 
 
 def linked_person(organisation_id):
@@ -43,7 +44,7 @@ def _address(identity, person, account):
 def recipient_address(work_email, account_email):
     value = work_email or account_email
     try:
-        return TypeAdapter(s.Email).validate_python(value) if value else ''
+        return EMAIL_ADAPTER.validate_python(value) if value else ''
     except ValidationError:
         return ''
 
@@ -94,6 +95,16 @@ def calendar_event(db, row, *, locations=None):
     return {'id': row.id, 'revision': row.revision, 'start': row.start, 'end': row.end,
             'heading': value['heading'], 'description': value.get('description', ''), 'place': place,
             'online_url': value.get('url', ''), 'attendance': value['type']['attendance'], 'cancelled': row.cancelled}
+
+
+def _local_event_span(start, end, zone):
+    """Give each endpoint its own offset, including when the clocks go back."""
+    def stamp(value):
+        local = aware(value).astimezone(zone)
+        clock = local.time().isoformat(timespec='auto' if local.second or local.microsecond else 'minutes')
+        return f'{local:%d %b %Y} {clock} UTC{local:%:z}'
+
+    return f'{stamp(start)} – {stamp(end)}'
 
 
 def _source(db, actor, kind, rid):
@@ -241,9 +252,10 @@ def _message(db, row, occurrences, addresses, sender_id, config, settings, *, dr
         for invitation in invitations:
             invitation.update(heading='Event', description=details, place='', online_url='')
     elif occurrences:
+        zone = ZoneInfo(zone_of(db, row.department_id))
         lines = []
         for data in invitations:
-            lines.append(f"{'Cancelled: ' if data['cancelled'] else ''}{data['start'].isoformat()} – {data['end'].isoformat()}\n"
+            lines.append(f"{'Cancelled: ' if data['cancelled'] else ''}{_local_event_span(data['start'], data['end'], zone)}\n"
                          f"{data['place']}\n{data['online_url']}")
         details += '\n\n' + '\n\n'.join(lines)
     elif isinstance(row, m.DepartmentContent) and row.url:

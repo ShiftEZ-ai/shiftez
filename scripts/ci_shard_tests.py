@@ -1029,6 +1029,25 @@ def pytest_configure(config):
         running = file  # The xdist controller only hears of its workers' tests.
 
 
+def pytest_sessionstart(session):
+    """Avoid building collectors for thousands of unrelated siblings for each whole file in a shard."""
+    config = session.config
+    if config.option.pyargs or not config.args:
+        return
+    paths = {config.invocation_params.dir / arg.partition("::")[0] for arg in config.args}
+    if not all(path.suffix == ".py" and path.is_file() for path in paths):
+        return  # Let pytest handle directories, missing targets and other forms of discovery.
+
+    class ShardFiles:
+        @staticmethod
+        def pytest_ignore_collect(collection_path):
+            # Pytest resolves the actual arguments (including node IDs) before directory collection.
+            if collection_path.suffix == ".py" and not session.isinitpath(collection_path, with_parents=True):
+                return True
+
+    config.pluginmanager.register(ShardFiles())
+
+
 def pytest_runtest_logstart(nodeid):
     if running:
         with suppress(OSError):
@@ -1041,15 +1060,19 @@ def pytest_runtest_logfinish():
             running.write_text("", encoding="utf-8")
 
 
+def case_target(nodeid):
+    """A shard can name a module-level test or class, including all its parameter values."""
+    path, _, name = nodeid.partition("[")[0].partition("::")
+    return f"{path}::{name.partition('::')[0]}"
+
+
 def pytest_collection_modifyitems(config, items):
     slices = json.loads(os.environ.get("CI_TEST_SLICES") or "{}")
     if not slices:
         return
     cases = defaultdict(list)
     for item in items:
-        # The planned name is the module-level test or class: the history times cases under the same name.
-        path, _, name = item.nodeid.partition("[")[0].partition("::")
-        cases[f"{path}::{name.partition('::')[0]}"].append(item.nodeid)
+        cases[case_target(item.nodeid)].append(item.nodeid)
     dropped = set()
     for name, (count, numbers) in slices.items():
         dropped.update(nodeid for index, nodeid in enumerate(sorted(cases[name])) if index % count + 1 not in numbers)

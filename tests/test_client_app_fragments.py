@@ -429,6 +429,31 @@ console.log(JSON.stringify({sent,delays}));""")
     assert got['delays'] == [3000, 10000, 30000, 3000, 10000, 30000, 30000, 3000], got
 
 
+def test_an_idle_people_search_allows_the_worker_result_at_both_redraw_guards(client_modules):
+    source = (client_modules / 'app.js').read_text(encoding='utf-8')
+    editing = cut(source, r'\n(const EDITABLE_INPUT = .*?\nconst plannerEditingNow = .*?;\n)')
+    checking = cut(source, r'\n(const checkBusy = .*?;)\n')
+    bench = (client_modules / 'wb_bench.js').read_text(encoding='utf-8')
+    search = cut(bench, r"\n\s*(const box = panelSearch\('Find a person'.*?title\.after\(box\);)")
+    got = node(editing + checking + r"""
+const leaveCheck=null, dockDirty=()=>false, document={querySelector:()=>null};
+const panelSearch=()=>Object.assign(new EventTarget(),{dataset:{},closest:()=>null,
+  matches(s){return s.startsWith('input:not(')||s==='input[data-bench-idle]'&&'benchIdle' in this.dataset;}});
+function held(find, event, done={workspace:'w',issues:null}) {
+  const w={id:'w'},title={after:box=>document.activeElement=box};
+""" + search + r"""
+  if(event)box.dispatchEvent(new Event(event));
+  return [checkBusy(),plannerEditingNow(),editingNow()];
+}
+console.log(JSON.stringify({idle:held(''),typed:held('Sam'),composing:held('','compositionstart'),
+  cleared:held('','input'),clicked:held('','pointerdown'),ordinary:held('',null,null)}));
+""")
+    # The general live-update guard still protects focus. Only the planner can restore this search.
+    busy = [True, True, True]
+    assert got == {'idle': [False, False, True], 'typed': busy, 'composing': busy,
+                   'cleared': busy, 'clicked': busy, 'ordinary': busy}
+
+
 def test_planner_rechecks_for_a_dialog_at_the_background_swap(client_modules):
     source = (client_modules / 'app.js').read_text(encoding='utf-8')
     guard = cut(source, r'\n\s*(const savedMeanwhile = .*?\n\s*if \(serial === renderSerial && .*?\n\s*\})\n\s*if \(serial === renderSerial\) \{')
@@ -2766,7 +2791,7 @@ def test_academic_calendar_missing_members_renders_and_gates_add_members_action(
     """Issue 586: uncovered academic calendar periods offer an inline Add members action beside the warning badge
     on both Programmes > Academic calendar and the Schedule academic band, gated by programme membership permission."""
     source = (client_modules / 'app.js').read_text(encoding='utf-8')
-    helpers = cut(source, r'\n(let pendingMembershipPreset = null;\n.*?async function academicBand\(days\) \{.*?\n\})\n')
+    helpers = cut(source, r'\n(const academicCache = .*?async function academicBand\(days, early\) \{.*?\n\})\n')
     cat_block = cut(source, r"\n\s*(if \(kind === 'programme_calendar_entries'\) \{.*?\n\s*\})\n\s*if \(kind === 'rotations'\)")
     cat_editable = cut(source, r'\n(const catalogueEditable = \(kind\) => \{.*?\n\};\n)')
     script = DOM_GLOBALS + f"""
@@ -2796,8 +2821,7 @@ const find=(kind,id)=>rows(kind).find(r=>r.id===id);
 const name=(kind,id)=>find(kind,id)?.name||id;
 const ctx=()=>({{}});
 const protectedTimeRule=()=>null;
-const academicCache=new Map();
-let academicRevision='';
+const sessionKey=()=>1;
 let bandEntries=[];
 const get=async()=>({{programme_calendar:bandEntries}});
 const opened=[],navigated=[];
@@ -2822,7 +2846,7 @@ const covered={{id:'e2',programme_id:'prog-a',programme_name:'Residency programm
 const otherProg={{id:'e3',programme_id:'prog-b',programme_name:'Residency programme B',name:'Spring seminar',kind:'academic_block',starts_on:'2026-10-05',ends_on:'2026-10-10',confirmed_members:0}};
 
 async function inspectRole(account,entry,withCoveringMember=false){{
-  me={{...account,organisation:{{input_revision:1}}}};
+  me={{...account,organisation:{{id:'org',input_revision:1}},department:{{id:'dept'}}}};
   memberships=withCoveringMember
     ?[{{id:'pm-cov',person_id:'p-trainee',programme_id:'prog-a',starts_on:'2026-10-01',ends_on:'2026-12-01'}}]
     :[{{id:'pm-lead',person_id:'p-lead-member',programme_id:'prog-a',starts_on:'2026-01-01',ends_on:'2027-01-01'}}];
@@ -2848,7 +2872,7 @@ memberships=[];
 const coord=await inspectRole({{identity_id:'id-coord',person_id:'p-c',roles:['coordinator']}},{{...uncovered}},false);
 // Override memberships empty for uncovered check on catalogue too:
 const runEmpty=async(account,entry)=>{{
-  me={{...account,organisation:{{input_revision:1}}}};
+  me={{...account,organisation:{{id:'org',input_revision:1}},department:{{id:'dept'}}}};
   memberships=account.extraMemberships||[];
   academicCache.clear();
   bandEntries=[entry];

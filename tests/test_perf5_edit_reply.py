@@ -1,7 +1,8 @@
 """Reply latency boundaries: admission now, canonical complete evidence in the durable worker."""
 from uuid import uuid4
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta, timezone
 from collections import Counter
+import re
 from types import SimpleNamespace
 
 import pytest
@@ -15,9 +16,9 @@ from packages.contracts import schemas as s
 from packages.domain import validation, score
 from tests.clock_support import freeze_clock
 from tests.test_be18_command_latency import edit, worker_up
-from tests.test_fix_list_performance import backend
+from tests.test_fix_list_performance import actor, backend
 from tests.test_p2_groups import fork
-from tests.test_planning_groups_drafts import integrated, edit as group_edit, REASON
+from tests.test_planning_groups_drafts import integrated, edit as group_edit, private, REASON
 from tests.test_resources_calendars import pool, typ
 from tests.unit_seed import fast_lifecycle, fast_shift, fast_workspace
 
@@ -157,6 +158,63 @@ def test_published_policy_versions_keep_as_of_order_lineage_and_bounded_hydratio
         # The latest status is checked before a full version reaches the reader; bindings first read
         # lineage metadata for the two candidate rows, then hydrate only the reachable versions.
         assert hydrated == [2, 1, 2, 1, 2, 2]
+
+
+def test_department_policy_versions_join_visible_policies_once_before_ranking(backend):
+    h = backend
+    hidden = private(h)['id']
+    when = datetime(2026, 1, 1, tzinfo=UTC)
+    department = h.seed['department_id']
+    owner = h.seed['identities']['coordinator']
+    # Make insertion order disagree with ID order. The last rule survives only in history.
+    first, second, replaced, unrelated, private_now, private_then, deleted = sorted(
+        (m.uid() for _ in range(7)), reverse=True)
+    with transaction(h.app.state.engine, write=True) as db:
+        other = m.Department(organisation_id=h.seed['organisation_id'], name='Synthetic other department')
+        db.add(other)
+        db.flush()
+        for ident in (first, second, replaced, unrelated, private_now, private_then):
+            db.add(m.Policy(id=ident, department_id=department, name='Synthetic rule', kind='max_hours',
+                definition={'workspace_id': hidden} if ident == private_now else {},
+                status='retired', active=False, owner='Synthetic', source='Synthetic',
+                created_by=owner, starts_on=when.date()))
+            db.flush()
+
+        def version(ident, revision, status='active', *, scope=department, at=when, **definition):
+            snapshot = {'id': ident, 'revision': revision, 'status': status, 'approved_by': owner,
+                        'definition': {'rule': {'kind': 'catalogue'}, **definition}}
+            db.add(m.DefinitionHistory(department_id=scope, kind='policy', object_id=ident,
+                object_revision=revision, snapshot=snapshot, actor_id=owner, reason=REASON, created_at=at))
+
+        version(first, 1)
+        version(first, 2, replaces_id=replaced)
+        version(first, 3, 'retired', at=when + timedelta(seconds=1))
+        version(second, 1)
+        version(second, 2, 'retired', scope=other.id)
+        for ident in (replaced, unrelated):
+            version(ident, 1)
+            version(ident, 2, 'retired')
+        version(private_now, 1)
+        version(private_then, 1, workspace_id=hidden)
+        version(deleted, 1)
+
+    reads = []
+
+    def count(_conn, _cursor, statement, _params, _context, _many):
+        if 'definition_history' in statement:
+            reads.append(len(re.findall(r'\b(?:FROM|JOIN) policies\b', statement)))
+
+    with transaction(h.app.state.engine) as db:
+        db.info.update(workspace_actor=actor(h), workspace_shared_only=True)
+        event.listen(db.connection(), 'before_cursor_execute', count)
+        current = snapshots.policies_as_of(db, None, when, department_ids=[department])
+        assert [(p['id'], p['revision']) for p in current] == [(first, 2), (second, 1)]
+        assert reads == [1]
+        pinned = snapshots.policies_as_of(db, None, when, department_ids=[department],
+            bindings=[{'source_policy_id': first}])
+        assert [(p['id'], p['revision']) for p in pinned] == [(first, 2), (second, 1), (replaced, 2)]
+        explicit = snapshots.policies_as_of(db, [{'id': deleted}, {'id': first}], when)
+        assert [p['id'] for p in explicit] == [deleted, first]
 
 
 def test_supervisor_precheck_uses_canonical_dated_trainee_classification(backend, monkeypatch):

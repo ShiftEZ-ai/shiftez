@@ -282,11 +282,13 @@ def _check_pending_migrations(db, script, confirmed):
 
 
 def demo_data(db, passwords=None, empty=False, *, timezone=None):
+    from apps.api.services.hierarchical_settings import new_organisation_timezone
+
     if db.scalar(select(func.count()).select_from(m.Organisation)):
         raise RuntimeError("Refusing to seed a nonempty installation")
     credentials = passwords or {name: secrets.token_urlsafe(18) for name in ("admin", "coordinator", "approver", "credentialer", "staff", "operator", "auditor")}
     organisation = m.Organisation(name="Demonstration organisation · fictional data",
-                                  timezone=new_department_timezone(timezone), week_start=6)
+                                  timezone=new_organisation_timezone(db, timezone).value, week_start=6)
     db.add(organisation); db.flush()
     from apps.api.db import bind_organisation
     bind_organisation(db, organisation.id)
@@ -636,7 +638,7 @@ def main():
     parser.add_argument("--seed-version", type=int, choices=[1])
     parser.add_argument("--reason", help="Recorded owner reason for bootstrap, recovery, operator grant or reactivation")
     parser.add_argument("--output", type=Path, help="New file in a private directory for the setup link or operator receipt")
-    parser.add_argument("--timezone", help="IANA timezone for bootstrap, overriding the install default")
+    parser.add_argument("--timezone", help="IANA timezone for bootstrap, overriding an unlocked installation default")
     parser.add_argument("--week-start", type=int, choices=range(7), default=6, help="Institution calendar: Monday=0 through Sunday=6")
     parser.add_argument(
         "--stdin",
@@ -672,7 +674,8 @@ def main():
     try:
         refuse_test_flags(os.getenv("ROTA_ENV", "development"))
         if args.action in {"init-demo", "init-institution"}:
-            args.timezone = new_department_timezone(args.timezone)
+            # Validate before migrating, but preserve omission for the installation setting after migration.
+            new_department_timezone(args.timezone)
     except RuntimeError as exc:
         parser.error(str(exc))
     # Reject invalid bootstrap requests before any migration/database creation.

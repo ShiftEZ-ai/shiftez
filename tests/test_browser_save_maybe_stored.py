@@ -6,7 +6,7 @@ from contextlib import contextmanager, nullcontext
 import pytest
 from playwright.sync_api import expect
 
-from .test_browser import browser, live_server, sign_in, navigate, planner_tool, route_fetch, wait_held  # noqa: F401
+from .test_browser import browser, live_server, sign_in, navigate, planner_tool, route_fetch, wait_held, wait_until  # noqa: F401
 from .test_browser_draft_check_press import pick
 from .test_browser_schedule import at, show
 from .test_browser_schedule_views import view
@@ -98,6 +98,34 @@ def no_receipt_can_be_read(page):
     """The page asks for the receipt by itself once the server answers again, and that ends the doubt. Here it cannot."""
     page.route(re.compile(r'/api/commands/[0-9a-f-]{36}$'), lambda route: route.fulfill(
         status=503, json={'error': {'code': 'READ_UNAVAILABLE', 'message': 'Synthetic'}}))
+
+
+def lose_closure(page, workspace):
+    return page.evaluate("""([id, expected_revision]) => window.importBundle('api.js').then(m =>
+        m.reconcileClosures(id, new URLSearchParams({expected_revision})).catch(e => e.code))""",
+        [workspace['id'], workspace['revision']])
+
+
+def closure_awaiting_check(page, workspace):
+    """The reconnect probe sees no receipt at the same revision, too early to rule out a commit.
+    A fresh check after the write deadline can settle it. Keep counting POSTs through that check."""
+    keys = []
+
+    def lose(route):
+        keys.append(route.request.headers['idempotency-key'])
+        route.abort('failed')
+
+    page.clock.install()
+    page.route('**/reconcile-closures?*', lose)
+    with page.expect_response(lambda r: bool(keys) and r.url.endswith('/api/commands/' + keys[0])) as early:
+        assert lose_closure(page, workspace) == 'SAVE_UNCONFIRMED'
+    assert early.value.status == 404 and early.value.json()['error']['code'] == 'RECEIPT_NOT_FOUND'
+    wait_until(page, lambda: page.evaluate("() => window.importBundle('api.js').then(m => !m.openSaveNow())"),
+               'The first receipt check never ended')
+    expect(page.locator('.planner-bar .check-rota-btn')).to_be_visible()
+    page.clock.set_system_time(page.evaluate("""() => window.importBundle('api.js').then(m =>
+        new Date(Date.now() + m.SAVE_TIMEOUT_MS).toISOString())"""))
+    return keys
 
 
 def save_without_an_answer(page, dialog, save, kind, stores=True):

@@ -565,7 +565,7 @@ process.stdout.write(JSON.stringify(out),()=>process.exit(0));"""
             matches, kept, opened = states[state]
             assert matches == kept, (name, state)
             # A lock and overtime are the session's own facts: no check says them.
-            assert ({'wrong', 'fine'} <= set(kept)) == (name not in ('locked', 'overtime')), (name, state, kept)
+            assert ({'wrong', 'fine'} <= set(kept)) == (name not in ('locked', 'overtime', 'lead', 'view overtime-people', 'view overtime-grid')), (name, state, kept)
             assert 'closed' not in kept and opened, (name, state)
         assert not states['checked'][2], name
 

@@ -97,7 +97,7 @@ CLASSES += [s.BillingPlanInput, s.BillingPlan, s.BillingPlanList, s.PlanChoiceIn
             s.BillingDetailsInput, s.InvoiceSettingsInput, s.InvoiceSettingsReply, s.PaymentInput, s.Invoice, s.BillingAccount,
             s.PaymentProviderInput, s.CheckoutReply, s.CheckoutRefresh]
 CLASSES += [s.PlatformOrganisationCreate, s.PlatformOrganisationList, s.PlatformOrganisationDetail,
-            s.PlatformOrganisationChanged]
+            s.PlatformOrganisationChanged, s.PlatformEntitlements]
 CLASSES += [s.OrganisationSignupInput, s.OrganisationSignupAccepted, s.OrganisationSignupVerificationInput,
             s.OrganisationSignupVerification]
 for collection in s.BULK_COLLECTIONS.values():

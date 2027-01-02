@@ -3342,7 +3342,9 @@ function watchErrors() {
     e.preventDefault(); showProblem(c); problems++;
     // Every problem of this turn (a whole form, or several checks in a row) is shown; the first on the page gets focus.
     if (!firstProblem) { firstProblem = c; setTimeout(() => { const f = firstProblem, n = problems; firstProblem = null; problems = 0;
-      if (f?.isConnected) { focusProblem(f); announce(n > 1 ? `${n} fields to fix. ${problemSaid(f)}` : problemSaid(f), true); } }); }
+      // A correction can already have cleared the error. Don't take focus back or announce a stale problem.
+      if (!f?.isConnected || f.getAttribute('aria-invalid') !== 'true') return;
+      focusProblem(f); announce(n > 1 ? `${n} fields to fix. ${problemSaid(f)}` : problemSaid(f), true); }); }
     else if (firstProblem.compareDocumentPosition(c) & Node.DOCUMENT_POSITION_PRECEDING) firstProblem = c;
   }, true);
   const recheck = (e: Event) => {

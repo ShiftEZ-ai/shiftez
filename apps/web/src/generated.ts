@@ -1906,13 +1906,18 @@ export type DateSetAdjustmentInput = {
   "reason": string;
   "entry_id": string;
   "year": number;
-  "override": DateSetOverride | null;
+  "override": DateSetOverride | DateSetCancellation | null;
 };
 
 export type DateSetCalendarRule = {
   "date_set_id": string;
   "entry_names"?: Array<string>;
   "windows"?: Array<OpeningWindow>;
+};
+
+export type DateSetCancellation = {
+  "year": number;
+  "cancelled": true;
 };
 
 export type DateSetCopyInput = {
@@ -1934,7 +1939,7 @@ export type DateSetEntry = {
   "last_day_of_month"?: boolean;
   "start_year"?: number | null;
   "fixed_duration"?: boolean;
-  "overrides"?: Array<DateSetOverride>;
+  "overrides"?: Array<DateSetOverride | DateSetCancellation>;
 };
 
 export type DateSetEntryDeleteInput = {
@@ -4366,6 +4371,11 @@ export type NamedInput = {
   "description"?: string;
 };
 
+export type NewOrganisationTimezone = {
+  "value": string;
+  "locked": boolean;
+};
+
 export type NotificationAudienceGroup = {
   "reason": "on_rota" | "coordinator" | "approver" | "has_wish";
   "count": number;
@@ -5508,6 +5518,17 @@ export type PlatformDepartmentAdmin = {
   "display_name": string;
 };
 
+export type PlatformEntitlements = {
+  "organisation_id": string;
+  "paused": boolean;
+  "today": string;
+  "status": "none" | "trial" | "trial_ended" | "active" | "ended";
+  "subscription": PlatformSubscription | null;
+  "job_period_starts_on": string;
+  "job_period_ends_on": string;
+  "usage": PlatformQuotaUsage;
+};
+
 export type PlatformFirstAdmin = {
   "display_name": string;
   "username": string;
@@ -5543,7 +5564,7 @@ export type PlatformOrganisationChanged = {
 export type PlatformOrganisationCreate = {
   "id": string;
   "name": string;
-  "timezone": string;
+  "timezone"?: string;
   "week_start": number;
   "department_name": string;
   "first_admin": PlatformFirstAdmin;
@@ -5567,8 +5588,34 @@ export type PlatformOrganisationEvent = {
 
 export type PlatformOrganisationList = {
   "organisations": Array<PlatformOrganisation>;
+  "creation_timezone": NewOrganisationTimezone;
   "total": number;
   "next_cursor"?: string | null;
+};
+
+export type PlatformQuota = {
+  "used": number;
+  "limit": number | null;
+  "remaining": number | null;
+};
+
+export type PlatformQuotaUsage = {
+  "people": PlatformQuota;
+  "departments": PlatformQuota;
+  "solver_jobs": PlatformQuota;
+  "ai_jobs": PlatformQuota;
+  "api_jobs": PlatformQuota;
+};
+
+export type PlatformSubscription = {
+  "id": string;
+  "revision": number;
+  "plan_id": string;
+  "interval": "month" | "year";
+  "started_on": string;
+  "trial_ends_on": string | null;
+  "activated_on": string | null;
+  "ends_on": string | null;
 };
 
 export type PlatformSupport = {

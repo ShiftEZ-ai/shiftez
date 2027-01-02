@@ -2060,12 +2060,16 @@ def capture_draft_baseline(db, workspace, actor_id, scope=None, *, payload=None,
     row = capture(db, workspace, actor_id, scope, payload=payload,
                   workspace_revision=workspace_revision, reason=reason, schema_version=schema_version,
                   prepared=prepared, prepared_out=prepared_out)
-    saved = latest(db, workspace.id)
-    require(saved is not None and saved.id == row.id, "BASELINE_CAPTURE_FAILED",
+    # Both capture paths flush the immutable row. Check which write won in the database
+    # without transferring the entire payload back into the same ORM identity.
+    saved = latest_metadata(db, workspace.id)
+    require(saved is not None and saved.id == row.id and saved.workspace_id == row.workspace_id
+            and saved.workspace_revision == row.workspace_revision and saved.payload_hash == row.payload_hash,
+            "BASELINE_CAPTURE_FAILED",
             "The draft baseline could not be saved; scheduling is unavailable", 409)
-    verify_in_transaction(db, saved)
-    baseline_rows(db)[(workspace.id, workspace.revision)] = saved
-    return saved
+    verify_in_transaction(db, row)
+    baseline_rows(db)[(workspace.id, workspace.revision)] = row
+    return row
 
 
 def _latest_ordering():

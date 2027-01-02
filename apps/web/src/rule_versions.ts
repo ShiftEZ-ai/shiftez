@@ -36,7 +36,7 @@ const CHOICE_WORDS:Record<string,Record<string,string>>={continuity:{whole_duty:
   order_scope:{location:'Each location separately',department:'Across all locations (department)'},
   alternation_unit:{day:'Whole day (AM + PM together)',session:'Each session'}};
 /** An empty list that means "all of them" (a filter), not "none". */
-export const ALL_WHEN_EMPTY:Record<string,string>={assignment_type_ids:'All duty types',service_ids:'All clinics',proration_weekdays:'Every working day'};
+export const ALL_WHEN_EMPTY:Record<string,string>={assignment_type_ids:'All duty types',service_ids:'All clinics',proration_weekdays:'Every working day',adjust_weekdays:'Any day'};
 /** A list setting in words: the names it picks, or what an empty list means (Settings and the line panel say it alike). */
 export const idWords=(ctx:Context,f:string,ids:unknown)=>{const rows=ctx.catalogues[listFor(f)]||[];
   return ((ids||[]) as string[]).map(id=>{const r=rows.find(x=>x.id===id);return r?labelOf(r):id;}).join(', ')||ALL_WHEN_EMPTY[f]||'None';};
@@ -57,7 +57,7 @@ export function settingValue(ctx:Context,names:Namer,f:string,x:unknown):string{
   return Array.isArray(x)&&x.some(v=>v&&typeof v==='object')?x.map((t,i)=>`${i+1}. ${tree(t)}`).join(' '):
     typeof x==='string'&&x&&f.endsWith('_id')&&listFor(f)?idWords(ctx,f,[x]):
     f==='share_adjustment'&&x&&typeof x==='object'?shareWords(x as {mode?:string;value?:number}):
-    f==='proration_weekdays'?(Array.isArray(x)&&x.length?weekdayNames(x.map(Number)):ALL_WHEN_EMPTY[f]||'Every working day'):
+    f==='proration_weekdays'||f==='adjust_weekdays'?(Array.isArray(x)&&x.length?weekdayNames(x.map(Number)):ALL_WHEN_EMPTY[f]||'Every working day'):
     day!==null?day:
     typeof x==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(x)?formatDate(f==='ends_on'?lastIncludedDate(x):x):x&&typeof x==='object'&&!Array.isArray(x)?tree(x):Array.isArray(x)?idWords(ctx,f,x):x===null||x===undefined?'None':x===''?'—':typeof x==='boolean'?(x?'Yes':'No'):choiceWords(f,String(x));
 }
@@ -72,7 +72,7 @@ export function settingsChange(ctx:Context,names:Namer,before:Settings,after:Set
 export const shareWords=(d:{mode?:string;value?:number})=>(d.mode||'percent')==='percent'?`${d.value??100}% of a fair share`
   :`${Math.abs(d.value??0)} ${(d.value??0)<0?'less':'more'} than a fair share`;
 /** Which list an id field picks from (people, duty types, places, ranks, clinics), by its name. */
-export const listFor=(field:string)=>/person/.test(field)?'people':/type_ids?$|type_order/.test(field)?'assignment_types':/location/.test(field)?'locations':/category/.test(field)?'categories':/service/.test(field)?'services':'';
+export const listFor=(field:string)=>field==='date_set_id'||field==='relief_date_set_id'?'date_sets':/person/.test(field)?'people':/type_ids?$|type_order/.test(field)?'assignment_types':/location/.test(field)?'locations':/category/.test(field)?'categories':/service/.test(field)?'services':'';
 /** Changes between two versions of a catalogue rule: switch, balance, rule settings (Was → Now), and changed lines
  *  with old lines rendered under the old settings and new lines rendered under the new settings. */
 export function catalogueDiffNodes(ctx:Context,e:RuleCatalogueEntry,prior:Row,proposed:Row,names:Namer):HTMLElement[]{

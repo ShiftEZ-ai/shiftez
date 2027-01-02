@@ -1,20 +1,26 @@
 """Personal calendar subscriptions: a private link a calendar app refreshes; revoking or a new link ends the old one."""
 import hashlib
+import logging
 import secrets
 from datetime import timedelta
+from time import monotonic
 from zoneinfo import ZoneInfo
-from sqlalchemy import JSON, and_, column, func, select, true
+from sqlalchemy import JSON, and_, column, func, or_, select, true, update
 from apps.api import models as m
-from apps.api.db import bind_organisation
+from apps.api.db import bind_organisation, liveness_write, organisation_engine
 from packages.contracts import schemas as s
 from apps.api.errors import require
 from apps.api.models import now as utc_now
 from packages.domain.reports import calendar_feed, publication_duty_ids
-from packages.domain.time import local_midnight
+from packages.domain.time import aware, local_midnight
 from . import pwa
 from .common import expected
 
 digest = lambda token: hashlib.sha256(token.encode()).hexdigest()
+
+log = logging.getLogger(__name__)
+USAGE_INTERVAL = timedelta(minutes=1)
+USAGE_WRITE_SECONDS = 0.25
 
 
 def feed_binding(db, actor):
@@ -72,7 +78,18 @@ def feed_command(db, actor, command):
             "hidden_event_type_ids": feed.hidden_event_type_ids, "detail": feed.detail}
 
 
-def feed_calendar(db, token):
+def _has_feed_access(db, feed):
+    from apps.api.auth import current_roles
+    identity = db.get(m.Identity, feed.identity_id)
+    return (
+        identity is not None
+        and not identity.disabled
+        and identity.person_id == feed.person_id
+        and bool(current_roles(db, identity.id, feed.department_id))
+    )
+
+
+def authorize_feed(db, token):
     require(pwa.system(db)[0].calendar_feeds_enabled, "NOT_FOUND", "Calendar not found", 404)
     # Resolve the complete tenant boundary in one read. The token is untrusted, so
     # joins stay scoped by the feed's foreign keys before any access check runs.
@@ -91,14 +108,76 @@ def feed_calendar(db, token):
     require(organisation.paused_at is None,
             ORGANISATION_PAUSED, ORGANISATION_PAUSED_MESSAGE, 403)
     bind_organisation(db, organisation.id)
+    return feed, department, organisation
+
+
+def feed_calendar(db, feed, *, department, organisation):
     from .schedule import running_publications, zone_of
     zone = zone_of(db, feed.department_id)
     since = (utc_now().astimezone(ZoneInfo(zone)) - timedelta(days=60)).date()
     pubs = running_publications(db, feed.department_id, since, zone=zone, light=True, person_id=feed.person_id)
-    feed.last_used_at = utc_now()
     return calendar_feed(publication_calendars(db, pubs, feed.person_id, zone),
                           feed.person_id, f"{department.name} rota", detail=feed.detail,
                           events=feed_events(db, feed, since, department=department, organisation=organisation))
+
+
+def record_feed_use(
+        engine, feed_id, organisation_id, *, observed_last_used_at=None):
+    """Best-effort telemetry that cannot fail or delay the feed response."""
+    moment = utc_now()
+    cutoff = moment - USAGE_INTERVAL
+    if observed_last_used_at is not None and aware(observed_last_used_at) > cutoff:
+        return
+
+    usage_engine = organisation_engine(engine, organisation_id)
+
+    def touch(db):
+        bind_organisation(db, organisation_id)
+        if not pwa.system(db)[0].calendar_feeds_enabled:
+            return
+        row = db.execute(
+            select(m.CalendarFeed)
+            .join(m.Department, m.Department.id == m.CalendarFeed.department_id)
+            .join(m.Organisation, m.Organisation.id == m.Department.organisation_id)
+            .where(
+                m.CalendarFeed.id == feed_id,
+                m.CalendarFeed.revoked.is_(False),
+                m.Department.organisation_id == organisation_id,
+                m.Organisation.paused_at.is_(None),
+            )
+        ).first()
+        current = row[0] if row else None
+        if current is None or not _has_feed_access(db, current):
+            return
+        db.execute(
+            update(m.CalendarFeed)
+            .execution_options(synchronize_session=False)
+            .where(
+                m.CalendarFeed.id == feed_id,
+                m.CalendarFeed.department_id == current.department_id,
+                m.CalendarFeed.identity_id == current.identity_id,
+                m.CalendarFeed.person_id == current.person_id,
+                m.CalendarFeed.revoked.is_(False),
+                or_(
+                    m.CalendarFeed.last_used_at.is_(None),
+                    m.CalendarFeed.last_used_at <= cutoff,
+                ),
+            )
+            .values(last_used_at=moment)
+        )
+
+    try:
+        liveness_write(
+            usage_engine,
+            touch,
+            deadline=monotonic() + USAGE_WRITE_SECONDS,
+            context={"route": "calendar.subscription", "phase": "usage"},
+        )
+    except Exception as exc:
+        log.warning(
+            "calendar_feed_usage_write_skipped",
+            extra={"error_code": type(exc).__name__},
+        )
 
 
 def publication_calendars(db, pubs, person_id, zone):
@@ -119,6 +198,34 @@ def publication_calendars(db, pubs, person_id, zone):
     metadata = {}
     for row in db.execute(query.where(P.id.in_(ids))):
         metadata[row.id] = {key: value for key, value in zip(fields, row[1:] if postgres else row[1]) if value is not None}
+    from .publication_facts import calendar_duties
+    issued_duties = calendar_duties(db, pubs, person_id, zone, _read_calendar_duties)
+    per_pub = [in_force_shifts(pub, issued_duties[pub.id][0], metadata[pub.id].get('timezone') or zone) for pub in pubs]
+    flat = [{**shift, 'workspace_id': shift.get('workspace_id') or pub.workspace_id}
+            for pub, pub_shifts in zip(pubs, per_pub, strict=True) for shift in pub_shifts]
+    if flat:
+        from .leadership import qualified_lead_marks
+        flat = qualified_lead_marks(db, pubs[0].department_id, flat, publications=pubs)
+    offset = 0
+    result = []
+    for pub, pub_shifts in zip(pubs, per_pub, strict=True):
+        snapshot = metadata[pub.id]
+        count = len(pub_shifts)
+        snapshot['shifts'] = flat[offset:offset + count]
+        offset += count
+        if pub.calendar_lineage:
+            snapshot['_calendar_duty_ids'] = issued_duties[pub.id][1]
+        if pub.effective_until:
+            snapshot['effective_until'] = pub.effective_until.isoformat()
+        result.append((snapshot, pub.sequence, pub.created_at))
+    return result
+
+
+def _read_calendar_duties(db, pubs, person_id, zone):
+    """Read all misses together. A missing predecessor may appear later, so only keep complete histories."""
+    P = m.Publication
+    ids = [p.id for p in pubs]
+    postgres = db.get_bind().dialect.name == 'postgresql'
     shifts = (func.json_array_elements(P.snapshot['shifts']).table_valued(column('value', JSON), with_ordinality='ordinality', joins_implicitly=True)
               if postgres else func.json_each(P.snapshot, '$.shifts').table_valued(column('value', JSON), 'key', joins_implicitly=True)).alias('feed_shift')
     people = (func.json_array_elements(shifts.c.value['participants']) if postgres else
@@ -148,19 +255,9 @@ def publication_calendars(db, pubs, person_id, zone):
         group = grouped.setdefault(publication_id, [])
         if shift is not None:
             group.append(shift)
-    per_pub = [in_force_shifts(pub, grouped[pub.id], metadata[pub.id].get('timezone') or zone) for pub in pubs]
-    flat = [{**shift, 'workspace_id': shift.get('workspace_id') or pub.workspace_id}
-            for pub, pub_shifts in zip(pubs, per_pub) for shift in pub_shifts]
-    if flat:
-        from .leadership import qualified_lead_marks
-        flat = qualified_lead_marks(db, pubs[0].department_id, flat, publications=pubs)
-    offset = 0
-    result = []
-    for pub, pub_shifts in zip(pubs, per_pub):
-        snapshot = metadata[pub.id]
-        count = len(pub_shifts)
-        snapshot['shifts'] = flat[offset:offset + count]
-        offset += count
+    issued, complete = {}, set()
+    for pub in pubs:
+        duty_ids = {}
         if pub.calendar_lineage:
             history, seen = [], set()
             current_id = pub.id
@@ -171,14 +268,13 @@ def publication_calendars(db, pubs, person_id, zone):
                 if tracked and replace_from and previous_id in lineage:
                     cutoff = local_midnight(replace_from, lineage[previous_id][3])
                 history.append((grouped[current_id], tracked, cutoff))
-                if not tracked:
+                if not tracked or previous_id is None:
+                    complete.add(pub.id)
                     break
                 current_id = previous_id
-            snapshot['_calendar_duty_ids'] = publication_duty_ids(reversed(history), person_id)
-        if pub.effective_until:
-            snapshot['effective_until'] = pub.effective_until.isoformat()
-        result.append((snapshot, pub.sequence, pub.created_at))
-    return result
+            duty_ids = publication_duty_ids(reversed(history), person_id)
+        issued[pub.id] = grouped[pub.id], duty_ids
+    return issued, complete
 
 
 def feed_events(db, feed, since, *, department=None, organisation=None):

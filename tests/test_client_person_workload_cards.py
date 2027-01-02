@@ -7,6 +7,7 @@ import pytest
 
 from .test_client_app_fragments import node
 from .test_client_bidi import DOM_GLOBALS
+from .test_client_read_recovery import run
 from .test_client_settings_footer import FOOTER_DOM
 
 
@@ -49,6 +50,12 @@ def test_fairness_says_a_rank_only_when_the_server_sends_one(drawn, sent, said):
     ({'high': None}, 'On aim'), ({'status': 'above', 'actual': 6}, 'Above by 3'), ({'status': 'below', 'actual': 1}, 'Below by 2')])
 def test_fairness_is_a_short_status_never_a_bare_fraction(drawn, person, said):
     assert drawn(PERIOD, goal(**person))['cards'][-1][1] == said
+
+
+@pytest.mark.parametrize('units,expected', [(0, '0 units'), (1, '1 unit'), (4, '4 units'), (1.5, '1.5 units')])
+def test_people_detail_drawer_uses_session_unit_words(drawn, units, expected):
+    period = {**PERIOD, 'totals': {**PERIOD['totals'], 'session_units': units}}
+    assert drawn(period)['cards'][1] == ['Session units', expected]
 
 
 def test_a_daily_limit_is_one_line_with_its_fullest_day(drawn):
@@ -233,3 +240,76 @@ process.exit(0);
         'stayedOnOutside': True,
     }
     assert any('open_offset=20' in url and 'workspace_id=w1' in url for url in got['requests'])
+
+
+WORKLOAD = r"""
+const {personProfilePanels}=await mod('person_profile.js');
+const open=()=>personProfilePanels(ctx,{id:'p1'},{}).find(([key])=>key==='workload')[2]();
+const month={key:'this_month',starts_on:'2026-10-01',ends_on:'2026-11-01',weekends:[],quotas:[],limits:[],
+  totals:{duties:7,session_units:7,hours:28}};
+const rota={workspace_id:'w1',publication_id:'pub',name:'Autumn',starts_on:'2026-09-23',ends_on:'2026-10-11',
+  fresh:true,contributions:[],rule_weights:[],findings:[],open_places:[],open_has_more:false};
+const work={workspace:{id:'w1'},periods:[{...month,key:'this_rota',starts_on:rota.starts_on,ends_on:rota.ends_on,
+  totals:{...month.totals,duties:3}}]};
+const reads=[];
+"""
+
+
+@pytest.mark.parametrize('kind', ['published', 'draft'])
+def test_late_rota_cannot_relabel_the_selected_month_or_read_open_places(client_modules, kind):
+    run(client_modules, WORKLOAD + f"const kind={json.dumps(kind)};" + r"""
+ctx.me.roles=['coordinator'];
+const late=hold(),score={[kind]:kind==='draft'?{...rota,publication_id:null}:rota};
+globalThis.fetch=async path=>{
+  reads.push(path);
+  if(path.includes('/score'))return json(score);
+  if(path.endsWith('/workload'))return json({periods:[month]});
+  if(path.includes('/fairness'))return late.promise;
+  return json(work);
+};
+main.append(open());await settle();
+const pick=named(main,'Period');
+if(kind==='draft'){change(pick,'w1');await settle();}
+assert.equal(pick.value,'w1');
+assert.ok(reads.some(path=>path.includes('/fairness')));
+pick.focus();change(pick,'this_month');await settle();
+const shown=()=>[pick.value,main.querySelector('.pr-period').querySelector('small').textContent,
+  main.querySelector('.ov-stat').textContent];
+const october=['this_month','1 Oct 2026 – 31 Oct 2026','Duties7'];
+assert.deepEqual(shown(),october);
+late.send(json({workspace:work.workspace,goals:[]}));await settle();
+assert.deepEqual(shown(),october);
+assert.equal(document.activeElement,pick);
+assert.deepEqual(reads.filter(path=>path.includes('open_limit')),[]);
+""")
+
+
+@pytest.mark.parametrize('dropped', [False, True])
+def test_closed_workload_stops_after_score_even_when_the_read_drops(client_modules, dropped):
+    run(client_modules, WORKLOAD + f"const dropped={json.dumps(dropped)};" + r"""
+const late=hold();
+globalThis.fetch=async path=>{reads.push(path);return path.endsWith('/score')?late.promise:json({periods:[month]});};
+const root=open();main.append(root);await settle();root.remove();
+late.send(dropped?Promise.reject(new TypeError('Connection lost')):json({published:rota}));await settle();
+assert.deepEqual(reads,['/api/people/p1/score']);
+""")
+
+
+def test_shared_score_finishes_for_a_hidden_live_tab_and_reopening_reads_again(client_modules):
+    run(client_modules, WORKLOAD + r"""
+const late=hold();
+globalThis.fetch=async path=>{
+  reads.push(path);
+  if(path.endsWith('/score'))return late.promise.then(()=>json({published:rota}));
+  if(path.includes('open_limit'))return json({published:rota});
+  return json(path.endsWith('/fairness')?{workspace:work.workspace,goals:[]}:work);
+};
+main.append(open());const live=open();main.replaceChildren(live);live.hidden=true;
+late.send();await settle();
+const expected=['score','workload?on=2026-09-23','fairness','score?open_limit=20&open_offset=0'].map(x=>'/api/people/p1/'+x);
+assert.deepEqual(reads,expected);
+live.hidden=false;assert.match(live.textContent,/Duties3.*Score in Autumn/);
+main.replaceChildren(open());await settle();
+assert.deepEqual(reads,[...expected,...expected]);
+assert.match(main.textContent,/Duties3.*Score in Autumn/);
+""")

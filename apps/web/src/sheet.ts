@@ -2,14 +2,14 @@ import {el,icon,button,formButton,desktopNotice,withIcon,armed,field,area,select
 import type {Catalogues} from './types.js';
 import {dateValue,lastDayIncluded,lastIncludedDate} from './date_picker.js';
 import {request,instant,onSessionReset,sessionChanged} from './api.js';
-import {dataTable,type SheetLayout,tableAsOf,tableAsOfReady,type Column} from './table_view.js';
+import {dataTable,type SheetLayout,tableAsOf,tableAsOfReady,tableFilters,tableFiltered,tableSearch,tableSort,tableServerConditions,type Column} from './table_view.js';
 import {type Context} from './forms.js';
 import {skeleton} from './loading.js';
-import {PERMISSIONS} from './generated.js';
+import {PERMISSIONS,type Conditions} from './generated.js';
 import {BULK_COLLECTIONS,TABLE_CONDITION_DEFINITIONS} from './generated_tables.js';
 import {pasteDialog,readValue,LEAVE_IMPORT_NOTE,type AddRows} from './sheet_paste.js';
 import {parseTable,toTable,joinValues} from './table_text.js';
-import {bulkContext,canRead,nounOf,lineSelection,LAST_DAY,editAction} from './bulk.js';
+import {bulkContext,bulkSettings,bulkRows,canRead,nounOf,lineSelection,LAST_DAY,editAction} from './bulk.js';
 import {runBulk,openChange,switchesOff,type BulkBody} from './bulk_change.js';
 import {recordText,isStructured} from './record_text.js';
 import {openPicker} from './picker.js';
@@ -26,7 +26,7 @@ const REGISTRY=BULK_COLLECTIONS as unknown as Record<string,Entry>;
 /** A column of the Sheet: a field of the record type (editable when the registry marks it bulk) or a related record's
  *  field (Person › Rank, Clinic › Tags), shown as read-only context. Ids are shown by the name of their record. */
 export type SheetField={key:string;label:string;kind:'text'|'number'|'date'|'datetime'|'select'|'multi'|'toggle'|'other';editable:boolean;
-  related?:boolean;choices?:Choice[];required?:boolean;creatable?:boolean;maxLength?:number;
+  related?:boolean;choices?:Choice[];required?:boolean;creatable?:boolean;maxLength?:number;integer?:boolean;
   /** An end stored as the day after the last day (ends_on): shown, typed and pasted as the last day included. */lastDay?:boolean};
 export type SheetRow={id:string;revision:number;[key:string]:unknown};
 /** Edits not saved yet, by record: the row they were made on (its revision binds the change) and the new values. */
@@ -76,6 +76,12 @@ export function sheetFields(collection:string,rows:SheetRow[]=[]):SheetField[]{
   return [...own,...related,...status];
 }
 
+/** The server-side sort key used before the table has drawn a row. */
+function defaultSortKey(fs:SheetField[]):string{
+  for(const key of ['person.display_name','display_name','name'])if(fs.some(f=>f.key===key))return key;
+  return fs.find(f=>f.key!=='definition'&&!f.related&&['text','number','date','datetime','select','toggle'].includes(f.kind))?.key||'id';
+}
+
 /** One field of a type as the Sheet reads, types and pastes it (`values`: the column's values, for its choices). */
 function fieldOf(collection:string,key:string,name:string,spec:Spec|undefined,values:unknown[],editable:boolean):SheetField{
   const p=plain(spec?.schema),items=plain(p.items);
@@ -92,7 +98,7 @@ function fieldOf(collection:string,key:string,name:string,spec:Spec|undefined,va
   else if(spec&&p.type!=='string')kind='other';   // definitions, conditions, numbers: the Change form edits them
   // A read-only structure (an audience, a repeat): shown in words, never typed or pasted.
   if(kind==='text'&&values.some(v=>isStructured(key,v)))kind='other';
-  return {key,label,kind,choices,creatable,lastDay,editable:editable&&!!spec&&kind!=='other'&&kind!=='datetime',required:!!spec?.required&&!spec.nullable,maxLength:p.maxLength};
+  return {key,label,kind,choices,creatable,lastDay,editable:editable&&!!spec&&kind!=='other'&&kind!=='datetime',required:!!spec?.required&&!spec.nullable,maxLength:p.maxLength,integer:p.type==='integer'};
 }
 
 // shortcut: the types whose pasted lines may be added as new records are listed here with their create command; an
@@ -228,7 +234,7 @@ const SHEET_KEYS='Arrows move · Shift or Select range extends · Enter or F2 ed
  * (marked cell, struck "was" value, "changed, not saved" for screen readers) until Preview; Discard is a same-button
  * confirm.
  */
-export function sheetGrid(o:{collection:string;table:string;rows:unknown[];refresh:()=>void;columns?:string[];group?:string;sort?:[string,'asc'|'desc']|null;onStatus?:(text:string)=>void}):HTMLElement{
+export function sheetGrid(o:{collection:string;table:string;rows:unknown[];refresh:()=>void;columns?:string[];group?:string;sort?:[string,'asc'|'desc']|null;total?:number;offset?:number;onStatus?:(text:string)=>void}):HTMLElement{
   openEdit?.();openEdit=null;
   const rows=o.rows as SheetRow[],fields=sheetFields(o.collection,rows),entry=REGISTRY[o.collection];
   // Without the list's own column choice: the type's fields and the related records' names (the clinic of a permission).
@@ -248,7 +254,7 @@ export function sheetGrid(o:{collection:string;table:string;rows:unknown[];refre
   cellbar.addEventListener('keydown',e=>{if(e.key!=='Escape'||editing)return;
     if(rangePick){e.preventDefault();e.stopPropagation();toggleRange();}
     else if(fillPick){e.preventDefault();e.stopPropagation();toggleFill();}});
-  const limit=()=>shownRows.get(o.table)||PAGE;
+  const limit=()=>o.total!==undefined?rows.length:(shownRows.get(o.table)||PAGE);
   const value=(row:SheetRow,f:SheetField)=>stagedValue(o.collection,row,f.key);
   const textOf=(row:SheetRow,f:SheetField|null)=>f?shownValue(f,value(row,f)):titleOf(row);
   const editable=(c:number)=>{const f=cols[c];return canEdit&&f?.editable?f:null;};
@@ -267,9 +273,9 @@ export function sheetGrid(o:{collection:string;table:string;rows:unknown[];refre
     const body=el('tbody',{},...list.map((row,r)=>{const tds=cols.map((f,c)=>cell(row,f,r,c));cells.push(tds);
       const nextCont=r+1<list.length&&isRepeat(r+1),nextStart=r+1<list.length&&isGroupStart(r+1);
       const cls=[staged.has(row.id)?'row-staged':'',isGroupStart(r)?'sheet-group-start':'',isRepeat(r)?'sheet-group-cont':'',nextCont?'sheet-before-cont':'',nextStart?'sheet-before-start':''].filter(Boolean).join(' ');
-      return el('tr',{role:'row','aria-rowindex':String(r+2),'data-row':row.id,class:cls},...tds);}));
+      return el('tr',{role:'row','aria-rowindex':String((o.offset||0)+r+2),'data-row':row.id,class:cls},...tds);}));
     const grid=el('table',{class:'dt-table sheet-grid',role:'grid','aria-label':`${entry?.label||'Records'} sheet`,'aria-multiselectable':'true',
-      'aria-rowcount':String(rows.length+1),'aria-colcount':String(cols.length),...(canEdit?{}:{'aria-readonly':'true'})},el('thead',{},head),body);
+      'aria-rowcount':String((o.total??rows.length)+1),'aria-colcount':String(cols.length),...(canEdit?{}:{'aria-readonly':'true'})},el('thead',{},head),body);
     events(grid);
     const rest=rows.length-n;
     // The focus ring of an edge cell stays inside the scroll box (CSP: a property set, not a style attribute).
@@ -407,9 +413,12 @@ export function sheetGrid(o:{collection:string;table:string;rows:unknown[];refre
       if(f.maxLength)x.input.maxLength=f.maxLength;if(f.required)x.input.required=true;
       wrap=x.wrap;focus=x.input;read=()=>x.input.value===''?null:x.input.value;
       if(seed!==undefined)x.input.value=seed;}
-    else{const x=field(label,f.kind==='number'?'number':f.kind==='date'?'date':'text',isBlank(v)?'':String(v),{...(f.maxLength?{maxlength:f.maxLength}:{}),...(f.required?{required:true}:{})});
+    // A native number input sanitises an invalid first key to '', indistinguishable from a deliberate clear.
+    else{const x=field(label,f.kind==='date'?'date':'text',isBlank(v)?'':String(v),{
+        ...(f.kind==='number'?{inputmode:'decimal'}:{}),...(f.maxLength?{maxlength:f.maxLength}:{}),...(f.required?{required:true}:{})});
       if(f.lastDay)lastDayIncluded(x.input);
-      wrap=x.wrap;focus=x.input;read=()=>{const t=dateValue(x.input);return t===''?null:f.kind==='number'?Number(t):t;};
+      wrap=x.wrap;focus=x.input;
+      read=f.kind==='number'?()=>readValue(f,x.input.value)?.value:()=>dateValue(x.input)||null;
       if(seed!==undefined&&f.kind!=='date')x.input.value=seed;}
     wrap.querySelector('label')?.classList.add('sr-only');
     const at={...cur};
@@ -446,7 +455,7 @@ export function sheetGrid(o:{collection:string;table:string;rows:unknown[];refre
       // Touch pointers stay free to pan/scroll the grid; single-pointer taps act on click (never on a scroll).
       if(picking||touch)return;
       if((e.target as HTMLElement).classList.contains('fill-handle')){drag='fill';from=range();down={x:e.clientX,y:e.clientY};e.preventDefault();bindDrag();return;}
-      const p=at(e);if(!p)return;editing?.(true);if(editing)return;move(p.r,p.c,e.shiftKey);drag='range';down={x:e.clientX,y:e.clientY};bindDrag();});
+      const p=at(e);if(!p)return;editing?.(true);if(editing){e.preventDefault();return;}move(p.r,p.c,e.shiftKey);drag='range';down={x:e.clientX,y:e.clientY};bindDrag();});
     t.addEventListener('pointercancel',()=>{touch=false;});
     t.addEventListener('click',e=>{const wasTouch=touch;touch=false;const p=at(e);if(!p)return;
       if(rangePick){editing?.(true);if(!editing)pickRange(p);return;}
@@ -457,7 +466,7 @@ export function sheetGrid(o:{collection:string;table:string;rows:unknown[];refre
       // pointer: only extend a drag when the pointer actually moved (synthetic test events have isTrusted=false).
       if(e.isTrusted&&down&&e.clientX===down.x&&e.clientY===down.y)return;
       if(drag==='range')move(p.r,p.c,true);else if(from){anchor={r:from.r0,c:from.c0};cur={r:Math.max(p.r,from.r1),c:from.c1};paint(false);}});
-    t.addEventListener('dblclick',e=>{if(at(e)&&!picking)edit();});
+    t.addEventListener('dblclick',e=>{if(at(e)&&!picking&&!editing)edit();});
     // Focus put on a cell (Tab back into the grid, a click, a test) makes it the cursor.
     t.addEventListener('focusin',e=>{const p=at(e);if(p&&!editing&&!rangePick&&!fillPick&&(p.r!==cur.r||p.c!==cur.c)){cur=p;anchor={...p};paint(false);}});
     t.addEventListener('keydown',e=>{
@@ -511,13 +520,15 @@ function watchWidth(root:HTMLElement,fit:()=>void){
 }
 
 /** The Sheet layout of a list (table_view.ts). */
-export const sheetLayout:SheetLayout=o=>sheetGrid({collection:o.collection,table:o.table,rows:o.rows,refresh:o.refresh,columns:(o as {columns?:string[]}).columns,group:o.group,sort:o.sort,onStatus:o.onStatus});
+export const sheetLayout:SheetLayout=o=>sheetGrid({collection:o.collection,table:o.table,rows:o.rows,refresh:o.refresh,columns:(o as {columns?:string[]}).columns,group:o.group,sort:o.sort,total:o.total,offset:(o as {offset?:number}).offset,onStatus:o.onStatus});
 
 // ---- System › Bulk editor ----
-async function sheetRows(collection:string,as_of:string,offset=0,limit=5000){
+async function sheetRows(collection:string,as_of:string,offset=0,limit=200,o:{q?:string;sort_by?:string;sort_dir?:'asc'|'desc';filters?:Record<string,string[]>;conditions?:Conditions|null}={}){
   // No column list: the server sends each whole record with its related columns (the registry's columns include
   // schema-only names the rows endpoint refuses).
-  return request<{rows:SheetRow[];count:number}>('/api/bulk/rows',{method:'POST',body:JSON.stringify({selection:{collection,where:{as_of}},offset,limit})});
+  const filters=Object.fromEntries(Object.entries(o.filters||{}).filter(([,v])=>!(Array.isArray(v)&&v.length===0)));
+  const where={as_of,...(o.q?{q:o.q}:{}),...(Object.keys(filters).length?{filters}:{}),...(o.conditions?{conditions:o.conditions}:{})};
+  return request<{rows:SheetRow[];count:number;total?:number;has_more?:boolean}>('/api/bulk/rows',{method:'POST',body:JSON.stringify({selection:{collection,where},offset,limit,...(o.q?{q:o.q}:{}),...(o.sort_by?{sort_by:o.sort_by,sort_dir:o.sort_dir||'asc'}:{})})});
 }
 let editorType='';
 const LAST_TYPE='rota.bulk.type';
@@ -554,17 +565,30 @@ export function bulkEditorPage(target:HTMLElement,ctx:Context){
   const counts=new Map<string,number>();
   let countsRead:Promise<{collections:Record<string,{count:number}>}>|null=null;
   // Each type's list keeps its As of day in the shared View: the rows read start from it, also on re-entry.
-  let asOf=tableAsOf('bulk-editor-'+editorType),rows:SheetRow[]=[],read=0,total=0;
-  async function load(){
-    const n=++read,key=editorType;host.replaceChildren(skeleton('table',`Loading ${REGISTRY[key].label.toLowerCase()}…`));
+  const collectionDefaults=(key:string)=>{const fs=sheetFields(key,[]),e=REGISTRY[key],defaultStatuses=key==='eligibilities'?[...(e.status?.defaults||[])]:[];return {sort:[defaultSortKey(fs),'asc'] as [string,'asc'|'desc'],filters:defaultStatuses.length?{status:defaultStatuses}:{} as Record<string,string[]>};};
+  const initialDefaults=collectionDefaults(editorType);
+  let asOf=tableAsOf('bulk-editor-'+editorType),rows:SheetRow[]=[],displayRows:SheetRow[]=[],read=0,total=0,unfilteredTotal=0,page=0,loaded=false,showAllPermissions=false,pageSize=200,q=tableSearch('bulk-editor-'+editorType).trim(),sort:[string,'asc'|'desc']|null=(tableSort('bulk-editor-'+editorType) as [string,'asc'|'desc']|null)||initialDefaults.sort,filters:Record<string,string[]>=tableFiltered('bulk-editor-'+editorType)?tableFilters('bulk-editor-'+editorType):{...initialDefaults.filters},hasMore=false,table:ReturnType<typeof dataTable<SheetRow>>|null=null;
+  let loading=false;
+  async function load(nextPage=0){
+    const n=++read,key=editorType;
+    if(!table)host.replaceChildren(skeleton('table',`Loading ${REGISTRY[key].label.toLowerCase()}…`));
     if(host.isConnected)liftFooterStatus(host);
+    loading=true;
     // A remembered named view's day first (a reload): the list then draws once, for it.
-    try{await ctx.ready();asOf=await tableAsOfReady('bulk-editor-'+key);if(n!==read||!alive(host))return;const r=await sheetRows(key,asOf||departmentToday());if(n!==read||!alive(host))return;rows=r.rows;counts.set(key,r.count);total=r.count;draw();}
-    catch(e){if(n!==read||!alive(host)||sessionChanged(e))return;host.replaceChildren(note((e as Error).message,'error',e),button('Try again',load));if(host.isConnected)liftFooterStatus(host);}
+    try{await ctx.ready();asOf=await tableAsOfReady('bulk-editor-'+key);if(n!==read||!alive(host))return;
+      const cfg=await bulkSettings().catch(()=>null);
+      pageSize=Math.max(25,Math.min(1000,cfg?.settings.bulk_page_size||200));
+      const statusMap=Object.fromEntries((REGISTRY[key].status?.options||[]).map(o=>[o.label,o.value]));
+      const requestFilters=filters.status?{...filters,status:filters.status.map(x=>statusMap[x]||x)}:filters;
+      const r=await sheetRows(key,asOf||departmentToday(),nextPage*pageSize,pageSize,{q,sort_by:sort?.[0],sort_dir:sort?.[1],filters:requestFilters,conditions:tableServerConditions('bulk-editor-'+key)});
+      if(n!==read||!alive(host))return;if(!q&&!Object.keys(requestFilters).length&&!tableServerConditions('bulk-editor-'+key))unfilteredTotal=r.total??r.count;rows.splice(0,rows.length,...r.rows);page=nextPage;counts.set(key,r.count);total=r.total??r.count;hasMore=r.has_more??((nextPage+1)*pageSize<total);loaded=true;loading=false;draw();}
+    catch(e){if(n!==read||!alive(host)||sessionChanged(e))return;table=null;host.replaceChildren(note((e as Error).message,'error',e),button('Try again',load));if(host.isConnected)liftFooterStatus(host);}
+    finally{loading=false;}
   }
   function draw(){
     const key=editorType,e=REGISTRY[key],fields=sheetFields(key,rows),noun=nounOf(key);
     const changes=!!rows.length&&roleOk(editAction(key)?.roles)&&fields.some(f=>f.editable);
+    const canPaste=changes||!!addFields(key);
     const definitions=(TABLE_CONDITION_DEFINITIONS as unknown as Record<string,Record<string,{value_kind:string;operand_field?:string}>>)[key]||{};
     const isPermissions=key==='eligibilities'&&!!e.status?.options?.length;
     const statusOptions=isPermissions?e.status!.options:[],statusLabels=statusOptions.map(o=>o.label);
@@ -593,30 +617,41 @@ export function bulkEditorPage(target:HTMLElement,ctx:Context){
         ...(d?.operand_field&&id?{ids:(r:SheetRow)=>isBlank(r[id])?[]:Array.isArray(r[id])?(r[id] as unknown[]).map(String):String(r[id])}:{}),
         ...(f.kind==='date'||f.kind==='number'?{sort:(r:SheetRow)=>r[f.key] as string|number??''}:{})};});
     const shownByDefault=new Set([...fields.filter(f=>!f.related&&f.key!=='status').map(f=>f.key),'person.display_name','service.name']);
+    const defaultSort=defaultSortKey(fields);
     // Current permissions first within each person (then upcoming, then ended when shown), without mutating caller rows.
     const statusRank=(r:SheetRow)=>{const i=statusLabels.indexOf(statusOf(r));return i<0?statusLabels.length:i;};
-    const tableRows=isPermissions?[...rows].map(r=>typeof r.status==='string'&&r.status?r:{...r,status:statusValue(r)})
-      .sort((a,b)=>statusRank(a)-statusRank(b)||String(a['service.name']||'').localeCompare(String(b['service.name']||''))||String(a.starts_on||'').localeCompare(String(b.starts_on||''))):rows;
+    const permissionRows=isPermissions?[...rows].map(r=>typeof r.status==='string'&&r.status?r:{...r,status:statusValue(r)}):rows;
+    const visibleStatuses=isPermissions?(showAllPermissions?[]:(filters.status?.length?filters.status.map(statusWord):defaultStatuses)):[];
+    const hideEndedDefault=isPermissions&&!showAllPermissions&&!visibleStatuses.some(x=>/ended/i.test(x));
+    const nextRows=isPermissions?permissionRows.filter(r=>(hideEndedDefault&&r.status==='ended')?false:(!visibleStatuses.length||visibleStatuses.includes(statusWord(r.status))))
+      .sort((a,b)=>String(a['person.display_name']||'').localeCompare(String(b['person.display_name']||''))||statusRank(a)-statusRank(b)||String(a['service.name']||'').localeCompare(String(b['service.name']||''))||String(a.starts_on||'').localeCompare(String(b.starts_on||''))):rows;
+    displayRows.splice(0,displayRows.length,...nextRows);
     const views=isPermissions?()=>[
-      {label:'Current & upcoming',filters:{status:defaultStatuses},empty:['No current clinic permissions','Ended clinic permissions are hidden in this view.'] as [string,string]},
-      {label:statusWord('current'),filters:{status:[statusWord('current')]},empty:['No current clinic permissions',''] as [string,string]},
-      {label:statusWord('ended'),filters:{status:[statusWord('ended')]},empty:['No ended clinic permissions',''] as [string,string]},
+      {label:'Current & upcoming',filters:{status:[...(e.status!.defaults||[])]},empty:['No current clinic permissions','Ended clinic permissions are hidden in this view.'] as [string,string]},
+      {label:statusWord('current'),filters:{status:['current']},empty:['No current clinic permissions',''] as [string,string]},
+      {label:statusWord('ended'),filters:{status:['ended']},empty:['No ended clinic permissions',''] as [string,string]},
       {label:'All permissions',filters:{status:[]}},
     ]:undefined;
-    // The sheet holds up to 5,000 rows of a type: past that it says so (filter or choose a day to narrow).
-    const capped=total>rows.length?note(`Showing the first ${rows.length.toLocaleString()} of ${total.toLocaleString()} ${noun[1]}. Filter or choose an As of day to narrow; Paste from Excel matches only these.`,'warning'):null;
-    host.replaceChildren(...(capped?[capped]:[]),dataTable<SheetRow>({id:'bulk-editor-'+key,collection:key,noun,rows:tableRows,rowId:r=>r.id,columns,
+    if(table){table.refresh(true);if(host.isConnected)liftFooterStatus(host);return;}
+    table=dataTable<SheetRow>({id:'bulk-editor-'+key,collection:key,noun,rows:displayRows,rowId:r=>r.id,columns,
       rowLabel:titleOf,searchLabel:'Search rows',searchPlaceholder:'Search rows',
       ...(views?{views}:{}),
-      defaults:{layout:'sheet',sort:[fields.some(f=>f.key==='person.display_name')?'person.display_name':fields.some(f=>f.key==='display_name')?'display_name':'name','asc'],
+      defaults:{layout:'sheet',sort:[defaultSort,'asc'],
         hidden:fields.filter(f=>!shownByDefault.has(f.key)).map(f=>f.key),
         ...(defaultStatuses.length?{filters:{status:defaultStatuses}}:{})},
-      asOf:day=>{asOf=day;void load();return true;},afterChange:load,
+      ...(isPermissions?{filterAliases:{status:Object.fromEntries(statusOptions.map(o=>[o.label,o.value]))},serverFilters:['status']}:{}) ,
+      asOf:day=>{asOf=day;void load(0);return true;},afterChange:()=>load(0),
+      serverPaged:true,serverTotal:()=>total===rows.length?displayRows.length:total,serverPage:()=>({page,total,pageSize,hasMore,loading,onPage:(next:number)=>load(next)}),
+      countWords:rs=>{const n=unfilteredTotal||total;return rs.length===n?`${n} ${n===1?noun[0]:noun[1]}`:`${rs.length} of ${n} ${noun[1]}`},
+      onSearch:(text)=>{q=text.trim();return load(0);},
+      onSort:(value)=>{sort=value?value as [string,'asc'|'desc']:null;return load(0);},
+      onFilter:(next)=>{if(isPermissions&&!next.status?.length)showAllPermissions=true;else if(next.status?.length)showAllPermissions=false;filters={...next};return load(0);},
       controls:[typeButton()],
       // Structured columns (who / where, rule lines, details) are neither typed nor pasted: their own editors change them.
       // Changing rows matches them, so it needs some; adding rows does not.
-      actions:changes||addFields(key)?[withIcon(formButton('Paste from Excel',()=>paste(key,changes?fields.filter(f=>f.kind!=='other'):[]),'secondary small'),'clipboard')]:[],
-      empty:[`No ${noun[1]} yet`,'']}).root);
+      actions:canPaste?[withIcon(formButton('Paste from Excel',()=>paste(key,changes?fields.filter(f=>f.kind!=='other'):[]),'secondary small'),'clipboard')]:[],
+      empty:[`No ${noun[1]} yet`,'']});
+    host.replaceChildren(table!.root);
     if(host.isConnected)liftFooterStatus(host);
   }
   /** Record type (artboard B1): the registry's types grouped, each with its count, in the shared picker (picker.ts). */
@@ -635,15 +670,16 @@ export function bulkEditorPage(target:HTMLElement,ctx:Context){
       const choices=groups.flatMap(g=>types.filter(t=>groupOf(t.key)===g).map(t=>({value:t.key,label:t.label,group:g,hint:counts.get(t.key)?.toLocaleString()})));
       openPicker(b,b.parentElement!,{label:'Record types',choices,multiple:false,selected:new Set([editorType]),recentKey:'bulk-editor-types',
         footer:'From the shared record definitions — new types appear here on their own.',
-        onPick:key=>{if(key===editorType)return;editorType=key;try{localStorage.setItem(LAST_TYPE,key);}catch{/* not kept */}asOf=tableAsOf('bulk-editor-'+key);void load();}});});
+        onPick:key=>{if(key===editorType)return;editorType=key;try{localStorage.setItem(LAST_TYPE,key);}catch{/* not kept */}const defaults=collectionDefaults(key);asOf=tableAsOf('bulk-editor-'+key);q=tableSearch('bulk-editor-'+key).trim();sort=(tableSort('bulk-editor-'+key) as [string,'asc'|'desc']|null)||defaults.sort;filters=tableFiltered('bulk-editor-'+key)?tableFilters('bulk-editor-'+key):{...defaults.filters};rows=[];displayRows=[];page=0;total=0;unfilteredTotal=0;loaded=false;showAllPermissions=false;hasMore=false;table=null;void load(0);}});});
     return b;
   }
-  /** Paste from Excel (artboard B3): matched against every row of the type (the 5,000-row window), staged in the Sheet. */
+  /** Paste from Excel (artboard B3): identifiers are matched by the server and fetched in bounded pages. */
   function paste(key:string,fields:SheetField[]){
     pasteDialog({noun:nounOf(key),fields,title:titleOf,candidates:async()=>rows,
       // What the server's matcher reads (a record's or its person's name, short code, staff number) goes to it.
       identity:k=>NAMED.has(k.replace(/^person\./,'')),
       resolve:async names=>(await request<{matches?:{line:string;ids:string[]}[]}>('/api/bulk/resolve',{method:'POST',body:JSON.stringify({collection:key,names,where:{as_of:asOf||departmentToday()}})})).matches||[],
+      resolveRows:async ids=>{const out:SheetRow[]=[];for(let i=0;i<ids.length;i+=500){const r=await bulkRows({collection:key,where:{as_of:asOf||departmentToday()},include_ids:ids.slice(i,i+500)},{limit:500});out.push(...r.rows as SheetRow[]);}return out;},
       text:(r,k)=>{const f=fields.find(x=>x.key===k);const v=r[k];if(!f)return '';if(Array.isArray(v))return v.map(x=>shownValue({...f,kind:'text'},x)).join(', ');const t=shownValue(f,v);return t===EMPTY_DASH?'':t;},
       differs:(r,k,v)=>!same(v,stagedValue(key,r,k)),
       stage:(list,clashes)=>{leaveOut(key,{lines:0,columns:0,clashes});stageCells(key,list,true);draw();},add:adding(key)});

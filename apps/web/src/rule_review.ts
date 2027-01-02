@@ -7,6 +7,7 @@ import {ruleConditionFields,safetyRule} from './form_facts.js';
 import {candidateReview,diagnosticContext} from './candidate_review.js';
 import {clock,skeleton} from './loading.js';
 import {waitingWord,checkStoppedWords,checkEndedStopped,CHECK_AGAIN,USE_CHECKS,proposalProtection} from './rule_check_api.js';
+import {SOLVER_STATUSES as CONTRACT_SOLVER_STATUSES} from './generated.js';
 import {TERMS} from './terms.js';
 import {issueKey} from './findings.js';
 
@@ -49,7 +50,7 @@ export function findingsDiff(result:Row,name:(kind:string,id:string)=>string,zon
   return {added,existing};
 }
 type FactFinding={message:string;person:string;when:string;worse:boolean};
-const SOLVER_STATUSES=new Set(['OPTIMAL','FEASIBLE','INFEASIBLE','UNKNOWN']);
+const SOLVER_STATUSES:ReadonlySet<string>=new Set(CONTRACT_SOLVER_STATUSES);
 function factSolverStatus(result:Row):string{
   const status=result.checks?.proposed?.solver_status;
   return typeof status==='string'&&SOLVER_STATUSES.has(status)?status:'';
@@ -100,10 +101,9 @@ export async function ruleReview(given:Partial<Row>|Row[],canCheck:boolean,canAp
   let work:Row[]=[];
   const ids=new Set(lines.map(p=>p.id));
   showDialog('Review '+(title||policy.name)+(lines.length>1?` · ${lines.length} lines`:''),'Check how this rule affects current rotas. Checks do not change assignments.',(body,close,_tryClose,onClose)=>{
-    const results=new Map<string,Row>();
+    let results=new Map<string,Row>();
     const unsavedJobs=new Map<string,string>();
     const trials=new Map<string,string>();
-    const trialResults=new Map<string,Row>();
     const list=el('div'),status=el('div',{role:'status','aria-live':'polite'});
     const budget=select('Check duration',[{value:'10',label:'Quick · 10 seconds search per configuration'},{value:'60',label:'Extended · 60 seconds search per configuration'}],'10');
     const bind=check(USE_CHECKS);
@@ -120,8 +120,9 @@ export async function ruleReview(given:Partial<Row>|Row[],canCheck:boolean,canAp
       return {added:complete?(result.new_or_worse_findings||[]).length:0,unchanged:Number(result.unchanged_existing_count)||0,unresolved:!complete};
     };
     const reason=area('Reason');reason.input.required=true;reason.input.minLength=3;reason.input.maxLength=500;
-    let loading=false,timer:number|undefined,lastOpenKey='',checkIds:string[]=[];
+    let loading:Promise<void>|undefined,refreshPending=false,timer:number|undefined,lastOpenKey='',checkIds:string[]=[];
     const generation=sessionKey();
+    const active=()=>body.isConnected&&generation===sessionKey();
     const stopPoll=()=>{window.clearTimeout(timer);timer=undefined;};
     const offReset=onSessionReset(stopPoll);
     onClose(()=>{stopPoll();offReset();});
@@ -130,19 +131,36 @@ export async function ruleReview(given:Partial<Row>|Row[],canCheck:boolean,canAp
       const queued=await command('job.create',{workspace_id:w.id,kind:'feasibility',check_seconds:Number(budget.input.value),...(factFamily?{fact_changes:lines.map(p=>({fact_id:p.id,expected_revision:p.revision}))}:unsaved?{proposed_rule:policy}:{rule_changes:lines.map(p=>({policy_id:p.id,expected_revision:p.revision}))})},undefined,current.revision);
       if(unsaved)unsavedJobs.set(w.id,queued.job.id);
     };
-    const load=async()=>{
-      if(loading||!body.isConnected||generation!==sessionKey())return;
-      loading=true;window.clearTimeout(timer);
+    // A poll may have read this rota before job.create succeeded. Share one fresh read after it
+    // finishes, even if it found no running jobs. Manual refreshes just join the current read.
+    const afterCheck=()=>{
+      if(loading)refreshPending=true;
+      return load();
+    };
+    const load=():Promise<void>=>{
+      if(!active())return Promise.resolve();
+      if(loading)return loading;
+      stopPoll();
+      loading=readChecks().finally(()=>{
+        loading=undefined;
+        if(refreshPending){refreshPending=false;return load();}
+      });
+      return loading;
+    };
+    const readChecks=async()=>{
       try{
-        // Every rota at once (each its own reads); progress shows per rota.
+        // Publish only a complete batch. Other reads can still finish after Promise.all rejects.
+        const nextResults=new Map<string,Row>(),trialResults=new Map<string,Row>();
         await Promise.all(work.map(async w=>{
           const page=await get('/api/jobs?workspace_id='+w.id),jobs:Row[]=page.jobs;
+          if(!active())return;
           const latest=unsaved?jobs.find(j=>j.id===unsavedJobs.get(w.id)):jobs.find(j=>j.kind==='feasibility'&&j.checked_rules?.length===lines.length&&j.checked_rules.every((c:Row)=>ids.has(c.policy_id)&&!c.temporary_change));
-          if(latest)results.set(w.id,(await get('/api/jobs/'+latest.id)).job);else results.delete(w.id);
+          if(latest)nextResults.set(w.id,(await get('/api/jobs/'+latest.id)).job);
           const trialId=trials.get(w.id);
-          if(trialId)trialResults.set(w.id,(await get('/api/jobs/'+trialId)).job);
+          if(trialId&&active())trialResults.set(w.id,(await get('/api/jobs/'+trialId)).job);
         }));
-        if(!body.isConnected||generation!==sessionKey())return;
+        if(!active()||refreshPending)return;
+        results=nextResults;
         // Beside Activate: the rotas this review has not checked (Activate names no review that did not happen).
         const notChecked=work.filter(w=>{const j=results.get(w.id);return !j||j.check_stale||j.status!=='succeeded'||!j.result;}).length;
         // Bind exactly the completed results on screen, even if a refresh is in progress.
@@ -168,7 +186,7 @@ export async function ruleReview(given:Partial<Row>|Row[],canCheck:boolean,canAp
             :unchanged?`No new problems from this rule · ${plural(unchanged,'existing problem')} unchanged`:result.full_feasibility_established?'Works with this rule':'No new problems from this rule';
           const tone=!job||live||job.check_stale?'':stopped||result.newly_introduced_contradiction||added?'err':unresolved&&!result.full_feasibility_established?'warn':'ok';
           const actions=el('div',{class:'actions'});
-          if(canCheck&&!live)actions.append(button(stopped?CHECK_AGAIN:'Check rota',async()=>{await run(w);await load();}));
+          if(canCheck&&!live)actions.append(button(stopped?CHECK_AGAIN:'Check rota',async()=>{await run(w);await afterCheck();}));
           const adjustable:Record<string,string>={hours:'Hours',minimum:'Minimum people',maximum:'Maximum',minutes:'Transition minutes',amount:'Quota amount',priority:'Allocation priority',session_priority:'Session priority',lead_priority:'Lead priority',overtime_priority:'Overtime priority',balance_weight:'Balance importance',overflow_maximum:'Extra places',window_days:'Window days',reference_days:'Reference days',weekend_days:'Weekend days',leave_buffer_days:'Days around leave'};
           const keys=Object.keys(adjustable).filter(key=>typeof policy.definition?.rule?.[key]==='number');
           if(canCheck&&!unsaved&&!factFamily&&lines.length===1&&context)actions.append(button('Check a change',async()=>{
@@ -190,11 +208,11 @@ export async function ruleReview(given:Partial<Row>|Row[],canCheck:boolean,canAp
               definition.scope={conditions:who.read(),weekdays:scopeDays.values().map(Number),start_time:scopeStart.input.value,end_time:scopeEnd.input.value};
               if(ruleDays)definition.rule.weekdays=ruleDays.values().map(Number);
               for(const {key,control} of times)definition.rule[key]=control.input.value;
-              const checked=await request<{compatible:boolean;issues:Array<{message:string}>}>('/api/policies/check',{method:'POST',body:JSON.stringify({definition,reply:'compact'})});
+              const checked=await request<{compatible:boolean;issues:Array<{message:string}>}>('/api/policies/check',{method:'POST',body:JSON.stringify({policy_id:policy.id,definition,reply:'compact'})});
               if(!checked.compatible)throw new Error(checked.issues.map(i=>i.message).join(' '));
               const current=(await rotaMeta(w.id)).workspace;
               const queued=await command('job.create',{workspace_id:w.id,kind:'feasibility',check_seconds:Number(budget.input.value),rule_changes:[{policy_id:policy.id,expected_revision:policy.revision,definition}]},undefined,current.revision);
-              trials.set(w.id,queued.job.id);await load();
+              trials.set(w.id,queued.job.id);await afterCheck();
             };
           },'Check this change');}));
           const trialId=trials.get(w.id);
@@ -266,7 +284,7 @@ export async function ruleReview(given:Partial<Row>|Row[],canCheck:boolean,canAp
         const onlyExisting=open.length>0&&open.every(j=>{if(j.check_stale||j.result.newly_introduced_contradiction)return false;const o=outcome(j.result,findingsDiff(j.result,name,zone));return !o.added&&!o.unresolved;});
         acknowledgement.wrap.hidden=!open.length||!bind.input.checked;
         const ackText=acknowledgement.wrap.querySelector('.check-text>span');if(ackText)ackText.textContent=(onlyExisting?'Activate with the existing problems unchanged (they are not from this rule).':'Activate even though some affected rotas are not checked or still have problems.');
-      }catch(e){if(!sessionChanged(e)&&generation===sessionKey())status.textContent=(e as Error).message;}finally{loading=false;}
+      }catch(e){if(!sessionChanged(e)&&active())status.textContent=(e as Error).message;}
     };
     // What the approver is deciding on, before the checks: the rule in one sentence and where it comes from.
     if(summary)body.append(el('p',{class:'rule-review-summary'},el('strong',{},summary),policy.source?el('span',{class:'muted'},' · Source: '+policy.source):''));
@@ -290,7 +308,15 @@ export async function ruleReview(given:Partial<Row>|Row[],canCheck:boolean,canAp
         list.hidden=!work.length;
         if(work.length){
           const actions=el('div',{class:'actions'});
-          if(canCheck){checkControls.append(budget.wrap);actions.append(button('Check all affected rotas',async()=>{await Promise.all(work.filter(w=>{const j=results.get(w.id);return !j||!['queued','running'].includes(j.status);}).map(run));await load();}));}
+          if(canCheck){checkControls.append(budget.wrap);actions.append(button('Check all affected rotas',async()=>{
+            const ready=work.filter(w=>{const j=results.get(w.id);return !j||!['queued','running'].includes(j.status);});
+            if(!ready.length)return load();
+            // One refusal must not hide checks already queued for other rotas.
+            const queued=await Promise.allSettled(ready.map(run));
+            if(queued.some(r=>r.status==='fulfilled'))await afterCheck();
+            const failed=queued.find(r=>r.status==='rejected');
+            if(failed)throw failed.reason;
+          }));}
           actions.append(button('Refresh checks',load));checkControls.append(actions);
         }
         await load();
@@ -329,7 +355,7 @@ export async function ruleReview(given:Partial<Row>|Row[],canCheck:boolean,canAp
         const target=work.find(w=>w.id===(e.details as Row|undefined)?.workspace_id),rota=target?.name||'this rota';
         const job=target&&results.get(target.id),live=job&&['queued','running'].includes(job.status);
         refusal.append(note(e.code==='RULE_CHECK_REQUIRED'?`Not activated: ${rota} needs a fresh check of ${lines.length>1?'these rules':'this rule'} first.`:`Not activated: ${e.message}`,'error',e));
-        if(e.code==='RULE_CHECK_REQUIRED'&&target&&canCheck&&!live)refusal.append(button(`Check ${rota}`,async()=>{await run(target);refusal.hidden=true;refusal.replaceChildren();await load();},'primary small'));
+        if(e.code==='RULE_CHECK_REQUIRED'&&target&&canCheck&&!live)refusal.append(button(`Check ${rota}`,async()=>{await run(target);refusal.hidden=true;refusal.replaceChildren();await afterCheck();},'primary small'));
         else if(e.code==='RULE_CHECK_REQUIRED')refusal.append(note(live?'The check is running; activate again when it finishes.':'Ask a coordinator to check this rota, then activate again.'));
         refusal.hidden=false;
         refusal.scrollIntoView({block:'nearest'});

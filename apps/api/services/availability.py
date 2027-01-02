@@ -1,7 +1,7 @@
 from packages.domain.time import now as clock_now
 from sqlalchemy import and_, case, false, func, literal, or_, select, true, union_all
 from sqlalchemy.orm import aliased, defer
-from datetime import date, datetime, time, timedelta, timezone
+from datetime import date, datetime, time, timedelta, timezone, UTC
 from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 from typing import get_args
@@ -12,16 +12,17 @@ from apps.api import models as m
 from apps.api.auth import require_role, person_access
 from apps.api.db import current_request_parent
 from apps.api.errors import Problem, require
-from apps.api.serialization import bulk_result_rows, json_value, record
+from apps.api.serialization import TYPED_LEAVE_TEXT, bulk_result_rows, json_value, record
 from apps.api.snapshots import inactive_series_shift_ids
 from .common import scoped, expected, bump_inputs, history, history_version, outbox, supersede_outbox
 from . import independence, scheduling_facts, leave_types, overtime_availability
+from packages.domain.request_leave_provenance import effective_status, provenance_values
 from .audit_log import (ABSENCE_WITHDRAWAL_REASON, AMBIGUOUS_DECISION_REASON, REQUEST_WITHDRAWAL_REASON, command_event,
                         erased_people, hidden_withdrawal_reason, is_shared_decision, project_shared_decision, shared_decision_evidence,
                         SHARED_DECISION_STATES, shared_decision_narratives, withdrawal_wording, without_overtime_withdrawal)
 from .leave_disclosure import leave_display_mode, leave_wording
 from . import collection_filters
-from apps.api.services.common import neutral_rota_name
+from apps.api.services.common import neutral_rota_names
 from .conditional_reads import revision_etag
 
 UPDATE_FIELDS = ('kind', 'start', 'end', 'leave_type_id')
@@ -194,16 +195,34 @@ def _route_rotation_leave(db, actor, value, values, findings):
         person_id=value.person_id, kind='leave', start=value.start, end=value.end,
         private_reason=value.private_reason, leave_type_id=values.get('leave_type_id'),
         counts_as_unavailable=values['counts_as_unavailable'],
+        **provenance_values(source_kind=value.source_kind, source_ref=value.source_ref or f"command:{db.info.get('receipt_id', 'pending')}",
+                            import_batch_id=value.import_batch_id, import_row_no=value.import_row_no,
+                            category=value.category, unresolved=value.unresolved,
+                            effective_from=value.effective_from, effective_until=value.effective_until),
         details={'availability_kind': value.kind, 'leave_type': getattr(value, 'leave_type', '')})
+    if row.unresolved:
+        row.status = 'unresolved'
     db.add(row)
     db.flush()
+    if value.source_ref is None:
+        row.source_ref = f"request:{row.id}"
     outbox(db, actor, 'request:' + row.id, 'request', {'request_id': row.id, 'person_id': row.person_id,
            'request_status': row.status, 'request_kind': row.kind})
-    return {'record': leave_types.names(db, actor.department_id, [record(row, exclude=('private_reason',))])[0],
+    return {'record': leave_types.names(db, actor.department_id, [record(row, exclude=TYPED_LEAVE_TEXT)])[0],
         'approval_required': True, 'conflicts': findings, 'warnings': [finding['message'] for finding in findings],
         'undo': {'kind': 'request.decide', 'target_id': row.id, 'expected_revision': row.revision,
                  'payload': {'decision': 'withdraw', 'reason': 'Withdraw the unapproved time-away request'}},
         'message': 'Submitted for approval because leave or time away during this rotation requires approval. No availability has changed.'}
+
+
+def availability_record(row, at=None, *, exclude=('private_reason',)):
+    """A recorded absence as every list shows it: its own fields without the private reason, and its state at `at`."""
+    return {**record(row, exclude=exclude), 'effective_status': effective_status(row, at)}
+
+
+def availability_reply(row):
+    """The same in a command's reply, which its receipt keeps for good."""
+    return availability_record(row, exclude=TYPED_LEAVE_TEXT)
 
 
 def _update_snapshot(row):
@@ -213,7 +232,7 @@ def _update_snapshot(row):
 
 def _update_reply(db, actor, row, previous, reason, findings):
     operation_id = m.uid()
-    return {'record': leave_types.names(db, actor.department_id, [record(row, exclude=('private_reason',))])[0],
+    return {'record': leave_types.names(db, actor.department_id, [availability_reply(row)])[0],
             'conflicts': findings, 'warnings': [finding['message'] for finding in findings],
             'previous_value': json_value({key: previous[key] for key in UPDATE_FIELDS}),
             'previous_snapshot': json_value(previous), 'operation_id': operation_id,
@@ -221,8 +240,8 @@ def _update_reply(db, actor, row, previous, reason, findings):
                      'payload': {'receipt_id': db.info.get('receipt_id', operation_id), 'operation_id': operation_id, 'reason': reason}}}
 
 
-def _availability_values(db, actor, value):
-    require((value.end - value.start).days <= 366, "INTERVAL_TOO_LONG", "Availability entries are bounded to one year")
+def availability_values(db, actor, value):
+    require((value.end - value.start).days <= s.AVAILABILITY_RANGE_MAX_DAYS, "INTERVAL_TOO_LONG", "Availability entries are bounded to one year")
     require(value.kind in leave_types.LEAVE_KINDS or value.leave_type_id is None,
             'LEAVE_TYPE_NOT_APPLICABLE', 'Only leave or absence records use a leave type')
     typ = leave_types.resolve(db, actor, value.leave_type_id, getattr(value, 'leave_type', ''), value.kind in leave_types.LEAVE_KINDS)
@@ -251,7 +270,11 @@ def record_availability(db, actor, command):
     value = s.AvailabilityInput.model_validate(command.payload)
     person_access(db, actor, value.person_id)
     lead_protects(db, actor, value.kind, value.person_id, value.start, value.end)
-    values = {**value.model_dump(), **_availability_values(db, actor, value)}
+    values = {**value.model_dump(), **availability_values(db, actor, value)}
+    values.update(provenance_values(source_kind=value.source_kind, source_ref=value.source_ref,
+                                    import_batch_id=value.import_batch_id, import_row_no=value.import_row_no,
+                                    category=value.category, unresolved=value.unresolved,
+                                    effective_from=value.effective_from, effective_until=value.effective_until))
     findings = rotation_leave_conflicts(db, actor, absence=value)
     needs_review = bool(findings) and value.kind not in RECORDED_FACT_KINDS
     permission = independence.ensure_subject(db, actor, "request.decide", (value.person_id,), actor.identity_id,
@@ -259,14 +282,17 @@ def record_availability(db, actor, command):
     require_rotation_leave(findings, record_kind=value.kind)
     if needs_review:
         return _route_rotation_leave(db, actor, value, values, findings)
-    row = m.Availability(department_id=actor.department_id, recorded_by=actor.identity_id, **values)
+    row = m.Availability(department_id=actor.department_id, recorded_by=actor.identity_id,
+                         status='unresolved' if value.unresolved else 'approved', **values)
     db.add(row)
     db.flush()
+    if value.source_ref is None:
+        row.source_ref = f"availability:{row.id}"
     for finding in findings:
         finding['detail']['availability_id'] = row.id
     bump_inputs(db, actor, availability=True)
     outbox(db, actor, "availability:" + row.id, "availability", {"person_id": row.person_id, "availability_id": row.id}, undoable=True)
-    recorded = record(row, exclude=("private_reason",))
+    recorded = availability_reply(row)
     if permission is not None:
         recorded["self_approved"] = True
     return {"record": leave_types.names(db, actor.department_id, [recorded])[0],
@@ -293,12 +319,12 @@ def update_availability(db, actor, command):
     previous = _update_snapshot(row)
     value = s.AvailabilityUpdate.model_validate({**{key: previous[key] for key in UPDATE_FIELDS}, **changes, 'reason': patch.reason})
     s.InstantInterval.model_validate({'start': value.start, 'end': value.end})
-    require((value.end - value.start).days <= 366, "INTERVAL_TOO_LONG", "Availability entries are bounded to one year")
+    require((value.end - value.start).days <= s.AVAILABILITY_RANGE_MAX_DAYS, "INTERVAL_TOO_LONG", "Availability entries are bounded to one year")
     type_changed = value.kind != row.kind or value.leave_type_id != row.leave_type_id
     values = {key: getattr(value, key) for key in UPDATE_FIELDS}
     # Date edits retain the recorded type's availability decision, even if that type was later archived or changed.
     if type_changed:
-        values.update(_availability_values(db, actor, value))
+        values.update(availability_values(db, actor, value))
     findings = rotation_leave_conflicts(db, actor, absence={**values, 'id': row.id, 'person_id': row.person_id})
     require_rotation_leave(findings, record_kind=value.kind)
     _require_record_approval(db, row, values, findings)
@@ -382,7 +408,7 @@ def retract(db, actor, command):
     if not cancelled or last_sent and not last_sent.startswith('availability-retracted:'):
         outbox(db, actor, f"availability-retracted:{row.id}:{row.revision}", "availability",
                {"person_id": row.person_id, "availability_id": row.id}, undoable=True)
-    return {"record": leave_types.names(db, actor.department_id, [record(row, exclude=("private_reason",))])[0],
+    return {"record": leave_types.names(db, actor.department_id, [availability_reply(row)])[0],
             'undo': {'kind': 'availability.restore', 'target_id': row.id, 'expected_revision': row.revision,
                      'payload': {'reason': command.payload['reason']}}}
 
@@ -477,13 +503,14 @@ def list_for_window(db, actor, start, end):
     lo, hi = read_window(db, actor, start, end)
     a = m.Availability
     query = select(a).options(defer(a.private_reason, raiseload=True)).where(
-        a.department_id == actor.department_id, visible_record_clause(), a.start < hi, a.end > lo)
+        a.department_id == actor.department_id, visible_record_clause(), a.start < hi, a.end > lo,
+        a.status != 'retired', (a.effective_until.is_(None) | (a.effective_until > lo)))
     if not actor.permits("coordinator", "approver"):
         query = query.where(a.person_id == actor.person_id)
     rows = list(db.scalars(query.order_by(a.start.desc(), a.id.desc()).limit(AVAILABILITY_LIST_LIMIT + 1)))
     department = current_request_parent(db, m.Department, actor.department_id)
     items = leave_types.names(db, actor.department_id,
-        [record(row, exclude=("private_reason",)) for row in rows[:AVAILABILITY_LIST_LIMIT]])
+        [availability_record(row, lo) for row in rows[:AVAILABILITY_LIST_LIMIT]])
     for item in items:
         if leave_display_mode(department, actor, item['person_id']) == 'none':
             item.update(leave_type_id=None, leave_type='', leave_type_name='')
@@ -536,7 +563,7 @@ def restore_availability(db, actor, command):
     outbox(db, actor, f'availability-restored:{row.id}:{row.revision}', 'availability',
            {'person_id': row.person_id, 'availability_id': row.id}, undoable=True,
            undo_of=f'availability-retracted:{row.id}:{command.expected_revision}')
-    return {'record': leave_types.names(db, actor.department_id, [record(row, exclude=('private_reason',))])[0],
+    return {'record': leave_types.names(db, actor.department_id, [availability_reply(row)])[0],
             'conflicts': findings, 'warnings': [finding['message'] for finding in findings],
             'undo': {'kind': 'availability.retract', 'target_id': row.id, 'expected_revision': row.revision,
                      'payload': {'reason': value.reason}}}
@@ -596,6 +623,10 @@ def _ordinary_request_values(db, actor, value, original=None, *, undo_snapshot=N
         if db.scalar(requests.limit(1)) or db.scalar(absences.limit(1)):
             warnings.append('This overlaps existing waiting or approved leave, or a recorded absence.')
     values = {**value.model_dump(), 'leave_type_id': type_id, 'counts_as_unavailable': counts_as_unavailable}
+    values.update(provenance_values(source_kind=value.source_kind, source_ref=value.source_ref,
+                                    import_batch_id=value.import_batch_id, import_row_no=value.import_row_no,
+                                    category=value.category, unresolved=value.unresolved,
+                                    effective_from=value.effective_from, effective_until=value.effective_until))
     return values, findings, warnings
 
 
@@ -614,11 +645,15 @@ def create_request(db, actor, command):
         return {"record": record(row), "warnings": [], "message": "Overtime availability submitted for a coordinator's decision."}
     values, findings, warnings = _ordinary_request_values(db, actor, s.LeaveInput.model_validate(command.payload))
     row = m.RequestRecord(department_id=actor.department_id, created_by=actor.identity_id, **values)
+    if row.unresolved:
+        row.status = 'unresolved'
     db.add(row)
     db.flush()
+    if row.source_ref is None:
+        row.source_ref = f"request:{row.id}"
     outbox(db, actor, "request:" + row.id, "request", {"request_id": row.id, "person_id": row.person_id,
            "request_status": row.status, "request_kind": row.kind})
-    return {"record": leave_types.names(db, actor.department_id, [record(row, exclude=("private_reason",))])[0],
+    return {"record": leave_types.names(db, actor.department_id, [record(row, exclude=TYPED_LEAVE_TEXT)])[0],
             "warnings": warnings, 'conflicts': findings, "message": "Request submitted. No availability or published rota has changed."
             + (" Warning: " + " ".join(warnings) if warnings else "")}
 
@@ -648,7 +683,10 @@ def edit_request(db, actor, command):
         payload = command.payload
     value = s.LeaveInput.model_validate(payload)
     require(value.person_id == row.person_id, 'REQUEST_PERSON_CHANGED', 'Keep the same person on this request', 422)
+    # Where a request came from does not change with its dates, and the receipt's Undo must hold no copy of it.
+    require(value.source_ref in (None, row.source_ref), 'REQUEST_SOURCE_CHANGED', 'Keep the same source on this request', 422)
     values, findings, warnings = _ordinary_request_values(db, actor, value, original=row, undo_snapshot=undo_snapshot)
+    values['source_ref'] = row.source_ref
     previous = {name: old for name, old in before.items() if values[name] != old}
     require(bool(previous), 'NOTHING_TO_CHANGE', 'Change the dates, type or reason before saving')
     row.private_undo_note = None
@@ -658,7 +696,7 @@ def edit_request(db, actor, command):
     for name, changed in values.items():
         setattr(row, name, changed)
     row.revision += 1
-    result = {'record': leave_types.names(db, actor.department_id, [record(row, exclude=('private_reason',))])[0],
+    result = {'record': leave_types.names(db, actor.department_id, [record(row, exclude=TYPED_LEAVE_TEXT)])[0],
               'conflicts': findings, 'warnings': warnings}
     if undo_snapshot is None:
         result['undo'] = {'kind': 'request.undo_edit', 'target_id': row.id, 'expected_revision': row.revision,
@@ -889,7 +927,12 @@ def decide_request(db, actor, command, *, batch=False, overtime_cache=None, appr
                                          leave_type=(row.details or {}).get('leave_type', ''),
                                          leave_type_id=row.leave_type_id, counts_as_unavailable=row.counts_as_unavailable,
                                          private_reason='' if meeting or row.kind == 'absence_report' else row.private_reason,
-                                         recorded_by=actor.identity_id, request_id=row.id)
+                                         recorded_by=actor.identity_id, request_id=row.id,
+                                         source_kind=row.source_kind, source_ref=row.source_ref,
+                                         import_batch_id=row.import_batch_id, import_row_no=row.import_row_no,
+                                         category=row.category, effective_from=row.effective_from,
+                                         effective_until=row.effective_until, unresolved=row.unresolved,
+                                         status='unresolved' if row.unresolved else 'approved')
                 db.add(absence)
             affected += 1 if restored is None else restored
             inputs_changed = restored is None or restored > 0
@@ -1096,8 +1139,8 @@ def link_request_rota(db, actor, command):
         zone = ZoneInfo(db.get(m.Organisation, actor.organisation_id).timezone)
         start = datetime.combine(workspace.starts_on, time.min, zone)
         end = datetime.combine(workspace.ends_on, time.min, zone)
-        request_start = row.start.replace(tzinfo=timezone.utc) if row.start.tzinfo is None else row.start
-        request_end = row.end.replace(tzinfo=timezone.utc) if row.end.tzinfo is None else row.end
+        request_start = row.start.replace(tzinfo=UTC) if row.start.tzinfo is None else row.start
+        request_end = row.end.replace(tzinfo=UTC) if row.end.tzinfo is None else row.end
         require(request_start < end and request_end > start, "REQUEST_ROTA_PERIOD", "The rota must overlap the requested period")
     row.workspace_id = value.workspace_id
     row.revision += 1
@@ -1138,7 +1181,8 @@ def list_requests(db, actor, status=None):
 
 # ---- Requests page: one list over every kind of request (GET /api/requests/all) ----
 # The one place a backend state becomes a Requests stage (the web client words each stage: terms.ts REQUEST_STAGES).
-REQUEST_STAGE = {"submitted": "waiting", "approved": "approved", "rejected": "declined", "withdrawn": "withdrawn"}
+REQUEST_STAGE = {"submitted": "waiting", "approved": "approved", "rejected": "declined", "withdrawn": "withdrawn",
+                 "unresolved": "unresolved", "retired": "expired"}
 PATTERN_STAGE = {"proposed": "waiting", "active": "approved", "declined": "declined", "ended": "withdrawn"}
 SWAP_STAGE = {"offered": "reply", "counteroffered": "reply", "accepted": "accepted", "reviewing": "accepted",
               "published": "approved", "rejected": "declined", "withdrawn": "withdrawn",
@@ -1201,12 +1245,19 @@ def _recorded_details(db, actor):
         db, m.Department, actor.department_id).leave_reason_display == "details"
 
 
+def _absence_stage():
+    """The stage of an absence recorded directly, in SQL: the list's filter, order and counts all read this one."""
+    A = m.Availability
+    return case((A.retracted.is_(True), "withdrawn"),
+                (or_(A.unresolved.is_(True), A.status == "unresolved"), "unresolved"), else_="approved")
+
+
 def _stage_order(source):
     """The same stage order in SQL (before paging) and the merged list, across every request source."""
     if source == "scheduling_fact":
         stage = case(scheduling_facts.FACT_STAGES, value=m.SchedulingFact.status)
     elif source == "availability":
-        stage = case((m.Availability.retracted.is_(True), "withdrawn"), else_="approved")
+        stage = _absence_stage()
     elif source == "wish":
         stage = case((m.StaffWish.status == "withdrawn", "withdrawn"),
                      else_=case(WISH_STAGE, value=m.StaffWish.outcome, else_="open"))
@@ -1222,7 +1273,7 @@ def _stage_order(source):
 
 def _at(value):
     """Rows of every kind sort on one time line (dates as UTC midnight)."""
-    return aware(value) if isinstance(value, datetime) else datetime.combine(value, time(), timezone.utc)
+    return aware(value) if isinstance(value, datetime) else datetime.combine(value, time(), UTC)
 
 
 def _sources(db, actor, team, person_id, types, stages, q=None, person_ids=(), open_swap_ids=(), collection_filter=None,
@@ -1297,18 +1348,20 @@ def _sources(db, actor, team, person_id, types, stages, q=None, person_ids=(), o
         scope += ([change_person_scope([person_id])] if person_id else []) + (
             [change_person_scope(person_ids)] if person_ids else [])
         out["request"] = (select(R, R.start.label("at")).where(R.department_id == actor.department_id, kind,
+                          (R.effective_until.is_(None) | (R.effective_until > m.now())),
                           stage_in(REQUEST_STAGE, R.status), *scope,
                           *matching((R.person_id, R.details["swap"]["person_id"].as_string()), type_name(R), func.replace(R.kind, "_", " "),
                                     case((R.kind == "leave", "leave"), else_="other"))), R.start, R.status == "submitted", R.id)
     if not actor.permits("staff", "coordinator", "approver"):
         return _filter_sources(db, actor, out, collection_filter)
-    if want("leave", "weekly") and (not stages or stages & {"approved", "withdrawn"}):
+    if want("leave", "weekly") and (not stages or stages & {"approved", "withdrawn", "unresolved"}):
         A = m.Availability
         kind = true() if not types or {"leave", "weekly"} <= types else A.kind.in_(LEAVE_KINDS) if "leave" in types else A.kind.not_in(LEAVE_KINDS)
-        state = true() if not stages or {"approved", "withdrawn"} <= stages else A.retracted.is_("withdrawn" in stages)
+        state = _absence_stage().in_(stages) if stages else true()
         # Approved leave requests are listed as the request (which carries its record); these were recorded directly.
         out["availability"] = (select(A, A.start.label("at")).where(A.department_id == actor.department_id, A.request_id.is_(None),
-                                visible_record_clause(A), kind, state, *mine(A.person_id),
+                                visible_record_clause(A), kind, state, A.status != 'retired',
+                                (A.effective_until.is_(None) | (A.effective_until > m.now())), *mine(A.person_id),
                                *matching((A.person_id,), type_name(A), func.replace(A.kind, "_", " "),
                                          case((A.kind.in_(LEAVE_KINDS), "leave"), else_="weekly"))), A.start, false(), A.id)
     if want("weekly"):
@@ -1430,7 +1483,9 @@ def _decidable(db, actor, rows, pending=()):
 
 
 def absence_report_record(row, actor=None, db=None, *, include_private_reason=False, erased=None, shared=None):
-    item = record(row, exclude=() if include_private_reason and row.kind != 'absence_report' else ('private_reason',))
+    item = record(row, exclude=TYPED_LEAVE_TEXT if not include_private_reason else
+                  ('private_reason',) if row.kind == 'absence_report' else ())
+    item['effective_status'] = effective_status(row)
     if shared is None and db is not None and row.status in SHARED_DECISION_STATES:
         shared = shared_decision_narratives(db, {row.id})
     item = project_shared_decision(item, (shared or {}).get(row.id), source={'details': row.details})
@@ -1453,7 +1508,8 @@ def _project(db, actor, team, source, row, names, recorded_details=False, swap_c
     if source == "request":
         # Staff see progress on their request, never the rota's identifier: _links reads the state, then drops the id.
         item = {**absence_report_record(row, actor, db, include_private_reason=True, erased=erased, shared=shared),
-                "type": "leave" if row.kind == "leave" else "other", "stage": REQUEST_STAGE[row.status]}
+                "type": "leave" if row.kind == "leave" else "other",
+                "stage": effective_status(row) if effective_status(row) == 'unresolved' else REQUEST_STAGE.get(row.status, 'expired')}
         if row.kind == "absence_report":
             from .published_changes import own_absence_summary
             item.update(own_absence_summary(row, actor))
@@ -1464,7 +1520,8 @@ def _project(db, actor, team, source, row, names, recorded_details=False, swap_c
             item["summary"] = change_summary(db, row, rotation_names)
     elif source == "availability":
         item = {**record(row, exclude=() if recorded_details else ("private_reason",)), "type": "leave" if row.kind in LEAVE_KINDS else "weekly",
-                "stage": "withdrawn" if row.retracted else "approved", "created_by": row.recorded_by}
+                "effective_status": effective_status(row),
+                "stage": "withdrawn" if row.retracted else REQUEST_STAGE[effective_status(row)], "created_by": row.recorded_by}
     elif source == "pattern":
         item = {**record(row), "type": "weekly", "stage": PATTERN_STAGE.get(row.status, "withdrawn")}
     elif source == "wish":
@@ -1591,7 +1648,8 @@ def _impact(db, actor, items, *, horizon=...):
     rows = db.execute(duties_query).all()
     closing_shift_ids = {sid for *_, sid, closes in rows if closes is True}
     inactive_ids = inactive_series_shift_ids(db, closing_shift_ids) if closing_shift_ids else set()
-    duties = [(p, aware(a), aware(b), name, pub, aid, wid, neutral_rota_name(rota), status)
+    names = neutral_rota_names(db, {row[7]: row[8] for row in rows})
+    duties = [(p, aware(a), aware(b), name, pub, aid, wid, names[wid], status)
               for p, a, b, name, pub, until, aid, wid, rota, status, sid, _ in rows
               if sid not in inactive_ids and (not until or aware(a) < local_midnight(until, zone))]
     duties_by_person = {}
@@ -1790,7 +1848,7 @@ def _stage_expr(source, now):
     if source == "request":
         return case(REQUEST_STAGE, value=m.RequestRecord.status, else_="expired")
     if source == "availability":
-        return case((m.Availability.retracted.is_(True), "withdrawn"), else_="approved")
+        return _absence_stage()
     if source == "pattern":
         return case(PATTERN_STAGE, value=m.AvailabilityPattern.status, else_="withdrawn")
     if source == "wish":
@@ -1835,7 +1893,6 @@ def _stage_counts(db, actor, team, person_id, types, q=None, person_ids=(), open
                   decided=False, personal=False, pending=()):
     """How many requests are in each stage (the Requests views picker): one grouped count per kind, under the same
     scope, search and type filter as the list, whatever stage is shown."""
-    from . import swaps
     out, now = dict.fromkeys(STAGES, 0), m.now()
     sources = _sources(db, actor, team, person_id, set(types), set(), q, person_ids, open_swap_ids, collection_filter,
                        decided, personal)
@@ -1843,21 +1900,7 @@ def _stage_counts(db, actor, team, person_id, types, q=None, person_ids=(), open
         sources = _for_me_sources(sources, pending)
     projected = []
     for source, (query, *_) in (_decided_sources(sources) if decided else sources).items():
-        if source == "request":
-            stage = case(REQUEST_STAGE, value=m.RequestRecord.status, else_="expired")
-        elif source == "availability":
-            stage = case((m.Availability.retracted.is_(True), "withdrawn"), else_="approved")
-        elif source == "pattern":
-            stage = case(PATTERN_STAGE, value=m.AvailabilityPattern.status, else_="withdrawn")
-        elif source == "wish":
-            stage = case((m.StaffWish.status == "withdrawn", "withdrawn"),
-                         else_=case(WISH_STAGE, value=m.StaffWish.outcome, else_="open"))
-        elif source == "scheduling_fact":
-            stage = case(scheduling_facts.FACT_STAGES, value=m.SchedulingFact.status, else_="withdrawn")
-        else:
-            stage = case((and_(m.SwapRequest.status.in_(swaps.OPEN_STATES), swaps.live_until_clause() <= now), "expired"),
-                         else_=case(SWAP_STAGE, value=m.SwapRequest.status, else_="expired"))
-        projected.append(query.with_only_columns(stage.label("stage"), maintain_column_froms=True))
+        projected.append(query.with_only_columns(_stage_expr(source, now).label("stage"), maintain_column_froms=True))
     if projected:
         grouped = projected[0].union_all(*projected[1:]).subquery("request_stage_counts")
         for stage, n in db.execute(select(grouped.c.stage, func.count()).group_by(grouped.c.stage)):
@@ -2128,7 +2171,7 @@ def list_all(db, actor, types=(), stages=(), person_id=None, limit=100, offset=0
         # the same ID direction, so a boundary cannot drop a row that belongs on the merged page.
         ordered.sort(key=lambda x: (x[0], x[1].id))
         for index, (_, direction) in reversed(list(enumerate(sorting))):
-            ordered.sort(key=lambda x: x[2][index] if x[2][index] is not None else datetime.min.replace(tzinfo=timezone.utc),
+            ordered.sort(key=lambda x: x[2][index] if x[2][index] is not None else datetime.min.replace(tzinfo=UTC),
                          reverse=direction == "desc")
             ordered.sort(key=lambda x: x[2][index] is None)
     if not sorting:

@@ -5,8 +5,9 @@ import {el,icon,nameByShown,plural,formatDate,LEGEND_ORDER,type Legend} from './
 import {describePerson} from './person_label.js';
 import {issueGlyph} from './issue_marker.js';
 import {scheduleFacts,troubleWords,type ScheduleFacts,type SessionFacts} from './schedule_facts.js';
-import {wbIcon} from './wb_icons.js';
-import {LOCKED_WORDS,waitMark,type WeekHooks} from './planner_week.js';
+import {wbIcon} from './icons.js';
+import {lockMark,waitMark,type WeekHooks} from './planner_week.js';
+export {waitMark};
 import {findingsNow,waitSays,outsideWords} from './planner_logic.js';
 import type {PropKey} from './schedule_item.js';
 import type {Context} from './forms.js';
@@ -59,7 +60,7 @@ export const ownAway=(b:LayoutBoard,f:SessionFacts)=>f.troubles.some(t=>t.kind==
 /** Staff beside their own absence: the places of that session are not counted. */
 export const placesQuiet=(b:LayoutBoard,f:SessionFacts)=>b.hooks?.checks===false&&ownAway(b,f);
 /** "2 of 3 places filled". */
-export const placesWords=(b:LayoutBoard,t:{have:number;need:number},sessions:readonly Row[])=>t.need&&!sessions.some(s=>placesQuiet(b,factsOf(b).of(s)))?`${t.have} of ${t.need} places filled`:'';
+export const placesWords=(b:LayoutBoard,t:{have:number;need:number},sessions:readonly Row[])=>planningShown(b)&&t.need&&!sessions.some(s=>placesQuiet(b,factsOf(b).of(s)))?`${t.have} of ${t.need} places filled`:'';
 export const dayNumber=(day:string)=>String(Number(day.slice(8)));
 /** Monday 0 … Sunday 6. */
 export const weekdayOf=(day:string)=>(new Date(day+'T12:00:00Z').getUTCDay()+6)%7;
@@ -108,29 +109,31 @@ export function dayKeys(root:HTMLElement,buttons:ReadonlyMap<string,HTMLElement>
 }
 /** A day at the top of a layout: its name, what is to fix, how full it is, who is away and who has a wish. */
 export interface DayNumbers{fix:number;have:number;need:number;short:boolean;over:boolean;pct:number;sessions:number;/** Sessions changed since their check. */old:number}
+/** Whether this reader is shown planning staffing counts (places filled/needed, On duty). */
+export const planningShown=(b:LayoutBoard)=>!b.hooks?.hidePlanningBadges&&b.hooks?.tallies!==false;
 /** Whether this reader is shown checks at all. */
-const checksShown=(b:LayoutBoard)=>!b.hooks?.hidePlanningBadges&&b.hooks?.checks!==false;
+export const checksShown=(b:LayoutBoard)=>!b.hooks?.hidePlanningBadges&&b.hooks?.checks!==false;
 /** The clock of sessions changed since their check, and its words, wherever a layout says how they stand. */
 export const waitOf=(b:LayoutBoard,sessions:readonly Row[]|number):HTMLElement|null=>{const n=typeof sessions==='number'?sessions:factsOf(b).tally(sessions).old;return n&&checksShown(b)?waitMark(b.data.workspace,b.legend,n):null;};
 export const waitWords=(b:LayoutBoard,sessions:readonly Row[]|number)=>{const n=typeof sessions==='number'?sessions:factsOf(b).tally(sessions).old;return n&&checksShown(b)?waitSays(b.data.workspace,n).toLowerCase():'';};
 /** Sessions auto-schedule keeps as they are: the Week's padlock and its words, wherever a layout draws a session. */
 export const lockWords=(b:LayoutBoard,sessions:readonly Row[])=>{const n=b.hooks?sessions.filter(s=>s.locked&&!s.context).length:0;return n?sessions.length>1?`${n} locked`:'locked':'';};
-export const lockOf=(b:LayoutBoard,sessions:readonly Row[]):HTMLElement|null=>{const words=lockWords(b,sessions);if(!words)return null;
-  const mark=el('span',{class:'wl-lock',role:'img','data-export-skip':'','aria-label':words,'data-tip':`${words[0].toUpperCase()+words.slice(1)}: auto-schedule keeps it as it is`},icon('lock'));
-  return b.legend.mark(mark,'locked',el('span',{class:'lg-mark lg-icon','aria-hidden':'true'},icon('lock')),LOCKED_WORDS);};
+export const lockOf=(b:LayoutBoard,sessions:readonly Row[]):HTMLElement|null=>{const n=b.hooks?sessions.filter(s=>s.locked&&!s.context).length:0;return n?lockMark(b.legend,n):null;};
 export function dayNumbers(b:LayoutBoard,sessions:readonly Row[]):DayNumbers{
-  const facts=factsOf(b),t=facts.tally(sessions);return {fix:facts.toFix(sessions),have:t.have,need:t.need,short:t.short,over:!t.short&&t.over,pct:t.pct,sessions:sessions.length,old:t.old};
+  const facts=factsOf(b),t=facts.tally(sessions),checks=checksShown(b),planning=planningShown(b);
+  return {fix:checks?facts.toFix(sessions):0,have:t.have,need:planning?t.need:0,short:planning&&t.short,over:planning&&!t.short&&t.over,pct:planning?t.pct:0,sessions:sessions.length,old:t.old};
 }
 export function dayHead(b:LayoutBoard,day:string,n:DayNumbers|null,o:{narrow?:boolean}={}):HTMLElement[]{
-  const bar=n&&n.need&&b.heads.count?el('span',{class:'wl-bar'+(n.short?' short':n.over?' over':''),'aria-hidden':'true'},el('span',{})):null;
+  const checks=checksShown(b),planning=planningShown(b);
+  const bar=planning&&n&&n.need&&b.heads.count&&(!n.old||n.short)?el('span',{class:'wl-bar'+(n.short?' short':n.over?' over':''),'aria-hidden':'true'},el('span',{})):null;
   if(bar)(bar.firstChild as HTMLElement).style.setProperty('width',n!.pct+'%');
   // A narrow column has no room for them beside the date: what is to fix and the clock stand before how full it is, in full.
-  const marks=[n&&b.heads.trouble?fixCount(b.legend,n.fix):null,n?waitOf(b,n.old):null];
+  const marks=[checks&&n&&b.heads.trouble?fixCount(b.legend,n.fix):null,n?waitOf(b,n.old):null];
   return [el('span',{class:'wl-dh-top'},el('b',{},weekdayName(day)),el('span',{class:'wl-dh-no'},dayNumber(day)),...(o.narrow?[]:marks)),
-    el('span',{class:'wl-dh-row'},...(o.narrow?marks:[]),bar,n&&n.need&&b.heads.count?el('span',{class:'wl-dh-fill'},`${n.have}/${n.need}`):null,el('span',{class:'grow'}),
+    el('span',{class:'wl-dh-row'},...(o.narrow?marks:[]),bar,planning&&n&&n.need&&b.heads.count?el('span',{class:'wl-dh-fill'},`${n.have}/${n.need}`):null,el('span',{class:'grow'}),
       o.narrow?null:dayCount(b.legend,'away',b.heads.away?b.away?.(day)||0:0),o.narrow?null:dayCount(b.legend,'wish',b.heads.wish?b.wishes?.(day)||0:0))];
 }
-export const dayHeadWords=(b:LayoutBoard,day:string,n:DayNumbers|null)=>[formatDate(day,b.zone),day===b.today?'today':'',outsideWords(b.data,day),n?plural(n.sessions,'session'):'',n?.need?`${n.have} of ${n.need} places filled`:'',n?.fix?`${n.fix} to fix`:'',n?waitWords(b,n.old):''].filter(Boolean).join(', ');
+export const dayHeadWords=(b:LayoutBoard,day:string,n:DayNumbers|null)=>{const checks=checksShown(b),planning=planningShown(b);return [formatDate(day,b.zone),day===b.today?'today':'',outsideWords(b.data,day),n?plural(n.sessions,'session'):'',planning&&n?.need?`${n.have} of ${n.need} places filled`:'',checks&&n?.fix?`${n.fix} to fix`:'',n?waitWords(b,n.old):''].filter(Boolean).join(', ');};
 /** A day's button, named by the weekday and number it shows: "Sun 27 Sep 2026, …", or "Tue 13, 1, 0/1: 13 Oct 2026, …". */
 export const nameDayHead=<E extends HTMLElement>(b:LayoutBoard,button:E,day:string,n:DayNumbers|null):E=>{const words=dayHeadWords(b,day,n);
   return nameByShown(button,words,{parts:2,words:`${weekdayName(day)} ${words}`});};

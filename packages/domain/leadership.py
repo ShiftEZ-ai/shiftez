@@ -1,14 +1,19 @@
 """One dated interpretation of the named leader role, including frozen legacy inputs."""
+from dataclasses import dataclass
 from datetime import date
+from functools import partial
 import json
 
-from .conditions import (EvaluationSnapshot, _session_answer, absolute_values, active_rules, change_points,
-                         reported_rule_id, safety_scope_inputs, scope_matches_throughout, scope_segments, setup_excludes)
+from .conditions import (FLAT_ONE, TAG_FIELDS, EvaluationSnapshot, _session_answer, absolute_values, active_rules,
+                         change_points, flat_scope_values, reported_rule_id, safety_scope_inputs,
+                         scope_matches_throughout, scope_segments, setup_excludes, tag_scope)
 from .staffing_selection import first_tier
 from .time import aware, local_midnight
+from packages.contracts.schemas import LEAD_FIELDS, SESSION_SCOPE_FIELDS
 from .participation import presence_intervals
 from .generation_scope import pooled_anchor
 from .recurrence import inactive
+from .rule_evaluator.catalogue import STAFFING_KINDS, evaluate_catalogue_pool
 
 
 LEAD_QUALIFICATION_MESSAGE = 'This team lead does not meet who may lead this duty'
@@ -507,12 +512,20 @@ def fills_lead_place(data, shift, participant, *, overlap_pairs=None):
 
 def available_lead(data, duty, participant, a, b, *, overlap_pairs=None):
     """Apply the canonical available-coverage population to one named attendee."""
-    from .validation import coverage_eligible, effective_type_definition
+    from .validation import booked_duty, coverage_eligible, effective_type_definition
     reason = participant.get('override_reason')
     if overlap_pairs is not None and (duty.get('id'), participant.get('person_id')) in overlap_pairs:
         reason = None
-    return coverage_eligible(data, duty, effective_type_definition(data, duty), participant['person_id'], a, b,
+    booked = booked_duty(duty, participant)
+    return coverage_eligible(data, booked, effective_type_definition(data, duty), participant['person_id'], a, b,
                              override_reason=reason)
+
+
+def _present_throughout(participant, a, b):
+    try:
+        return any(lo <= a and b <= hi for lo, hi in presence_intervals(participant))
+    except ValueError:
+        return False
 
 
 def shared_lead_countable(data, duty, participant, requirement, a, b, *, overlap_pairs=None):
@@ -523,11 +536,7 @@ def shared_lead_countable(data, duty, participant, requirement, a, b, *, overlap
     leaves factual named-lead counting for maximum limits to its callers.
     """
     a, b = aware(a), aware(b)
-    try:
-        present = any(lo <= a and b <= hi for lo, hi in presence_intervals(participant))
-    except ValueError:
-        return False
-    if not present:
+    if not _present_throughout(participant, a, b):
         return False
     if not available_lead(data, duty, participant, a, b, overlap_pairs=overlap_pairs):
         return False
@@ -536,26 +545,40 @@ def shared_lead_countable(data, duty, participant, requirement, a, b, *, overlap
     return requirement.get('continuity') != 'whole_duty' or covers_required(data, participant, duty)
 
 
-def _candidate_groups(data, shift, requirement, candidates, a, b, *, overlap_pairs=None):
+def tier_windows(data, shift, requirement, a, b):
+    """A whole-duty tier must hold across every active interval of this line."""
+    if requirement['continuity'] != 'whole_duty':
+        return [(a, b)]
+    key = requirement_key(requirement)
+    return [(r['start'], r['end']) for r in requirements(data, shift, shift['start'], shift['end'])
+            if requirement_key(r) == key]
+
+
+def available_throughout(data, shift, participant, windows, *, overlap_pairs):
+    """Check one booking against every window of the same lead requirement."""
+    return all(available_lead(data, shift, participant, lo, hi, overlap_pairs=overlap_pairs)
+               for lo, hi in windows)
+
+
+def _candidate_groups(data, shift, requirement, candidates, a, b, *, overlap_pairs=None, tiers_only=False):
     """Partition qualified candidates by their first matching group, in rule order."""
     order = requirement.get('selection_order', ())
     if not order:
         return []
-    windows = [(a, b)]
-    overlap_pairs = _double_booked(data) if overlap_pairs is None else overlap_pairs
-    if requirement['continuity'] == 'whole_duty':
-        key = requirement_key(requirement)
-        windows = [(r['start'], r['end']) for r in requirements(data, shift, shift['start'], shift['end'])
-                   if requirement_key(r) == key]
-        if not windows:
-            return [set() for _ in order]
-        participants = {p['person_id']: p for p in shift.get('participants', ())}
-        candidates = [pid for pid in candidates if all(
-            available_lead(data, shift, participants.get(pid) or {'person_id': pid}, lo, hi,
-                           overlap_pairs=overlap_pairs)
-            for lo, hi in windows)]
+    windows = tier_windows(data, shift, requirement, a, b)
+    if not windows:
+        return [set() for _ in order]
+    if requirement['continuity'] == 'whole_duty' and not tiers_only:
+        overlap_pairs = _double_booked(data) if overlap_pairs is None else overlap_pairs
+        bookings = {p['person_id']: p for p in shift.get('participants', ())}
+        candidates = [pid for pid in candidates if available_throughout(
+            data, shift, bookings.get(pid) or {'person_id': pid, 'overtime': shift.get('overtime')},
+            windows, overlap_pairs=overlap_pairs)]
     scope_data = safety_scope_inputs(data, requirement)
-    scopes = [{'conditions': conditions} for conditions in order]
+    # ``selection_order`` is authored with canonical tag IDs.  Person facts keep
+    # display names for catalogue compatibility, so resolve each tier through the
+    # shared tag map before evaluating it.
+    scopes = [tag_scope(safety_scope_inputs(data, requirement), {'conditions': conditions}) for conditions in order]
     groups = [set() for _ in scopes]
     for pid in candidates:
         index = first_tier(scopes, lambda scope: all(
@@ -563,6 +586,470 @@ def _candidate_groups(data, shift, requirement, candidates, a, b, *, overlap_pai
         if index >= 0:
             groups[index].add(pid)
     return groups
+
+
+def ordered_candidate_pool(data, shift, requirements_, candidates, a, b, *, overlap_pairs=None):
+    """Return the people admitted by every ordered lead requirement's tier union.
+
+    CP-SAT and the rota validator both use ``_candidate_groups``.  Each ordered
+    requirement admits the union of its own tiers, and simultaneous ordered
+    requirements intersect so a candidate must belong to at least one tier of
+    every applicable requirement.
+    """
+    ordered = [requirement for requirement in requirements_ if requirement.get('selection_order')]
+    pool = set(candidates)
+    if not ordered or not pool:
+        return pool
+    for requirement in ordered:
+        groups = _candidate_groups(data, shift, requirement, pool, a, b, overlap_pairs=overlap_pairs)
+        req_pool = set().union(*groups) if groups else set()
+        pool &= req_pool
+        if not pool:
+            break
+    return pool
+
+
+_STAFFING_SCALARS = {**FLAT_ONE, 'service_ids': 'service_id', 'person_ids': 'person_id'}
+_SETUP_FIELDS = ('service_ids', 'assignment_type_ids', 'location_ids')
+_MAX_DNF_BRANCHES = 64
+
+
+@dataclass(frozen=True, slots=True)
+class _SetupBranch:
+    svc_any: tuple[frozenset[str], ...] = ()
+    svc_all: frozenset[str] = frozenset()
+    svc_none: frozenset[str] = frozenset()
+    type_allowed: frozenset[str] | None = None
+    type_none: frozenset[str] = frozenset()
+    loc_any: tuple[frozenset[str], ...] = ()
+    loc_all: frozenset[str] = frozenset()
+    loc_none: frozenset[str] = frozenset()
+
+    @property
+    def constrained(self) -> bool:
+        return bool(self.svc_any or self.svc_all or self.svc_none
+                    or self.type_allowed is not None or self.type_none
+                    or self.loc_any or self.loc_all or self.loc_none)
+
+
+def _normalize_scope_tree(scope):
+    if not scope:
+        return None
+    leaves = []
+    for many in _SETUP_FIELDS:
+        vals = flat_scope_values(scope, many, _STAFFING_SCALARS[many])
+        if vals:
+            leaves.append({'field': many, 'op': 'any', 'values': list(vals)})
+    cond = scope.get('conditions')
+    if isinstance(cond, list):
+        if cond:
+            leaves.append({'match': 'all', 'conditions': cond})
+    elif isinstance(cond, dict) and cond.get('conditions'):
+        leaves.append(cond)
+    if not leaves:
+        return None
+    return leaves[0] if len(leaves) == 1 else {'match': 'all', 'conditions': leaves}
+
+
+def _leaf_setup_values(node):
+    vals = absolute_values(node)
+    if vals is not None:
+        return tuple(vals)
+    if node.get('value') is not None and not isinstance(node['value'], dict):
+        raw = node['value']
+        return tuple(raw) if isinstance(raw, (list, tuple, set)) else (raw,)
+    return None
+
+
+def _setup_dnf(node):
+    """Project a scope tree onto duty-setup fields in DNF, preserving match:'any' disjunctions."""
+    if not node:
+        return [[]]
+    if 'conditions' not in node:
+        field = node.get('field')
+        if field not in _SETUP_FIELDS:
+            return [[]]
+        op = {'is': 'any', 'is_not': 'none'}.get(node.get('op', 'any'), node.get('op', 'any'))
+        if op not in {'any', 'all', 'none'}:
+            return [[]]
+        values = _leaf_setup_values(node)
+        if values == () and op != 'none':
+            # An empty tag expanded by all/each cannot witness a duty.
+            return []
+        if not values:
+            return [[]]
+        return [[(field, op, frozenset(values))]]
+    children = node.get('conditions') or ()
+    if not children:
+        return [[]]
+    if node.get('match', 'all') == 'any':
+        out = []
+        for child in children:
+            sub = _setup_dnf(child)
+            if sub == [[]]:
+                return [[]]
+            out.extend(sub)
+            if len(out) > _MAX_DNF_BRANCHES:
+                return [[]]
+        return out
+    out = [[]]
+    for child in children:
+        sub = _setup_dnf(child)
+        if not sub:
+            return []
+        if sub == [[]]:
+            continue
+        combined = [left + right for left in out for right in sub]
+        if len(combined) > _MAX_DNF_BRANCHES:
+            return [[]]
+        out = combined
+    return out
+
+
+def _compile_setup_branches(scope):
+    tree = _normalize_scope_tree(scope)
+    if tree is None:
+        return (_SetupBranch(),)
+    compiled = []
+    for leaves in _setup_dnf(tree):
+        svc_any, svc_all, svc_none = [], set(), set()
+        type_allowed, type_none = None, set()
+        loc_any, loc_all, loc_none = [], set(), set()
+        impossible = False
+        for field, op, values in leaves:
+            if field == 'service_ids':
+                if op == 'any':
+                    svc_any.append(values)
+                elif op == 'all':
+                    svc_all.update(values)
+                else:
+                    svc_none.update(values)
+            elif field == 'assignment_type_ids':
+                if op == 'any':
+                    type_allowed = values if type_allowed is None else (type_allowed & values)
+                elif op == 'all':
+                    if len(values) > 1:
+                        impossible = True
+                        break
+                    type_allowed = values if type_allowed is None else (type_allowed & values)
+                else:
+                    type_none.update(values)
+            else:
+                if op == 'any':
+                    loc_any.append(values)
+                elif op == 'all':
+                    loc_all.update(values)
+                else:
+                    loc_none.update(values)
+        if impossible:
+            continue
+        if svc_all & svc_none or any(not (group - svc_none) for group in svc_any):
+            continue
+        if type_allowed is not None:
+            type_allowed = type_allowed - type_none
+            if not type_allowed:
+                continue
+        compiled.append(_SetupBranch(
+            svc_any=tuple(dict.fromkeys(svc_any)),
+            svc_all=frozenset(svc_all),
+            svc_none=frozenset(svc_none),
+            type_allowed=type_allowed,
+            type_none=frozenset(type_none),
+            loc_any=tuple(dict.fromkeys(loc_any)),
+            loc_all=frozenset(loc_all),
+            loc_none=frozenset(loc_none),
+        ))
+    return tuple(dict.fromkeys(compiled))
+
+
+def _selection_order_for(*, rule=None, line=None, selection_order=None):
+    if selection_order is not None:
+        return tuple(selection_order)
+    if isinstance(rule, dict) and rule.get('selection_order') is not None:
+        return tuple(rule.get('selection_order') or ())
+    if rule is None and line is None:
+        return ()
+    from .rule_lines import _settings
+    settings = _settings(rule or {}, line or {})
+    for kind in STAFFING_KINDS:
+        configured = settings.get(kind)
+        if configured is not None and configured.get('selection_order'):
+            return tuple(configured['selection_order'])
+    return ()
+
+
+def _tagged_staffing_scope(data, scope):
+    """Undo scalar shortcuts for tags flattened by scope_of before the warning projection."""
+    if not scope or not data.get('tags'):
+        return scope
+    scope = dict(scope)
+    for many, single in _STAFFING_SCALARS.items():
+        if many in TAG_FIELDS and not scope.get(many) and scope.get(single) in data['tags']:
+            scope[many] = [scope.pop(single)]
+    if isinstance(scope.get('conditions'), list):
+        scope['conditions'] = {'match': 'all', 'conditions': scope['conditions']}
+    return tag_scope(data, scope)
+
+
+def _setup_change_points(data, branches, a, b, zone):
+    points = set()
+    def add_dates(rows):
+        for row in rows:
+            if not row:
+                continue
+            for field in ('starts_on', 'ends_on'):
+                if row.get(field):
+                    point = local_midnight(str(row[field]), zone)
+                    if a < point < b:
+                        points.add(point)
+    types_map = data.get('types') or {}
+    services_map = data.get('services') or {}
+    locations_map = data.get('locations') or {}
+    # A line that names no duty type is still answered by the department's duty types on each day.
+    if any(br.constrained for br in branches):
+        add_dates(types_map.values())
+    if any(br.svc_any or br.svc_all for br in branches):
+        add_dates(services_map.values())
+    if any(br.loc_any or br.loc_all or br.loc_none for br in branches):
+        add_dates(locations_map.values())
+    return points
+
+
+def _branch_environment(data, branch, lo, hi, zone):
+    """The duties a branch can mean in [lo, hi): (duty type, definition, location) choices, or None when there are none.
+
+    A branch without a duty type means every valid duty type. A snapshot without duty types has one untyped choice,
+    which can prove clinic permission only."""
+    from .validation import _programme_key, ancestor_ids, eligibility_mode, valid_dates
+
+    if not branch.constrained:
+        return ()
+
+    matching_lids = None
+    if branch.loc_any or branch.loc_all or branch.loc_none:
+        if 'locations' in data:
+            locations = data.get('locations') or {}
+            matching_lids = []
+            for lid, loc in locations.items():
+                if not valid_dates(loc, lo, hi, zone):
+                    continue
+                anc = set(ancestor_ids(data, lid))
+                if (branch.loc_all <= anc
+                        and all(bool(anc & group) for group in branch.loc_any)
+                        and not (anc & branch.loc_none)):
+                    matching_lids.append(lid)
+            if not matching_lids:
+                return None
+        elif branch.loc_all & branch.loc_none or any(not (group - branch.loc_none) for group in branch.loc_any):
+            return None
+
+    types_map = data.get('types') or {}
+    if not types_map and branch.type_allowed is None:
+        return ((None, {}, matching_lids[0] if matching_lids else None),)
+    type_ids = branch.type_allowed if branch.type_allowed is not None else frozenset(types_map) - branch.type_none
+    # Duty types that `qualified` cannot tell apart give everyone the same answer, so one of them is enough.
+    candidate_types = {}
+    grants = data.get('rotation_type_service_grants') or ()
+    locations = data.get('locations') or {}
+    for tid in sorted(type_ids):
+        type_row = types_map.get(tid)
+        if not type_row or not valid_dates(type_row, lo, hi, zone):
+            continue
+        definition = type_row.get('definition') or {}
+        witness_lid = None
+        if matching_lids is not None:
+            allowed_loc_types = definition.get('allowed_location_type_ids') or ()
+            if allowed_loc_types:
+                compat = [lid for lid in matching_lids
+                          if (locations.get(lid) or {}).get('location_type_id') in allowed_loc_types]
+                if not compat:
+                    continue
+                witness_lid = compat[0]
+            else:
+                witness_lid = matching_lids[0]
+        alike = (type_row.get('department_id'), tuple(definition.get('allowed_category_ids') or ()),
+                 *_programme_key(definition, {}), eligibility_mode({}, definition),
+                 frozenset(n for n, grant in enumerate(grants) if tid in (grant.get('duty_type_ids') or ())))
+        candidate_types.setdefault(alike, (tid, definition, witness_lid))
+    return tuple(candidate_types.values()) or None
+
+
+def _permitted_clinics(data, pid, branch, lo, hi, zone):
+    """The clinics of a branch this person may hold one by one, and their shared-duty clinic sets inside the branch.
+
+    Both are generous: duty mode, duty type, programme and rotation scope are left to the canonical check."""
+    from .validation import person_rows, valid_dates
+
+    services = data.get('services') or {}
+
+    def open_clinic(sid):
+        return sid not in services or valid_dates(services[sid], lo, hi, zone)
+
+    singles, shared = set(), set()
+    for row in person_rows(data, 'eligibilities', pid):
+        if not valid_dates(row, lo, hi, zone):
+            continue
+        if row.get('scope_service_ids'):
+            shared.add(frozenset(row['scope_service_ids']))
+        elif row.get('service_id') is not None:
+            singles.add(row['service_id'])
+    grants = data.get('rotation_type_service_grants') or ()
+    if grants:
+        held = {row.get('rotation_type_id') for row in person_rows(data, 'rotations', pid)}
+        singles.update(grant['service_id'] for grant in grants
+                       if grant.get('service_id') and grant.get('rotation_type_id') in held)
+    wanted = branch.svc_all.union(*branch.svc_any) - branch.svc_none
+    return ({sid for sid in singles & wanted if open_clinic(sid)},
+            sorted((clinics for clinics in shared
+                    if branch.svc_all <= clinics and not clinics & branch.svc_none
+                    and all(clinics & group for group in branch.svc_any)
+                    and all(map(open_clinic, clinics))), key=sorted))
+
+
+def _holds_a_clinic_set(passes, branch, singles, shared):
+    """Whether `passes` accepts some clinic set of the branch.
+
+    A set passes the canonical check when a shared permission names exactly that set, or when every clinic in it
+    passes alone. So the person's own shared sets, and one passing clinic for each clinic condition, are all the
+    sets worth asking about: no combination of clinics is searched."""
+    alone = {}
+
+    def passes_alone(sid):
+        if sid not in alone:
+            alone[sid] = sid in singles and passes((sid,))
+        return alone[sid]
+
+    chosen = set(branch.svc_all) if all(passes_alone(sid) for sid in sorted(branch.svc_all)) else None
+    for group in branch.svc_any if chosen is not None else ():
+        if chosen & group:
+            continue
+        found = next((sid for sid in sorted(group & singles) if passes_alone(sid)), None)
+        if found is None:
+            chosen = None
+            break
+        chosen.add(found)
+    if chosen is not None and (len(chosen) == 1 or passes(chosen)):
+        return True
+    return any(passes(clinics) for clinics in shared)
+
+
+def _person_matches_branch(data, pid, branch, env, lo, hi, zone, *, check_types=True):
+    """Whether some duty inside the branch is one this person qualifies for (`check_types=False`: has the clinics for)."""
+    from .validation import has_eligibility_for_shift, qualified
+
+    if env is None:
+        return False
+    if not branch.constrained:
+        return True
+    names_clinics = bool(branch.svc_all or branch.svc_any)
+    singles, shared = _permitted_clinics(data, pid, branch, lo, hi, zone) if names_clinics else ((), ())
+    if names_clinics and not singles and not shared:
+        return False
+
+    def passes(choice, clinics):
+        tid, definition, witness_lid = choice
+        check = qualified if check_types and tid is not None else has_eligibility_for_shift
+        return check(data, pid, {'assignment_type_id': tid, 'service_ids': sorted(clinics),
+                                 'location_id': witness_lid, 'start': lo, 'end': hi}, definition, lo, hi)
+
+    # Rank, membership and programme do not depend on the clinic: one question settles them for each duty type.
+    return any(passes(choice, ()) and (not names_clinics or _holds_a_clinic_set(
+        partial(passes, choice), branch, singles, shared)) for choice in env)
+
+
+def catalogue_staffing_pool(data, candidates, scope, a, b, *, line=None, rule=None, selection_order=None, explain=False):
+    """Bound a catalogue line's person reach by facts the duty-side solver reads.
+
+    Return a new set, or the complete funnel with explain=True. Evaluates over change-point segments of ``[a, b)``
+    (clipped to ``line`` dates when given), preserving ``match: 'any'``
+    disjunctions, ``op: 'any'`` vs ``op: 'all'`` service semantics, location
+    descendants, duty-type qualification, and rule/line ``selection_order``.
+    """
+    result = evaluate_catalogue_pool(data, candidates, scope, a, b, line=line, rule=rule,
+                                     selection_order=selection_order)
+    return result if explain else set(result.eligible_person_ids)
+
+
+def staffing_pool_funnel(data, candidates, scope, a, b, *, available=(), tier_people=None,
+                         shift=None, qualified_people=None, category_scopes=None):
+    """Return the per-stage candidate sets for a lead pool explanation."""
+    from .rule_map import person_side_scope
+    from .validation import effective_type_definition, has_eligibility_for_shift, person_rows, qualified, valid_dates
+
+    zone = data['organisation']['timezone']
+    a, b = aware(a), aware(b)
+    candidates = set(candidates)
+
+    def _person_scope(raw):
+        raw = raw or {}
+        if isinstance(raw.get('conditions'), list):
+            raw = {**raw, 'conditions': {'match': 'all', 'conditions': raw['conditions']}}
+        return person_side_scope(raw)
+
+    raw_scopes = list(category_scopes) if category_scopes else [scope or {}]
+    person_scopes = [ps for ps in (_person_scope(sc) for sc in raw_scopes) if ps]
+    if person_scopes:
+        category_people = {
+            pid for pid in candidates
+            if all(scope_matches_throughout(data, p_scope, pid, shift, a, b) for p_scope in person_scopes)
+        }
+    else:
+        category_people = set(candidates)
+
+    if shift is not None:
+        shift_services = tuple(shift.get('service_ids') or ())
+        if shift_services:
+            service_people = {
+                pid for pid in category_people
+                if has_eligibility_for_shift(data, pid, shift, effective_type_definition(data, shift), a, b)
+            }
+        else:
+            service_people = set(category_people)
+        if qualified_people is not None:
+            duty_people = service_people & set(qualified_people)
+        elif shift.get('assignment_type_id'):
+            type_row = (data.get('types') or {}).get(shift['assignment_type_id'])
+            if type_row:
+                definition = type_row.get('definition') or effective_type_definition(data, shift)
+                duty_people = {pid for pid in service_people if qualified(data, pid, shift, definition, a, b)}
+            else:
+                duty_people = set()
+        else:
+            duty_people = set(service_people)
+    else:
+        branches = _compile_setup_branches(scope)
+        if not branches:
+            service_people, duty_people = set(), set()
+        else:
+            envs = [_branch_environment(data, br, a, b, zone) for br in branches]
+            service_people = {
+                pid for pid in category_people
+                if any(_person_matches_branch(data, pid, br, env, a, b, zone, check_types=False)
+                       for br, env in zip(branches, envs, strict=True))
+            }
+            duty_people = {
+                pid for pid in service_people
+                if any(_person_matches_branch(data, pid, br, env, a, b, zone, check_types=True)
+                       for br, env in zip(branches, envs, strict=True))
+            }
+
+    tier_set = (set(tier_people) & duty_people) if tier_people is not None else set(duty_people)
+    return {
+        'category': category_people,
+        'service_eligibility': service_people,
+        'duty_type': duty_people,
+        'tier': tier_set,
+        'availability': set(available),
+    }
+
+
+def staffing_pool_breakdown(data, candidates, scope, a, b, *, available=(), tier_people=None,
+                            shift=None, qualified_people=None, category_scopes=None):
+    """Privacy-safe aggregate funnel counts for a lead pool explanation."""
+    funnel = staffing_pool_funnel(
+        data, candidates, scope, a, b, available=available, tier_people=tier_people,
+        shift=shift, qualified_people=qualified_people, category_scopes=category_scopes)
+    return {stage: len(people) for stage, people in funnel.items()}
 
 
 def first_eligible_group(groups):
@@ -576,13 +1063,14 @@ def _eligible_leads(data, shift, available, a, b, *, whole):
             and (not whole or covers_required(data, p, shift))}
 
 
-def lead_order(data, shift, a, b, available, lead, *, overlap_pairs=None):
+def lead_order(data, shift, a, b, available, lead, *, overlap_pairs=None, tiers_only=False):
     """Use the duty's combined continuity to group eligible attendees for every ordered line."""
     ordered = [r for r in (lead or {}).get('_requirements', ()) if r.get('selection_order')]
     if not ordered:
         return set(), []
     pool = _eligible_leads(data, shift, available, a, b, whole=lead['continuity'] == 'whole_duty')
-    return pool, [(r, _candidate_groups(data, shift, r, pool, a, b, overlap_pairs=overlap_pairs)) for r in ordered]
+    return pool, [(r, _candidate_groups(data, shift, r, pool, a, b, overlap_pairs=overlap_pairs,
+                                        tiers_only=tiers_only)) for r in ordered]
 
 
 def lead_order_boundaries(data, shift, *, boundary_inputs=None):
@@ -593,7 +1081,27 @@ def lead_order_boundaries(data, shift, *, boundary_inputs=None):
     return tuple(sorted(coverage_boundaries(data, shift, shift['start'], shift['end'], inputs=boundary_inputs)))
 
 
-def _duty_lead_order(data, shift, boundaries):
+def _ordered_nominees(data, shift, a, b, pool, participants):
+    """Check expired bookings against the order without admitting them to any tier.
+
+    Absence alone removes coverage, but does not invalidate a qualified lead mark.
+    """
+    from .validation import booked_duty, effective_type_definition, qualified as duty_qualified
+    nominees = set()
+    definition = None
+    for person in participants:
+        pid = person['person_id']
+        if pid in pool:
+            nominees.add(pid)
+        elif _present_throughout(person, a, b):
+            if definition is None:
+                definition = effective_type_definition(data, shift)
+            if not duty_qualified(data, pid, booked_duty(shift, person), definition, a, b):
+                nominees.add(pid)
+    return nominees
+
+
+def _duty_lead_order(data, shift, boundaries, *, check_nominations=False):
     from .validation import rule_coverage_people
     for a, b in zip(boundaries, boundaries[1:]):
         lead = summary(data, shift, a, b)
@@ -601,6 +1109,9 @@ def _duty_lead_order(data, shift, boundaries):
         pool, orders = lead_order(data, shift, a, b,
                                   rule_coverage_people(data, shift, a, b, overlap_pairs=overlap_pairs), lead,
                                   overlap_pairs=overlap_pairs)
+        # Candidate comparisons can contain placeholders whose booking mode is undecided.
+        if orders and check_nominations:
+            pool = _ordered_nominees(data, shift, a, b, pool, shift['participants'])
         for requirement, groups in orders:
             yield a, b, requirement, pool, groups
 
@@ -624,9 +1135,9 @@ def ordered_group_memberships(data, shift):
 
 
 def outside_selected_group(data, shift, *, boundary_inputs):
-    """Eligible people whose lead flag would violate an ordered line on at least one interval."""
+    """People whose lead flag would violate an ordered line on at least one interval."""
     boundaries = lead_order_boundaries(data, shift, boundary_inputs=boundary_inputs)
-    return {pid for _, _, _, pool, groups in _duty_lead_order(data, shift, boundaries)
+    return {pid for _, _, _, pool, groups in _duty_lead_order(data, shift, boundaries, check_nominations=True)
             for pid in pool - first_eligible_group(groups)}
 
 
@@ -640,11 +1151,11 @@ def mark_qualified(data, shift, participant, *, outside=None):
     """
     if not participant.get('team_lead'):
         return False
-    from .validation import coverage_boundary_inputs, effective_type_definition, qualified as duty_qualified
+    from .validation import booked_duty, coverage_boundary_inputs, effective_type_definition, qualified as duty_qualified
     pid = participant['person_id']
     a, b = aware(participant['start']), aware(participant['end'])
     definition = effective_type_definition(data, shift)
-    if not duty_qualified(data, pid, shift, definition, a, b):
+    if not duty_qualified(data, pid, booked_duty(shift, participant), definition, a, b):
         return False
     rules = requirements(data, shift, a, b)
     if not rules:
@@ -825,23 +1336,26 @@ def lead_order_message(detail):
 
 
 def proposed_order_failures(data, shift, boundaries):
-    """Group-order refusals for attendees eligible to be considered on each interval."""
+    """Group-order refusals for proposed nominations on each interval."""
     failures = {}
-    for a, b, requirement, pool, groups in _duty_lead_order(data, shift, boundaries):
+    for a, b, requirement, pool, groups in _duty_lead_order(data, shift, boundaries, check_nominations=True):
         for pid in pool - first_eligible_group(groups):
             detail = order_exclusion_detail(data, requirement, groups, pid)
             failures.setdefault(pid, []).append(
-                _failure('LEAD_NOT_QUALIFIED', lead_order_message(detail), a, b, [requirement], extra=detail))
+                _failure('LEAD_NOT_QUALIFIED', lead_order_message(detail), a, b, [requirement],  # noqa: E501
+                         extra={**detail, 'reason_code': 'LEAD_ORDER'}))
     return failures
 
 
-def nomination_failures(data, shift, participant, *, boundaries, existing_order=None, member=True):
+def nomination_failures(data, shift, participant, *, boundaries, existing_order=None, member=True,  # noqa: E501
+                        interval=None, requirement=None, overlap_pairs=None):
     """Explain whether an attendee can lead. A new attendee contributes only their own cuts."""
     from .validation import (INELIGIBLE_DUTY_MESSAGE, applicable_restriction_intervals, attendance_blockers,
-                             blocking_restrictions, effective_type_definition, exception_for,
-                             participation_coverage_boundaries)
+                             blocking_restrictions, booked_duty, effective_type_definition, exception_for,
+                             participation_coverage_boundaries, available_for_coverage)
     pid = participant['person_id']
-    a, b = aware(participant['start']), aware(participant['end'])
+    a, b = (aware(interval[0]), aware(interval[1])) if interval else (
+        aware(participant['start']), aware(participant['end']))
     if not member:
         return [_failure('NOT_ELIGIBLE', INELIGIBLE_DUTY_MESSAGE, a, b)]
     rows = segments(data, shift, a, b, people=[pid])
@@ -849,7 +1363,18 @@ def nomination_failures(data, shift, participant, *, boundaries, existing_order=
         return [_failure('LEAD_NOT_ENABLED', 'This duty has no team lead at that time', a, b)]
     definition = effective_type_definition(data, shift)
     failures = []
-    for code, message, lo, hi in attendance_blockers(data, shift, definition, pid, a, b):
+    # An unbooked nominee may have only a proposed duty mode. Carry it into the order trial too.
+    if 'overtime' not in participant and shift.get('overtime') and not any(
+            p['person_id'] == pid for p in shift['participants']):
+        participant = {**participant, 'overtime': True}
+    blockers = attendance_blockers(data, booked_duty(shift, participant), definition, pid, a, b)
+    override_reason = participant.get('override_reason')
+    if overlap_pairs is not None and (shift.get('id'), pid) in overlap_pairs:
+        override_reason = None
+    if override_reason and available_for_coverage(data, pid, a, b, override_reason=override_reason):  # noqa: E501
+        blockers = [(code, message, lo, hi) for code, message, lo, hi in blockers
+                    if code not in {'UNAVAILABLE', 'EXTERNAL_ROTATION'}]
+    for code, message, lo, hi in blockers:
         failures.append(_failure(code, message, lo, hi))
         if code == 'NOT_ELIGIBLE':
             return failures
@@ -858,13 +1383,17 @@ def nomination_failures(data, shift, participant, *, boundaries, existing_order=
                         for lo, hi in applicable_restriction_intervals(data, policy, pid, shift, a, b)
                         if not exception_for(data, policy, pid, lo, hi))
     for lo, hi, rules in rows:
-        failed = [r for r in rules if not matches(data, pid, shift, r, lo, hi)]
+        failed = [r for r in rules
+                  if (requirement is None or requirement_key(r) == requirement_key(requirement))  # noqa: E501
+                  and not matches(data, pid, shift, r, lo, hi)]
         if failed:
             failures.append(_failure('LEAD_NOT_QUALIFIED', LEAD_QUALIFICATION_MESSAGE, lo, hi, failed))
-    if not covers_required(data, participant, shift):
+    if (requirement is None or requirement.get('continuity') == 'whole_duty') and not covers_required(data, participant, shift):  # noqa: E501
         whole = [r for r in requirements(data, shift, shift['start'], shift['end'])
-                 if r['continuity'] == 'whole_duty']
-        failures.append(_failure('LEAD_NOT_QUALIFIED', LEAD_CONTINUITY_MESSAGE, a, b, whole))
+                 if r['continuity'] == 'whole_duty'
+                 and (requirement is None or requirement_key(r) == requirement_key(requirement))]  # noqa: E501
+        failures.append(_failure('LEAD_NOT_QUALIFIED', LEAD_CONTINUITY_MESSAGE, a, b, whole,  # noqa: E501
+                                 extra={'reason_code': 'LEAD_CONTINUITY'}))
     if failures or not boundaries:
         return failures
     if existing_order is None:
@@ -872,7 +1401,209 @@ def nomination_failures(data, shift, participant, *, boundaries, existing_order=
         proposed = {**shift, 'participants': [*shift['participants'], participant]}
         points = sorted(set(boundaries) | extra) if extra else boundaries
         existing_order = proposed_order_failures(data, proposed, points)
-    return existing_order.get(pid, [])
+    order_failures = existing_order.get(pid, [])
+    if interval is not None:
+        order_failures = [row for row in order_failures
+                          if aware(row['start']) < b and a < aware(row['end'])]
+    if requirement is None:
+        return order_failures
+    return [row for row in order_failures if row.get('sources') == [source(requirement)]]
+
+
+_REJECTION_DIMENSIONS = {
+    # These are deliberately stable, privacy-safe categories.  Finding details carry
+    # counts only, never the person or record identifiers from the evidence rows.
+    'UNAVAILABLE': 'availability',
+    'EXTERNAL_ROTATION': 'rotation',
+    'RESTRICTION': 'restriction',
+    'RANK_NOT_ALLOWED': 'rank',
+    'MEMBERSHIP_MISSING': 'membership',
+    'ELIGIBILITY_MISSING': 'service_eligibility',
+    'PROGRAMME_MISSING': 'programme',
+    'CAPABILITY_NOT_GRANTED': 'capability',
+    'NOT_ELIGIBLE': 'eligibility',
+    'PERSON_INACTIVE': 'inactive',
+    'LEAD_NOT_QUALIFIED': 'lead_qualification',
+    'LEAD_CONTINUITY': 'continuity',
+    'LEAD_ORDER': 'priority_tier',
+    'MIN_REST': 'rest',
+    'TRAVEL_BUFFER': 'rest',
+    'TIME_OVERLAP': 'conflicting_duty',
+}
+
+
+def _lead_requirement_dimensions(requirement):
+    """Return configured, non-identifying dimensions behind a failed lead match."""
+    found = set()
+    source = requirement.get('legacy') or (requirement.get('policy') or {}).get('definition', {}).get('scope') or {}
+
+    def walk(node):
+        if not isinstance(node, dict):
+            return
+        field = node.get('field')
+        if field in {'capability_ids', 'capabilities'}:
+            found.add('capability')
+        elif field in {'category_ids', 'rank_ids', 'ranks'}:
+            found.add('rank')
+        elif field in {'eligible_service_ids'}:
+            found.add('service_eligibility')
+        elif field in {'programme_ids', 'programmes'}:
+            found.add('programme')
+        elif field == 'rotation_type_ids':
+            found.add('rotation')
+        for value in node.values():
+            if isinstance(value, dict):
+                walk(value)
+            elif isinstance(value, list):
+                for child in value:
+                    walk(child)
+
+    for key, dimension in (('capability_ids', 'capability'), ('category_ids', 'rank'),
+                           ('eligible_service_ids', 'service_eligibility'), ('programme_ids', 'programme'),
+                           ('rotation_type_ids', 'rotation')):
+        if source.get(key):
+            found.add(dimension)
+    walk(source)
+    return found
+
+
+_LEAD_DIMENSION_FIELDS = {
+    'capability_ids': 'capability', 'capabilities': 'capability',
+    'category_ids': 'rank', 'rank_ids': 'rank', 'ranks': 'rank',
+    'eligible_service_ids': 'service_eligibility',
+    'programme_ids': 'programme', 'programmes': 'programme',
+    'rotation_type_ids': 'rotation', 'cohort_ids': 'rotation', 'tags': 'membership',
+}
+
+
+def _failed_lead_dimensions_visit(data, shift, pid, a, b, node):
+    """Visit a lead condition tree without retaining a recursive closure."""
+    from .conditions import scope_matches_throughout
+
+    if not isinstance(node, dict):
+        return True, set()
+    if 'field' in node:
+        field = node.get('field')
+        dimension = _LEAD_DIMENSION_FIELDS.get(field)
+        if field in SESSION_SCOPE_FIELDS or field not in LEAD_FIELDS or not dimension:
+            return True, set()
+        matched = scope_matches_throughout(
+            data, {'conditions': {'match': 'all', 'conditions': [node]}}, pid, shift, a, b)
+        return matched, set() if matched else {dimension}
+    children = [_failed_lead_dimensions_visit(data, shift, pid, a, b, child)
+                for child in node.get('conditions', ())]
+    if not children:
+        return True, set()
+    if node.get('match') == 'any':
+        if any(matched for matched, _ in children):
+            return True, set()
+        return False, set().union(*(dims for _, dims in children))
+    return all(matched for matched, _ in children), set().union(
+        *(dims for matched, dims in children if not matched))
+
+
+def _failed_lead_dimensions(data, shift, pid, requirement, a, b):
+    """Return only person-level lead conditions that fail for this candidate."""
+    source_data = requirement.get('legacy') or (requirement.get('policy') or {}).get('definition', {}).get('scope') or {}
+    conditions = source_data.get('conditions')
+    found = set()
+    if isinstance(conditions, dict):
+        _, found = _failed_lead_dimensions_visit(data, shift, pid, a, b, conditions)
+    # Legacy lead lists use the same person fields but are stored beside the tree.
+    for field, dimension in _LEAD_DIMENSION_FIELDS.items():
+        values = source_data.get(field)
+        if values:
+            line = {'field': field, 'op': 'any', 'values': values}
+            if not scope_matches_throughout(data, {'conditions': {'match': 'all', 'conditions': [line]}},  # noqa: E501
+                                            pid, shift, a, b):
+                found.add(dimension)
+    return found
+
+
+def lead_rejection_diagnostics(data, shift, a, b, *, requirement=None, candidates=None,
+                              overlap_pairs=None, candidate_shifts=None):
+    """Aggregate the canonical session candidate failures without exposing identities.
+
+    The candidate rows are the same present attendees passed through ``rule_coverage_people``
+    by the checker and through ``lead_order`` by the solver.  ``nomination_failures`` and
+    interval-scoped qualification checks are consulted so a finding explains the eligibility
+    dimension that rejected a person while retaining no names, record IDs, or private notes.
+    """
+    if data.get('_skip_lead_diagnostics'):
+        return {}
+    from .validation import booked_duty, effective_type_definition, _cached_qualification_failures, rule_coverage_people
+
+    a, b = aware(a), aware(b)
+    rows = tuple(candidates if candidates is not None else shift.get('participants', ()))
+    if not rows:
+        return {'lead_candidate_count': 0, 'lead_rejected_candidate_count': 0,
+                'lead_rejection_dimensions': [], 'lead_tier_summary': []}
+
+    dimension_people = {}
+    rejected = set()
+    for participant in rows:
+        pid = participant.get('person_id')
+        if not pid:
+            continue
+        candidate_shift = (candidate_shifts or {}).get(pid, shift)
+        boundaries = lead_order_boundaries(data, candidate_shift)
+        order_failures = proposed_order_failures(data, candidate_shift, boundaries) if boundaries else {}  # noqa: E501
+        failures = nomination_failures(data, candidate_shift, participant, boundaries=boundaries,  # noqa: E501
+                                       existing_order=order_failures, interval=(a, b),
+                                       requirement=requirement, overlap_pairs=overlap_pairs)  # noqa: E501
+        failure_codes = {row.get('code') for row in failures if isinstance(row, dict)}
+        evidence_codes = ()
+        if 'NOT_ELIGIBLE' in failure_codes:
+            evidence_codes = tuple(row.get('code') for row in _cached_qualification_failures(
+                data, pid, booked_duty(candidate_shift, participant),
+                effective_type_definition(data, candidate_shift), a, b)
+                if isinstance(row, dict))
+        codes = failure_codes | set(evidence_codes)
+        dimensions = {_REJECTION_DIMENSIONS[code] for code in codes if code in _REJECTION_DIMENSIONS}
+        messages = {row.get('message', '') for row in failures if isinstance(row, dict)}
+        reason_codes = {row.get('reason_code') for row in failures if isinstance(row, dict)}  # noqa: E501
+        if LEAD_CONTINUITY_MESSAGE in messages or 'LEAD_CONTINUITY' in reason_codes:
+            dimensions.discard('lead_qualification')
+            dimensions.add('continuity')
+        if any(message.startswith(LEAD_ORDER_MESSAGE) for message in messages) or 'LEAD_ORDER' in reason_codes:  # noqa: E501
+            dimensions.discard('lead_qualification')
+            dimensions.add('priority_tier')
+        if LEAD_QUALIFICATION_MESSAGE in messages:
+            configured = _failed_lead_dimensions(data, candidate_shift, pid, requirement or {}, a, b)  # noqa: E501
+            if not configured:
+                configured = _lead_requirement_dimensions(requirement or {})
+            if configured:
+                dimensions.discard('lead_qualification')
+                dimensions.update(configured)
+        if 'NOT_ELIGIBLE' in failure_codes and set(evidence_codes) - {'NOT_ELIGIBLE'}:
+            dimensions.discard('eligibility')
+        if dimensions:
+            rejected.add(pid)
+            for dimension in dimensions:
+                dimension_people.setdefault(dimension, set()).add(pid)
+
+    dimensions = [{'code': code, 'count': len(people)}
+                  for code, people in sorted(dimension_people.items())]
+
+    # Tier counts use the exact eligible pool used for ordered lead assignment.  Labels are
+    # intentionally omitted because a configured tier may name a private person.
+    lead = summary(data, shift, a, b)
+    eligible = rule_coverage_people(data, shift, a, b, overlap_pairs=overlap_pairs)
+    _pool, orders = lead_order(data, shift, a, b, eligible, lead, overlap_pairs=overlap_pairs) if lead else (set(), [])
+    target_key = requirement_key(requirement) if requirement else None
+    tier_summary = []
+    for req, groups in orders:
+        if target_key is not None and requirement_key(req) != target_key:
+            continue
+        for index, group in enumerate(groups):
+            tier_summary.append({'tier': index + 1, 'candidate_count': len(group),
+                                 'selected': bool(group and group == first_eligible_group(groups))})
+        if tier_summary:
+            break
+    return {'lead_candidate_count': len(rows),
+            'lead_rejected_candidate_count': len(rejected),
+            'lead_rejection_dimensions': dimensions,
+            'lead_tier_summary': tier_summary}
 
 
 def has_rule(data, shift):
@@ -927,26 +1658,16 @@ def counts(data, shift, a, b, *, available=None, scheduled=None, overlap_pairs=N
                 if available is None else available)
     scheduled = [p for p in shift['participants'] if any(lo <= a and b <= hi for lo, hi in presence_intervals(p))] if scheduled is None else scheduled
     whole = lead['continuity'] == 'whole_duty'
-    has_order = any(r.get('selection_order') for r in lead['_requirements'])
-    if has_order:
+    if any(r.get('selection_order') for r in lead['_requirements']):
         pool, orders = lead_order(data, shift, a, b, available, lead, overlap_pairs=overlap_pairs)
+        named = _ordered_nominees(data, shift, a, b, pool, (p for p in scheduled if p.get('team_lead')))
+        outside = [(r, groups, named - first_eligible_group(groups)) for r, groups in orders]
+        count = len((named & pool).difference(*(people for _, _, people in outside)))
+        lead['_outside_selected_group'] = [(r, people) for r, _, people in outside]
+        lead['_outside_selected_group_details'] = outside
     else:
-        pool, orders = set(), []
-    flagged_available = [p for p in available if p.get('team_lead')]
-    if not flagged_available:
-        named = set()
-    elif orders:
-        named = pool & {p['person_id'] for p in flagged_available}
-    else:
-        named = _eligible_leads(data, shift, flagged_available, a, b, whole=whole)
-    if orders:
-        outside = [(r, named - first_eligible_group(groups)) for r, groups in orders]
-        outside_with_groups = [(r, groups, named - first_eligible_group(groups)) for r, groups in orders]
-        count = len(named.difference(*(people for _, people in outside)))
-        lead['_outside_selected_group'] = outside
-        lead['_outside_selected_group_details'] = outside_with_groups
-    else:
-        count = len(named)
+        flagged_available = [p for p in available if p.get('team_lead')]
+        count = len(_eligible_leads(data, shift, flagged_available, a, b, whole=whole))
     if whole:
         raw_flagged = [p for p in shift['participants'] if p.get('team_lead')]
         if raw_flagged:
@@ -1021,9 +1742,15 @@ def lead_decision_rationale(data, shifts=None, focus=None):
     expanded = (active_rules(raw_policies, context=dict(data))
                 if any(p.get('definition', {}).get('rule', {}).get('kind') == 'catalogue' for p in raw_policies)
                 else raw_policies)
-    work = {**data, 'policies': expanded}
-    if '_leadership_cache' not in work:
-        prepare(work)
+    # Index restrictions once for all candidates. Only this explanation owns the
+    # dated answers and row indexes, even when the caller prepared earlier facts.
+    facts = {key: value for key, value in data.items()
+             if not key.endswith('_cache') and key not in ('_person_rows', '_scope_membership_index')}
+    if facts.get('_active_policies') is not expanded:
+        facts.pop('_active_policies', None)
+    facts.update(policies=expanded, _restriction_index_cache={})
+    work = EvaluationSnapshot(facts)
+    prepare(work)
     live_shifts = [s for s in (shifts if shifts is not None else work.get('shifts', ())) if not inactive(s)]
     focus_set = set(focus) if focus is not None else set(work.get('focus_ids') or [s['id'] for s in live_shifts])
     lead_pref_rules = lead_preference_rules(work)
@@ -1039,7 +1766,9 @@ def lead_decision_rationale(data, shifts=None, focus=None):
         policy_names.setdefault(reported_rule_id(p), p.get('name'))
 
     decisions = []
+    check = work.get('_check_budget', lambda: None)
     for shift in sorted(live_shifts, key=lambda s: (aware(s['start']), s['id'])):
+        check()
         sid = shift['id']
         if sid not in focus_set:
             continue

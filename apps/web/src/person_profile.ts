@@ -25,14 +25,16 @@ import {personTimelineTab} from './person_timeline.js';
 import {sessionPlace} from './session_place.js';
 import type {Row,Catalogues} from './types.js';
 import {profileCurrent,profileRead,type OwnProfile} from './person_summary.js';
+import {sessionUnitWords} from './person_hours.js';
 
 export type PersonPanel=[string,string,()=>Node];
+type SectionBuilder=(target:HTMLElement,current:()=>boolean)=>Promise<void>;
 export type ProfileParts={
   /** Contact facts: every reader of People sees them. */contact:()=>Node;
   /** Rank, clinics, skills, programmes (and access): from the department catalogues or, for a staff member's own
    *  profile, from /api/me/profile, then read-only. */records:(source:Catalogues,readOnly:boolean)=>Node[];
   /** Rules that apply and this person's exceptions (roles that may look rules up). */rules?:()=>Node;
-  /** Who they work with most (whoever reads the team's schedule, or the person). */team?:()=>Node;
+  /** Who they work with most (whoever reads the team's schedule, or the person). */team?:SectionBuilder;
   /** The audit feed rows, shared with System › Audit. */feed:(events:Row[])=>Node};
 const permits=(ctx:Context,...keys:string[])=>ctx.permits(...keys);
 const self=(ctx:Context,p:Row)=>ctx.permits(CAPABILITY.STAFF)&&!!ctx.me.person_id&&ctx.me.person_id===p.id;
@@ -50,15 +52,15 @@ export const profileRow=(what:Child,detail:Child,when:Child,state:Child,...actio
 function failedWith(what:string,e:unknown,retry:()=>void){
   return readFailed(what.toLowerCase(),e,retry,what.toLowerCase());
 }
-/** A section that reads on demand; an answer for an earlier session or a closed panel never paints. */
-function loadingSection(label:string,build:(target:HTMLElement)=>Promise<void>,shown?:()=>void):HTMLElement{
+/** Check current() after awaiting a read before starting another or writing outside the detached target. */
+function loadingSection(label:string,build:SectionBuilder,shown?:()=>void):HTMLElement{
   const box=el('div',{class:'ph-load'}),generation=sessionKey();let serial=0;
   const run=async()=>{
-    const mine=++serial;
+    const mine=++serial,current=()=>mine===serial&&generation===sessionKey()&&alive(box);
     box.replaceChildren(skeleton('lines',`Loading ${label.toLowerCase()}…`));
     const content=el('div',{class:'ph'});
-    try{await build(content);if(mine===serial&&generation===sessionKey()&&alive(box)){box.replaceChildren(content);shown?.();}}
-    catch(e){if(mine===serial&&generation===sessionKey()&&alive(box)&&!sessionChanged(e))box.replaceChildren(failedWith(label,e,()=>void run()));}
+    try{await build(content,current);if(current()){box.replaceChildren(content);shown?.();}}
+    catch(e){if(current()&&!sessionChanged(e))box.replaceChildren(failedWith(label,e,()=>void run()));}
   };
   void run();return box;
 }
@@ -77,7 +79,7 @@ function redrawnSection(box:HTMLElement,key:string,p:Row,label:string,build:(tar
 export function personProfilePanels(ctx:Context,p:Row,parts:ProfileParts):PersonPanel[]{
   const full=holdsLists(ctx.catalogues),mine=self(ctx,p),own=mine&&!full;
   // The team's schedule: the contract's readers (PERMISSIONS, the same list the server checks), or the person themself.
-  const calendar=grants(ctx.me.roles,'schedule.read_team')||mine;
+  const calendar=grants(ctx.me.roles,'schedule.read_team')||mine,buildTeam=parts.team;
   // A programme lead reads a trainee's requests through the server's programme scope and decides each by its can_decide
   // (SCA-05); leave records and wishes stay the department's readers' and the person's own.
   const team=permits(ctx,CAPABILITY.COORDINATOR,CAPABILITY.APPROVER),requests=team||mine||permits(ctx,CAPABILITY.PROGRAMME_LEAD),wishes=!team&&!mine&&permits(ctx,CAPABILITY.AUDITOR,CAPABILITY.PROGRAMME_LEAD);
@@ -127,8 +129,11 @@ export function personProfilePanels(ctx:Context,p:Row,parts:ProfileParts):Person
     ...(full||mine?[['schedule','Schedule',()=>el('div',{},
       // Rotations, leave, academic time and conflicts over a year, above the duties: the person timeline's readers (staff: their own).
       timeline?profileSection('Timeline','',personTimelineTab(p)):'',
-      own?loadingSection('Schedule',async t=>{t.append(personWork({...ctx,catalogues:await readOwnRecords()},p,calendar));}):personWork(ctx,p,calendar))] as PersonPanel]:[]),
-    ...(calendar&&parts.team?[['team','Team',parts.team] as PersonPanel]:[]),
+      own?loadingSection('Schedule',async(t,current)=>{
+        const catalogues=await readOwnRecords();
+        if(current())t.append(personWork({...ctx,catalogues},p,calendar));
+      }):personWork(ctx,p,calendar))] as PersonPanel]:[]),
+    ...(calendar&&buildTeam?[['team','Team',()=>loadingSection('their team',buildTeam)] as PersonPanel]:[]),
     ...(workload?[['workload','Workload',()=>personWorkload(ctx,p)] as PersonPanel]:[]),
     ...(requests||wishes?[['leave','Requests',()=>el('div',{class:'ph'},
       ...(requests?[team||mine?personLeave(ctx,p):'',loadingSection('Requests',async t=>{
@@ -149,7 +154,7 @@ const SECTION_ICON:Record<string,IconName>={schedule:'calendar',team:'team',work
  *  Read from personProfilePanels itself, so the menu and the panel's tabs never disagree (its builders are lazy and are
  *  not run here; `rules`: whether this reader may look rules up, as the panel's Rules part says). */
 export const personSections=(ctx:Context,p:Row,rules:boolean):[key:string,name:string,icon:IconName][]=>
-  personProfilePanels(ctx,p,{contact:()=>el('div'),records:()=>[],team:()=>el('div'),rules:rules?()=>el('div'):undefined,feed:()=>el('div')})
+  personProfilePanels(ctx,p,{contact:()=>el('div'),records:()=>[],team:async()=>{},rules:rules?()=>el('div'):undefined,feed:()=>el('div')})
     .filter(([key])=>key!=='overview').map(([key,label])=>[key,FULL[key]||label,SECTION_ICON[key]||'menu']);
 /** The hub's tab row: short labels fit one row at the panel's width; where it still scrolls (a phone), the shared
  *  tab strip fades the side with more and keeps the open tab in view. */
@@ -214,10 +219,11 @@ type Period=PersonWorkload['periods'][number];
  *  calendar period. Every card, goal, limit and the score read that period, so no figure is set against another
  *  rota's or another period's. */
 function personWorkload(ctx:Context,p:Row):HTMLElement{
-  return loadingSection('Workload',async t=>{
+  return loadingSection('Workload',async(t,isCurrent)=>{
     // A failed score read hides nothing else (P-15): the calendar periods still load; the rotas are missing, said once.
     let scoreFailed:unknown=null;
     const s=await absent(get<PersonScore>(personPath(p,'score')),{person_id:p.id,draft:null,published:null}).catch((e:unknown)=>{if(sessionChanged(e))throw e;scoreFailed=e;return {person_id:p.id,draft:null,published:null} as PersonScore;});
+    if(!isCurrent())return;
     const rotas=[s.draft,s.published].filter((r):r is PersonScoreRota=>!!r);
     // Opens on the period that covers today: the published rota covering today, else this calendar month (never an
     // empty future draft); planners can still choose their draft.
@@ -226,11 +232,12 @@ function personWorkload(ctx:Context,p:Row):HTMLElement{
       ...PERIODS.map(([value,label])=>({value,label,group:'Calendar'}))],current?.workspace_id||'this_month');
     const dates=el('small',{class:'muted'}),out=el('div',{class:'ph'});
     const show=()=>{const key=pick.input.value,rota=rotas.find(r=>r.workspace_id===key)||null;dates.textContent='';
-      out.replaceChildren(loadingSection('Workload',async t=>{
+      out.replaceChildren(loadingSection('Workload',async(t,periodCurrent)=>{
         // A published rota is read on its first day; a draft by its id.
         const draft:Record<string,string>=rota&&!rota.publication_id?{workspace_id:rota.workspace_id}:{};
         const [work,fair]=await Promise.all([absent(get<PersonWorkload>(personPath(p,'workload',rota?.publication_id?{on:rota.starts_on}:draft)),null),
           rota?absent(get<PersonFairness>(personPath(p,'fairness',draft)),null):null]);
+        if(!periodCurrent())return;
         const period=work?.periods.find(x=>x.key===(rota?'this_rota':key));
         if(!work||!period){t.append(nothing());return;}
         if(rota&&(work.workspace?.id!==rota.workspace_id||fair?.workspace&&fair.workspace.id!==rota.workspace_id))throw new Error('This rota’s numbers are not available.');
@@ -261,7 +268,7 @@ function periodCards(ctx:Context,p:Row,period:Period,fair:PersonFairness|null,ro
       [top.g.name,`${aimText(top.g,top.r)}${tolerance(top.r)?' '+tolerance(top.r):''}`,span(ctx,top.g.starts_on,top.g.ends_on)].join(' · ')],true);
   const weekends=period.weekends[0]?.value??0;
   const cards=el('div',{class:'ov-stats pr-stats'},card('Duties',String(period.totals.duties),compare('duties',period.totals.duties)),
-    card('Session units',num(period.totals.session_units),compare('session_units',period.totals.session_units)),
+    card('Session units',sessionUnitWords(period.totals.session_units),compare('session_units',period.totals.session_units)),
     card('Hours',`${num(period.totals.hours)} h`,compare('hours',period.totals.hours)),card('Weekends',String(weekends),compare('weekends',weekends)),
     // Overtime they volunteered for in this period (approved offers); shown once there is some.
     period.totals.overtime_offered_hours?card('Overtime offered',`${num(period.totals.overtime_offered_hours)} h`,null):'',fairness||'');
@@ -370,7 +377,7 @@ function personLeave(ctx:Context,p:Row):HTMLElement{
     const leave=(a.availability as Row[]).filter(r=>!r.retracted);
     const weekly=(a.patterns as Row[]).filter(r=>['active','proposed'].includes(String(r.status)));
     t.append(profileSection('Leave and time away',el('small',{class:'muted'},`${formatDate(start)} – ${formatDate(end)}`),leave.length?el('ul',{class:'ph-rows'},...leave.map(r=>profileRow(String(r.label),r.note||'',when(r),
-        r.end<=new Date().toISOString()?badge('Past'):''))):emptyLine('None in these dates.'),
+        r.unresolved||r.status==='unresolved'?badge('Unresolved','warn'):r.end<=new Date().toISOString()?badge('Past'):''))):emptyLine('None in these dates.'),
       a.availability_partial?note('Showing the first 2,000 records.','warning'):''),
       weekly.length?profileSection('Weekly unavailability','',el('ul',{class:'ph-rows'},...weekly.map(r=>profileRow(String(r.label),
         `${weekdayNames(r.weekdays,true)} · ${r.start_time}–${r.end_time}`,dates(r),r.status==='proposed'?statusBadge('proposed','Awaiting decision'):'')))):'');

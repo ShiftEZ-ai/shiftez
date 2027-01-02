@@ -1,37 +1,139 @@
 """Recorded candidate facts and necessary quota bounds for a planning period."""
+from collections import OrderedDict
+from copy import deepcopy
 from datetime import date, timedelta
+from functools import cache
+from threading import Lock
 from zoneinfo import ZoneInfo
-from sqlalchemy import func, select
+from sqlalchemy import bindparam, exists, func, literal, select, true
 
 from apps.api import models as m
 from apps.api.auth import require_role
 from apps.api.errors import Problem, require
-from apps.api.snapshots import domain_snapshot, fingerprint, generation_role_bindings, snapshot_hash
+from apps.api.snapshots import (_in_write_transaction, context_draft_hint, domain_snapshot, draft_policy_hint,
+                                generation_role_bindings, remember_baseline_hint, snapshot_hash)
 from packages.contracts import schemas as s
 from packages.domain.candidate_evidence import candidate_evidence, placement_exclusions
 from packages.domain.finding_causes import quota_shortfalls
 from packages.domain.generation_scope import has_population, population_allows, selected_session_ids
+from packages.domain.input_manifest import digest
 from packages.domain.recurrence import inactive
 from packages.domain.rota_summary import normalized_check, requirement_references
 from packages.domain.time import aware, local_midnight
-from packages.domain.validation import failure_class_for, prepare_assignment_trials, qualification_evidence_state, record_completeness_issues
+from packages.domain.validation import (failure_class_for, prepare_assignment_trials,
+                                        qualification_evidence_state,
+                                        qualification_record_state,
+                                        record_completeness_issues)
 from .common import scoped
+from .conditional_reads import row_revision_stamp
 from .planner_tools import PLANNER_ROLES
 from .rota_summary import reusable_check
-from .staffing import MAX_DIRECTORY_MATCHES, MAX_SCOPE_SHIFTS
+from .staffing import MAX_DIRECTORY_MATCHES, MAX_SCOPE_SHIFTS, _engine_refs, _lru_get, _lru_set
+from .workspace_access import require_read
+
+
+_READINESS_CACHE: OrderedDict[tuple, tuple[str, dict]] = OrderedDict()
+_READINESS_CACHE_LOCK = Lock()
+_READINESS_CACHE_LIMIT = 64
+
+
+@cache
+def _readiness_stamp_query(dialect_name, include_roles):
+    """Cache only the statement structure. Bind the authorised scope on every read."""
+    from apps.api.workspace_baselines import _latest_ordering
+    from .events import recurring_blockers
+    from .workspace_reads import _row_stamp_value_for_dialect, stored_check_stamp
+
+    workspace_id, department_id, organisation_id = (
+        bindparam('workspace_id'), bindparam('department_id'), bindparam('organisation_id'))
+    D, Org, B, W, P = m.Department, m.Organisation, m.WorkspaceBaseline, m.Workspace, m.Publication
+    shifts = select(func.count()).select_from(m.Shift).where(m.Shift.workspace_id == workspace_id)
+    people = select(func.count()).select_from(m.Person).where(m.Person.organisation_id == organisation_id)
+    baseline = (
+        select(B.id.label('baseline_id'), B.payload_hash.label('baseline_hash'))
+        .where(B.workspace_id == workspace_id).order_by(*_latest_ordering()).limit(1).subquery()
+    )
+    blockers = exists(recurring_blockers(organisation_id).with_only_columns(literal(1)))
+
+    def revisions(model, *fields):
+        return select(model.id, _row_stamp_value_for_dialect(dialect_name, model.revision, *fields))
+
+    def stamp(query):
+        return row_revision_stamp(None, query, dialect_name=dialect_name)
+
+    columns = [
+        shifts.scalar_subquery().label('shift_count'), people.scalar_subquery().label('people_count'),
+        stored_check_stamp(workspace_id).label('validation_stamp'), W.validation.is_(None).label('validation_is_null'),
+        D.revision, D.catalogue_revision, D.generation_defaults, D.display_settings,
+        D.operating_calendar_id, D.weekend_days,
+        Org.revision, Org.input_revision, Org.availability_revision, Org.timezone, Org.week_start,
+        baseline.c.baseline_id, baseline.c.baseline_hash, blockers.label('has_blockers'),
+        stamp(revisions(D, D.catalogue_revision).where(D.organisation_id == organisation_id)),
+        stamp(revisions(P, P.created_at, P.effective_until).where(P.department_id == department_id)),
+        stamp(revisions(W, W.content_revision).where(W.department_id == department_id)),
+    ]
+    if include_roles:
+        # Population scopes can read role links even without a policy that bumps availability_revision.
+        R, identity = m.RoleBinding, m.Identity
+        roles = revisions(R, R.identity_id, R.revoked, R.role, R.starts_on, R.ends_on,
+                          identity.revision, identity.disabled, identity.person_id)
+        columns.append(stamp(roles.select_from(R).outerjoin(identity, identity.id == R.identity_id)
+                             .where(R.department_id == department_id)))
+    return (select(*columns).select_from(W).join(D, D.id == W.department_id)
+            .join(Org, Org.id == D.organisation_id).outerjoin(baseline, true())
+            .where(W.id == workspace_id, D.id == department_id, Org.id == organisation_id))
+
+
+def _readiness_stamp(db, actor, workspace, scope):
+    from .workspace_reads import _remember_no_recurring_blockers, check_stamp, fingerprint_environment
+
+    include_roles = scope is not None and 'roles' in scope.conditions.fields()
+    stmt = _readiness_stamp_query(db.get_bind().dialect.name, include_roles)
+    row = db.execute(stmt, {
+        'workspace_id': workspace.id, 'department_id': actor.department_id,
+        'organisation_id': actor.organisation_id,
+    }).mappings().one()
+    _check_limits(row['shift_count'], row['people_count'])
+    remember_baseline_hint(db, workspace, row['baseline_id'], row['baseline_hash'])
+    _remember_no_recurring_blockers(db, actor.organisation_id, row['has_blockers'])
+    # A completed check and recurring event expiry can change without a workspace revision.
+    validation = row['validation_stamp']
+    if validation is None and not row['validation_is_null']:
+        validation = check_stamp(db, workspace)
+    return digest([
+        *row.values(), validation, fingerprint_environment(db, actor, workspace),
+        workspace.revision, workspace.content_revision, workspace.status,
+        workspace.starts_on, workspace.ends_on, workspace.origin,
+        workspace.base_publication_id, workspace.replaces_publication_id, workspace.context_draft_id,
+        workspace.rule_adjustments, workspace.target_overrides, workspace.input_entries,
+        draft_policy_hint(workspace), context_draft_hint(db, workspace),
+        m.now().astimezone(ZoneInfo(row['timezone'])).date(),
+    ])
+
+
+def _check_limits(count, people_count):
+    require(count <= MAX_SCOPE_SHIFTS, 'STAFFING_SCOPE_LIMIT', 'Narrow the planning period to inspect recorded facts.', 409)
+    require(people_count <= MAX_DIRECTORY_MATCHES, 'STAFFING_DIRECTORY_LIMIT',
+            'The recorded directory exceeds the supported context size; no complete readiness claim is available.', 409)
+
+
+def _require_current(current, value):
+    require(current == value.expected_fingerprint, 'STALE_INPUTS', 'Planning inputs changed; reload the rota.', 409)
 
 
 def context(db, actor, workspace_id, value):
     require_role(actor, *PLANNER_ROLES)
     workspace = scoped(db, m.Workspace, workspace_id, actor)
     count = db.scalar(select(func.count()).select_from(m.Shift).where(m.Shift.workspace_id == workspace.id))
-    require(count <= MAX_SCOPE_SHIFTS, 'STAFFING_SCOPE_LIMIT', 'Narrow the planning period to inspect recorded facts.', 409)
     people_count = db.scalar(select(func.count()).select_from(m.Person).where(m.Person.organisation_id == actor.organisation_id))
-    require(people_count <= MAX_DIRECTORY_MATCHES, 'STAFFING_DIRECTORY_LIMIT',
-            'The recorded directory exceeds the supported context size; no complete readiness claim is available.', 409)
-    source = domain_snapshot(db, workspace)
+    _check_limits(count, people_count)
+    return workspace, *_context(db, actor, workspace, value)
+
+
+def _context(db, actor, workspace, value):
+    source = domain_snapshot(db, workspace, include_manifest_sources=False)
     current = source['fingerprint']
-    require(current == value.expected_fingerprint, 'STALE_INPUTS', 'Planning inputs changed; reload the rota.', 409)
+    _require_current(current, value)
     if value.generation_scope is not None:
         from .policies import condition_references
         try:
@@ -58,7 +160,7 @@ def context(db, actor, workspace_id, value):
         'checked_at': workspace.validation['evaluated_at'] if checked else None, 'checked': bool(checked),
         'complete': False, 'basis': 'known_records_not_solver_proof', 'records_coverage': 'assigned_people_only',
         'groups': [], 'check_action': 'workspace.validate'}
-    return workspace, source, shifts, result
+    return source, shifts, result
 
 
 def candidate(source, shift, person_id, *, definition=None, population_allowed=None):
@@ -101,7 +203,33 @@ def _remediation_meta(code):
 
 
 def readiness(db, actor, workspace_id, value):
-    _, source, shifts, result = context(db, actor, workspace_id, value)
+    if _in_write_transaction(db):
+        _, source, shifts, result = context(db, actor, workspace_id, value)
+        return _evaluate_readiness(source, shifts, result)
+
+    workspace = require_read(db, actor, workspace_id)
+    scope = value.generation_scope
+    stamp = _readiness_stamp(db, actor, workspace, scope)
+    key = (*_engine_refs(db), actor.organisation_id, actor.department_id, workspace.id,
+           actor.identity_id, tuple(sorted(actor.roles)), tuple(sorted(set(value.session_ids))),
+           scope.model_dump_json() if scope is not None else None)
+    with _READINESS_CACHE_LOCK:
+        hit = _lru_get(_READINESS_CACHE, key)
+    if hit is not None and hit[0] == stamp:
+        _require_current(hit[1]['fingerprint'], value)
+        return deepcopy(hit[1])
+
+    result = _evaluate_readiness(*_context(db, actor, workspace, value))
+    stored = deepcopy(result)
+    with _READINESS_CACHE_LOCK:
+        for old in list(_READINESS_CACHE):
+            if old[0]() is None or old[1]() is None:
+                del _READINESS_CACHE[old]
+        _lru_set(_READINESS_CACHE, key, (stamp, stored), _READINESS_CACHE_LIMIT)
+    return result
+
+
+def _evaluate_readiness(source, shifts, result):
     # Candidate evidence is immutable for this request.  Installing the
     # canonical cache lets the readiness pass and the completeness pass share
     # qualification, absence, and restriction answers without changing the
@@ -128,7 +256,7 @@ def readiness(db, actor, workspace_id, value):
             population_cache[key] = population_allows(source, shift, person_id)
         return population_cache[key]
 
-    groups, states = {}, {}
+    groups, states, effective_states = {}, {}, {}
     for shift in shifts:
         participants = {p['person_id'] for p in shift['participants']}
         if not participants:
@@ -139,6 +267,9 @@ def readiness(db, actor, workspace_id, value):
                 key = (reason['code'], reason.get('service_id'), reason.get('rule_id'),
                        shift['assignment_type_id'], shift['start'], shift['end'])
                 groups.setdefault(key, set()).add(pid)
+                effective = qualification_record_state(source, pid, shift, reason)
+                if effective is not None:
+                    effective_states.setdefault(key, []).append(effective)
                 # As for the candidate pool: one person with nothing recorded is enough to ask for the record.
                 if states.get(key) != 'unknown':
                     states[key] = qualification_evidence_state(source, pid, shift, reason)
@@ -146,7 +277,7 @@ def readiness(db, actor, workspace_id, value):
     for key, ids in groups.items():
         code, service, rule, typ, start, end = key
         owner_roles, remediation_path = _remediation_meta(code)
-        result['groups'].append({
+        row = {
             'code': code, 'service_id': service, 'rule_id': rule, 'assignment_type_id': typ,
             'start': start, 'end': end, 'people': len(ids),
             'sample_person_ids': sorted(ids)[:s.AUTOSCHEDULE_PRECHECK_LIMITS['samples']],
@@ -154,10 +285,20 @@ def readiness(db, actor, workspace_id, value):
             **({'evidence_state': states[key]} if states[key] else {}),
             'owner_roles': owner_roles,
             'remediation_path': remediation_path,
-        })
+        }
+        state_rows = effective_states.get(key, [])
+        if state_rows and len({item['state'] for item in state_rows}) == 1:
+            row['effective_state'] = state_rows[0]['state']
+            if len({item['reason'] for item in state_rows}) == 1:
+                row['effective_reason'] = state_rows[0]['reason']
+            if len({(item['interval'] is None, tuple(sorted((item['interval'] or {}).items())))
+                    for item in state_rows}) == 1:
+                row['effective_interval'] = state_rows[0]['interval']
+        result['groups'].append(row)
+    has_scope_filter = source.get('generation_scope') is not None or source.get('planning_population') is not None
     result['candidate_pool_issues'] = record_completeness_issues(
         source, shifts,
-        population_filter=lambda shift, pid: population_allowed(shift, pid))
+        population_filter=population_allowed if has_scope_filter else None)
     result['candidate_pool_scanned'] = True
     result['shortfalls'] = quota_shortfalls(source)
     counts = {'data': 0, 'configuration': 0, 'code': 0}
@@ -174,6 +315,7 @@ def readiness(db, actor, workspace_id, value):
 def exclusion(source, actor, shift, person_id, reason):
     """Related same-department dated records only; private absences supply no identity or reason."""
     code, state = reason['code'], qualification_evidence_state(source, person_id, shift, reason)
+    effective = qualification_record_state(source, person_id, shift, reason)
     collection = {'MEMBERSHIP_MISSING': 'memberships', 'RANK_NOT_ALLOWED': 'memberships',
         'ELIGIBILITY_MISSING': 'eligibilities', 'CAPABILITY_NOT_GRANTED': 'grants',
         'EXTERNAL_ROTATION': 'rotations', 'PROGRAMME_MISSING': 'programme_memberships'}.get(code)
@@ -207,6 +349,9 @@ def exclusion(source, actor, shift, person_id, reason):
             'assignment_type_ids': [shift['assignment_type_id']],
             **({'programme_ids': list(reason['programme_ids'])} if reason.get('programme_ids') else {})}}]
     return {'code': code, 'failure_class': failure_class_for(code), **({'evidence_state': state} if state else {}),
+            **({'effective_state': effective['state'],
+                'effective_reason': effective['reason'],
+                'effective_interval': effective['interval']} if effective else {}),
             **{key: reason[key] for key in ('service_id', 'rule_id', 'capability_id', 'allowed_category_ids', 'programme_ids') if key in reason},
             'related_records': refs, 'owner_roles': list(roles), 'remediation_path': remediation_path, 'fix_hints': hints}
 

@@ -126,8 +126,29 @@ def test_history_can_read_effective_converted_sources_without_renaming_evidence(
     effective = history['effective'][source['id']]
     assert effective['id'] == source['id'] and effective['status'] == 'active'
     assert effective['definition']['rule'] == source['definition']['rule']
+    path = '/api/policies?effective=true&policy_id=' + source['id']
+    assert h.get('auditor', path) == {**history, 'policies': [stored], 'effective': {source['id']: effective}}
+    empty = {**history, 'policies': [], 'effective': {}}
+    assert h.get('auditor', path + '&offset=1') == {**empty, 'offset': 1}
+    assert h.get('auditor', path + '&status=active') == empty
+    assert h.get('auditor', '/api/policies?effective=true&policy_id=fact-1') == empty
+    h.get('staff', path, status=403)
     assert 'effective' not in h.get('auditor', '/api/policies?status=retired')
     h.get('staff', '/api/policies?status=retired&effective=true', status=403)
+
+
+def test_policy_filter_preserves_status_and_selects_before_paging(h):
+    from .test_rule_templates import propose
+
+    active = h.policy({'kind': 'min_rest', 'hours': 10})
+    proposals = [propose(h, {'kind': 'min_rest', 'hours': n}) for n in (11, 12)]
+    for status, policy in [('active', active), ('proposed', max(proposals, key=lambda p: p['id']))]:
+        path = '/api/policies?status=' + status
+        page = h.get('auditor', path)
+        expected = next(p for p in page['policies'] if p['id'] == policy['id'])
+        assert h.get('auditor', path + '&limit=1&policy_id=' + policy['id']) == {
+            'policies': [expected], 'offset': 0, 'limit': 1, 'has_more': False}
+        assert not h.get('auditor', '/api/policies?policy_id=' + policy['id'])['policies']
 
 
 def preview(h, proof=True):
@@ -281,6 +302,20 @@ def test_disabled_and_historical_sources_are_not_retired_by_conversion(h):
     with transaction(h.app.state.engine) as db:
         assert db.get(m.Policy, source['id']).status == 'retired'
         assert db.get(m.Policy, old['id']).definition == retained and db.get(m.Policy, old['id']).revision == revision
+        bound = set(db.scalars(select(m.RuleSourceBinding.source_policy_id).where(
+            m.RuleSourceBinding.migration_proposal_id == change['id'])))
+        assert source['id'] in bound and old['id'] not in bound
+
+    # A mixed page expands bindings, but the ordinary retired rule alone takes the unbound projection.
+    path = '/api/policies?status=retired&effective=true'
+    history = h.get('auditor', path)
+    originals = {p['id']: p for p in history['policies']}
+    for ident, status in ((source['id'], 'active'), (old['id'], 'retired')):
+        original, effective = originals[ident], history['effective'][ident]
+        assert original['status'] == 'retired' and original['approved_by_name']
+        assert effective['id'] == ident and effective['status'] == status
+        assert h.get('auditor', path + '&policy_id=' + ident) == {
+            **history, 'policies': [original], 'effective': {ident: effective}}
 
 
 def test_converted_source_still_accepts_exception_and_rota_adjustment(h):
@@ -521,7 +556,9 @@ def test_pending_native_rule_stays_reviewable_and_starts_if_last_native_rule_ret
     assert [row['reason_code'] for row in preview(h, proof=False)['blocked']] == ['pending_proposals']
     rule = approve(h, pending)
     assert entry(h, 'spread_evenly')['rule']['id'] == rule['id']
-    assert [row['reason_code'] for row in preview(h, proof=False)['blocked']] == ['already_converted']
+    converted_preview = preview(h, proof=False)
+    assert converted_preview['blocked'] == []
+    assert [row['classification'] for row in converted_preview['skipped']] == ['skipped_already_v2']
     retire_rule(h, rule, 'Convert the department instead')
     assert not preview(h, proof=False)['blocked']
 

@@ -1799,8 +1799,10 @@ def test_leave_balance_on_phone_and_negative_approval_confirmation(browser, live
         no_horizontal_scroll(page)
     finally:
         context.close()
-    context, page = sign_in(browser, live_server, 'approver', PHONE, route=f"requests?open={made['id']}")
+    # On a phone the open panel covers the account menu that sign_in waits for, so the request opens after it.
+    context, page = sign_in(browser, live_server, 'approver', PHONE, route='requests')
     try:
+        page.evaluate('id=>{location.hash=`requests?open=${id}`}', made['id'])
         panel = page.locator('.request-panel')
         expect(panel.get_by_text('-1 calendar day after approval', exact=False)).to_be_visible()
         panel.get_by_role('button', name='Approve', exact=True).click()
@@ -1835,6 +1837,35 @@ def test_new_request_disabled_send_explains_missing_kind(browser, live_server, h
         expect(send).to_be_enabled()
         expect(why).to_be_hidden()
         expect(send).not_to_have_attribute('aria-describedby', re.compile('.+'))
+    finally:
+        context.close()
+
+
+def test_new_request_kind_picker_has_one_reading_column_on_small_phones(
+    browser, live_server, h
+):
+    """The first decision stays scannable when a phone is narrower than the two-column
+    tablet layout."""
+    context, page = sign_in(browser, live_server, 'staff', PHONE, route='requests')
+    try:
+        page.locator('#main .empty-state').get_by_role(
+            'button', name='New request', exact=True
+        ).click()
+        picker = page.get_by_role('dialog', name='New request').locator(
+            '.request-kinds'
+        )
+        options = picker.locator('.request-kind')
+        expect(options.first).to_be_visible()
+        boxes = options.evaluate_all(
+            'options => options.map(option => option.getBoundingClientRect().toJSON())'
+        )
+        assert len(boxes) > 1
+        for box in boxes:
+            assert box['height'] >= 44
+            assert box['left'] == boxes[0]['left']
+            assert box['right'] == boxes[0]['right']
+        for above, below in zip(boxes, boxes[1:], strict=False):
+            assert above['bottom'] <= below['top']
     finally:
         context.close()
 

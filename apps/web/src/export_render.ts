@@ -2,16 +2,16 @@
  *  file. Names and words wrap or widen their column, never cut; every mark is stamped into the one key (dom.ts legend).
  *  Also the HTML file itself: the drawn table, the app's own rules for what it draws, and nothing else (no script, no
  *  link, no request). */
-import {bidi,el,legend,LEGEND_ORDER,legendMark,markOf,plural,type Child,type LegendItem} from './dom.js';
+import {bidi,collator,el,legend,legendMark,markOf,plural,type Child} from './dom.js';
+import {EXTERNAL_MARK,LEGEND_ORDER,NC,OVER_KEY,UNCOUNTED,UNCOUNTED_KEY,type LegendItem} from './marks.js';
 import {PRINT_DIMENSIONS} from './generated.js';
 import {filteredLine} from './export_filtered.js';
-import {NC,OVER_KEY,ROLE_GAP_WORDS,UNCOUNTED,UNCOUNTED_KEY,type RoleGap} from './planner_logic.js';
+import {ROLE_GAP_WORDS,type RoleGap} from './planner_logic.js';
 import {PROBLEM_KEY} from './team_view.js';
 import {axisName,barColumns,countWords,coverOfCell,coverWords,dayBlocks,fieldName,hiddenWords,hoursWords,isOvernight,isTimeAxis,lackWords,lineTotal,openLeft,openWords,dayWords,timeWords,STATE_WORDS,saidOf,UNSAID,
   type Bar,type Column,type Cover,type FieldKey,type Group,type Item,type LayoutModel,type Line,type Person} from './export_layout.js';
 
-const EXTERNAL:LegendItem={kind:'mark',key:'ext',short:'E',label:'External',colour:'slate',on:true,order:4};
-const markItem=(k:Person['marks'][number]):LegendItem=>k==='ext'?EXTERNAL:legendMark(k);
+const markItem=(k:Person['marks'][number]):LegendItem=>k==='ext'?EXTERNAL_MARK:legendMark(k);
 /** A person's mark in words, for the CSV and accessible names. */
 export const markWords=(k:Person['marks'][number])=>markItem(k).on===false?'':markItem(k).label;
 
@@ -87,9 +87,11 @@ export function* drawLayout(m:LayoutModel,only?:readonly string[],without:Off={}
   const codeTimes=new Map<string,Set<string>>();
   const each=(f:(i:Item)=>void)=>{for(const g of m.groups)for(const line of g.lines){for(const x of line.cells.values())x.forEach(f);for(const b of line.bars)f(b.item);}};
   if(field.has('code'))each(i=>{const k=i.code+'|'+i.typeName;codeTimes.set(k,(codeTimes.get(k)||new Set()).add(timeWords(i.start,i.end,m.zone)));});
+  // The codes stand in the key by their letters, so one is found without reading them all.
+  const codeAt=new Map([...codeTimes.keys()].sort(collator.compare).map((k,i)=>[k,LEGEND_ORDER.code+(i+1)/1e4]));
   const typeTimes=new Map<string,Set<string>>();if(bars&&field.has('time'))each(i=>typeTimes.set(i.colourKey,(typeTimes.get(i.colourKey)||new Set()).add(timeWords(i.start,i.end,m.zone))));
   function codeMark<T extends Element>(n:T,i:Item):T{const k=i.code+'|'+i.typeName,times=[...codeTimes.get(k)||[]];
-    return key.mark(n,entry('code',k),chip(i.code,l.colour_by==='type'&&!bars?i.hue:'slate'),i.typeName+(field.has('time')&&times.length===1?' · '+times[0]:''),LEGEND_ORDER.code);}
+    return key.mark(n,entry('code',k),chip(i.code,l.colour_by==='type'&&!bars?i.hue:'slate'),i.typeName+(field.has('time')&&times.length===1?' · '+times[0]:''),codeAt.get(k)??LEGEND_ORDER.code);}
   /** A compact cell leaves its times to the key, unless one code has several or there is no key. */
   const timeKeyed=(i:Item)=>l.compact&&!bars&&!without.key&&field.has('code')&&!!i.code&&codeTimes.get(i.code+'|'+i.typeName)?.size===1;
   const code=(i:Item)=>codeMark(chip(i.code,i.state==='closed'||i.context||l.colour_by!=='type'?'slate':i.hue),i);
@@ -342,12 +344,18 @@ const ATTRS=new Set(['class','style','scope','colspan','rowspan','title','role',
 const VOID=new Set(['wbr','br','hr']);
 const escaped=(v:string)=>v.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');
 /** Markup of a drawn node: known attributes only, all text escaped, nothing that loads or runs. */
-export function markup(n:Node):string{
+export function markup(n:Node,options:{radioFilters?:boolean}={}):string{
   if(n.nodeType===3)return escaped((n as Text).data);
   if(n.nodeType!==1)return '';
-  const e=n as Element,tag=e.localName;if(DROP.has(tag)||!/^[a-z][a-z0-9]*$/i.test(tag))return '';
-  const attrs=[...e.attributes].filter(a=>(ATTRS.has(a.name.toLowerCase())||a.name.startsWith('aria-'))&&!(a.name==='style'&&/url\(|expression|@import/i.test(a.value))).map(a=>` ${a.name}="${escaped(a.value)}"`).join('');
-  return VOID.has(tag)?`<${tag}${attrs}>`:`<${tag}${attrs}>${[...e.childNodes].map(markup).join('')}</${tag}>`;
+  const e=n as Element,tag=e.localName;
+  // Only the offline filters opt in. Never serialise form data, arbitrary attributes or an action.
+  if(options.radioFilters&&tag==='input'&&e.getAttribute('type')==='radio'){
+    const radio=e as HTMLInputElement;
+    return `<input type="radio" name="${escaped(e.getAttribute('name')||'')}"${radio.checked?' checked':''}>`;
+  }
+  if(DROP.has(tag)||!/^[a-z][a-z0-9]*$/i.test(tag))return '';
+  const attrs=[...e.attributes].filter(a=>(ATTRS.has(a.name.toLowerCase())||(tag==='progress'&&['max','value'].includes(a.name))||a.name.startsWith('aria-'))&&!(a.name==='style'&&/url\(|expression|@import/i.test(a.value))).map(a=>` ${a.name}="${escaped(a.value)}"`).join('');
+  return VOID.has(tag)?`<${tag}${attrs}>`:`<${tag}${attrs}>${[...e.childNodes].map(child=>markup(child,options)).join('')}</${tag}>`;
 }
 /** A view drawn as it is on screen, for a file: no tip, no name of its own for a screen reader and no unseen text, for
  *  nothing here can tell whether those speak of a field that is off. What it shows stays, as text. */
@@ -368,13 +376,13 @@ export function selectorFits(selector:string,classes:ReadonlySet<string>,tags:Re
 }
 /** The page's own rules that apply to what is drawn, so the file looks as the preview does: its layers kept in order, no
  *  font file, image or import, and of the narrow-screen and print rules only the export's own. */
-export function usedCss(root:Element,sheets:Iterable<CSSStyleSheet>=document.styleSheets as unknown as Iterable<CSSStyleSheet>):string{
+export function usedCss(root:Element,sheets:Iterable<CSSStyleSheet>=document.styleSheets as unknown as Iterable<CSSStyleSheet>,prefix?:string):string{
   const classes=new Set<string>(),tags=new Set<string>();
   for(const n of [root,...root.querySelectorAll('*')]){tags.add(n.localName);n.classList.forEach(c=>classes.add(c));}
   const parts=(s:string)=>{const out:string[]=[];let depth=0,from=0;for(let i=0;i<s.length;i++){if(s[i]==='('||s[i]==='[')depth++;else if(s[i]===')'||s[i]===']')depth--;else if(s[i]===','&&!depth){out.push(s.slice(from,i));from=i+1;}}out.push(s.slice(from));return out.map(x=>x.trim());};
   const read=(rules:CSSRuleList,own:boolean):string=>[...rules].map(r=>{
     if(r instanceof CSSStyleRule){if(own&&!/\.xl-/.test(r.selectorText))return '';
-      const keep=parts(r.selectorText).filter(p=>selectorFits(p,classes,tags)),text=r.style.cssText;return keep.length&&text&&!/url\(/i.test(text)?`${keep.join(',')}{${text}}`:'';}
+      const keep=parts(r.selectorText).filter(p=>(!prefix||p.startsWith(prefix))&&selectorFits(p,classes,tags)),text=r.style.cssText;return keep.length&&text&&!/url\(/i.test(text)?`${keep.join(',')}{${text}}`:'';}
     const group=r as CSSRule&{cssRules?:CSSRuleList;name?:string;conditionText?:string;nameList?:readonly string[]};
     if(r.constructor.name==='CSSLayerStatementRule')return `@layer ${group.nameList!.join(',')};`;
     if(!group.cssRules)return '';
@@ -385,7 +393,7 @@ export function usedCss(root:Element,sheets:Iterable<CSSStyleSheet>=document.sty
 }
 /** The file: one page that opens anywhere, offline, and asks for nothing. Its own policy refuses scripts and requests.
  *  Every "<" in its rules is written as CSS escapes it, so no rule can end the style element or open another. */
-export function htmlFile(title:string,root:Element,css:string):string{
+export function htmlFile(title:string,root:Element,css:string,options?:Parameters<typeof markup>[1]):string{
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -400,7 +408,7 @@ html{color-scheme:light;-webkit-text-size-adjust:100%}body{margin:0}@page{size:l
 </style>
 </head>
 <body>
-${markup(root)}
+${markup(root,options)}
 </body>
 </html>
 `;

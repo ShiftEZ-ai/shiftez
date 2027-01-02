@@ -440,15 +440,34 @@ def without_notes(value):
     return [without_notes(item) for item in value] if isinstance(value, list) else value
 
 
+def test_occurrence_quotas_keep_the_selected_date_set_when_published():
+    from packages.contracts.schemas import PolicyDefinition
+
+    dates = {'date_set_id': str(uuid.UUID(int=1)), 'starts_on': '2026-10-01', 'repeat': True}
+    direct = {'kind': 'block_quota', 'metric': 'duties', 'comparison': 'minimum', 'amount': 3,
+              'window_alignment': 'date_set_occurrence', **dates}
+    catalogue = {'kind': 'catalogue', 'catalogue_version': 2, 'id': 'workload_limit', 'on': True,
+                 'lines': [{'id': str(uuid.UUID(int=2)), 'measure': 'duties',
+                            'period': {'kind': 'date_set_occurrence', **dates},
+                            'numbers': {'min': {'value': 3, 'level': 'mandatory'}}}]}
+    definitions = [PolicyDefinition.model_validate({'rule': rule}).model_dump(mode='json')
+                   for rule in (direct, catalogue)]
+    assert through_the_row(definitions) == without_notes(definitions)
+
+
 def more_kinds(types, ranks, services):
     rank = {'conditions': [{'field': 'category_ids', 'values': ranks[:1]}]}
     return {'handover_overlap': {'service_id': services[0], 'from_type_id': types[0], 'from_start': '08:00',
                                  'to_type_id': types[-1], 'to_start': '12:00', 'minutes': 30},
             'spread_evenly': {'holder': 'supervisors', 'within': 'session', 'mode': 'levelled', 'maximum_gap': 1},
-            'supervision_continuity': {'minimum_pairings': 2, 'period_days': 14, 'supervisor_conditions': rank},
+            'supervision_continuity': {'minimum_pairings': 2, 'period_days': 14, 'supervisor_conditions': rank,
+                                       'fallback_period_days': 28, 'fallback_minimum_pairings': 1, 'primary_miss_percent': 30},
             'absence_closure': {'auto_close': True, 'exclude_from_workload_targets': False},
             'duty_alternation': {'alternation_unit': 'session', 'sequence_starts_on': '2026-10-01', 'tolerance_units': 1,
-                                 'priority_groups': [rank]}}
+                                 'priority_groups': [rank]},
+            'weekday_rotation': {}, 'slot_fairness': {'avoid_consecutive_weeks': False, 'tolerance_units': 2},
+            'day_pairing_limit': {'maximum': 2, 'window_weeks': 3, 'first_start_time': '08:00', 'first_end_time': '12:00',
+                                  'second_where': {'conditions': [{'field': 'assignment_type_ids', 'values': [types[0]]}]}}}
 
 
 def test_every_kind_of_rule_means_the_same_after_the_row():

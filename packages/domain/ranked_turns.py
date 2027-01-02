@@ -61,7 +61,10 @@ def asks_for_ranked_turns(policy):
     expands or checks the rules says what is wrong with them."""
     if policy.get('status', 'active') != 'active' or not policy.get('active', True):
         return False
-    rule = policy['definition']['rule']
+    definition = policy.get('definition')
+    rule = definition.get('rule') if isinstance(definition, dict) else None
+    if not isinstance(rule, dict):
+        return False
     if rule.get('kind') != 'catalogue':
         return rule.get('aim') == RANKED_TURNS
     lines = rule.get('lines')
@@ -76,7 +79,12 @@ def asks_for_ranked_turns(policy):
 
 def ranked_goals(data):
     """Each ranked line, split into its calendar turn periods exactly as the weighted readers split theirs."""
-    if not any(map(asks_for_ranked_turns, data['policies'])):
+    policies = data['policies']
+    cached = data.get('_has_ranked_turns')
+    if cached is not None and cached[0] is policies:
+        if not cached[1]:
+            return []
+    elif not any(map(asks_for_ranked_turns, policies)):
         return []  # every check asks: a rota with no ranked line pays one pass over its lines
     return [policy for group in goal_groups(data, ranked=True) for policy in group]
 
@@ -232,11 +240,26 @@ def turn_levels(totals):
     `totals` maps (tier, pool, person) to its counts. Raising the lowest level before the next
     is the lexicographic maximin order, so nobody repeats while an eligible person could be served.
     """
-    levels = defaultdict(int)
+    levels, highest = {}, {}
     for (tier, _, _), row in totals.items():
-        for level in range(1, total(row) + 1):
-            levels[tier, level] += 1
-    return dict(levels)
+        turns = total(row)
+        if turns <= 0:
+            continue
+        # Insert newly reached levels in first-seen order, even when tiers interleave.
+        previous = highest.get(tier, 0)
+        if turns > previous:
+            for level in range(previous + 1, turns + 1):
+                levels[tier, level] = 0
+            highest[tier] = turns
+        levels[tier, turns] += 1
+
+    # Convert exact totals to counts at or above each level, once per tier.
+    for tier, maximum in highest.items():
+        served = 0
+        for level in range(maximum, 0, -1):
+            served += levels[tier, level]
+            levels[tier, level] = served
+    return levels
 
 
 def stage_values(tiers, levels):
@@ -590,6 +613,15 @@ def _prove(snapshot, check, deadline):
     seen = observed(snapshot, ranked_goals(snapshot), snapshot['shifts'], eligible)
     if unknown_history(seen['totals']):
         return 'unverified', 'unknown_history', eligible, {}
+    # held_places preserves whole-duty headcounts, including people with no ranked
+    # turn. A missing seat would shrink the baseline before those counts are held.
+    booked = {(s['id'], p['person_id']): p for s in snapshot['shifts'] for p in s['participants']}
+    editable = prepared['editable']
+    if any(key[0] in editable and key not in prepared['choices'] for key in booked):
+        return 'unverified', 'changed_links', eligible, {}
+    for (_, partner), sid, pid, _ in seen['placements']:
+        if sid in editable and partner is not None and (sid, pid, partner) not in prepared['pairings']:
+            return 'unverified', 'changed_links', eligible, {}
     constants = dict(prepared['ranked_constants'])
     ranked = [n for n, (name, _) in enumerate(tiers) if name.startswith('ranked_')]
     if not ranked:
@@ -602,7 +634,6 @@ def _prove(snapshot, check, deadline):
     tiers = [(name, terms) for name, terms in tiers[:ranked[-1] + 1]
              if name not in ('requested_cover_at_source', 'requested_work_at_source')]
     first = next(n for n, (name, _) in enumerate(tiers) if name.startswith('ranked_'))
-    booked = {(s['id'], p['person_id']): p for s in snapshot['shifts'] for p in s['participants']}
     control.reserve_seconds = 0
     solver = cp_model.CpSolver()
     solver.parameters.num_search_workers = 1
@@ -732,9 +763,9 @@ def ranked_report(data, shifts, policies, raw_policies, add, check, *, proof=Non
         except TimeLimit:
             decision, reason, eligible, values = 'unverified', 'UNKNOWN', None, {}
         seen = observed(data, policies, shifts, eligible or {})
-    # No counted place only once the opportunities are known: a proof that was never prepared, or ran out of
-    # time, keeps its unknown status even on an empty rota.
-    if eligible is not None and not seen['placements'] and not any(eligible.values()):
+    # An empty pool clears only a complete proof. A missing booking can itself
+    # remove the last opportunity from the model.
+    if decision == 'proven' and eligible is not None and not seen['placements'] and not any(eligible.values()):
         decision, reason = 'not_applicable', 'no_counted_places'
     elif unknown_history(seen['totals']):
         # A missing or overlapping history never reads as zero, so neither a fresh vector nor a check proves it.

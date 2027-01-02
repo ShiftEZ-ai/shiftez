@@ -44,6 +44,9 @@ MESSAGES = {
     'RANK_NOT_SUPERVISED': 'A rule stops them supervising this rank.',
     'ATTACHMENT_ELSEWHERE': 'This trainee is attached to another supervisor on this session.',
     'CAPACITY_FULL': 'Already supervising as many trainees as allowed.',
+    'MIN_REST': 'Mandatory rest between duties would be too short.',
+    'REST_AFTER_DUTY_RUN': 'Mandatory rest after a duty run would be too short.',
+    'CONSECUTIVE_DUTY_DAYS': 'Mandatory consecutive-duty limit would be exceeded.',
     'PAIRING_REFUSED': 'Naming them would add a mandatory problem to the rota.',
 }
 RESTRICTED = {'code': 'RESTRICTED', 'message': 'Not available to supervise; the details are restricted.',
@@ -60,7 +63,7 @@ def _reason(disclosure, code):
     """Disclose a credential or attendance cause only to roles that may read it; otherwise one generic reason.
     `disclosure` is what the actor may read: {'grants': ..., 'planner': ...}."""
     if (code in CREDENTIAL_CODES and not disclosure['grants']
-            or code in reasons.ATTENDANCE_CODES and not disclosure['planner']):
+            or code in (reasons.ATTENDANCE_CODES | reasons.REST_CODES) and not disclosure['planner']):
         return RESTRICTED
     return {'code': code, 'message': MESSAGES[code], 'credential_remediable': code in reasons.GRANT_CODES}
 
@@ -427,16 +430,32 @@ def name_supervisors(db, actor, workspace, proposed, comers, chosen=None, *, pic
 
 
 def pick_order(data, shift, trainee, supervisors):
-    """Who supervises this trainee when nobody is asked: whom the rules attach them to, required before preferred, then the
-    one with the fewest trainees on this duty, then a fixed order, so that the same data always gives the same person."""
+    """Who supervises this trainee when nobody is asked.
+
+    Required attachments win first. Among the remaining candidates, the current
+    named-pair load across the complete snapshot is minimised, then the load on
+    this duty, then the stable person id breaks ties. The snapshot includes a
+    linked context rota, so automatic naming cannot systematically favour a
+    supervisor already carrying more pairings there.
+    """
     from packages.domain.validation import attached_to, presence_intervals
+    from packages.domain.recurrence import inactive
     links = [attached_to(data, trainee['person_id'], shift, a, b) for a, b in presence_intervals(trainee)]
     taken = [p.get('supervisor_person_id') for p in shift['participants'] if p['person_id'] != trainee['person_id']]
+    loads = {pid: 0 for pid in supervisors}
+    for row in (data or {}).get('shifts', ()):
+        if inactive(row):
+            continue
+        for participant in row.get('participants', ()):
+            supervisor = participant.get('supervisor_person_id')
+            if (supervisor in loads
+                    and not (row.get('id') == shift.get('id') and participant.get('id') == trainee.get('id'))):
+                loads[supervisor] += 1
 
     def order(pid):
         attached = [link.get(pid) for link in links]
         rank = 2 if None in attached else 0 if 'required' in attached else 1
-        return rank, taken.count(pid), pid
+        return rank, loads[pid], taken.count(pid), pid
     return sorted(supervisors, key=order)
 
 
@@ -456,12 +475,16 @@ def _choices_body(index, shift_id, trainee_person_id, visible, disclosure):
         # Configured: no named supervisor is needed for this participation (never the unconfigured answer).
         return {'supervision_configured': True, 'is_trainee': False, 'eligible_ids': [], 'decisions': []}
     kept = [p for p in shift['participants'] if p['id'] != trainee['id']]
-    plan = supervision_plan(index, shift, kept, trainee, {}, choices_only=True)['supervision']
-    chosen = {choice['supervisor_person_id'] for choice in plan['choices']} & visible
     context, pool_target = supervision_pool_context(data, shift, kept)
     definition = _effective_type_definition_view(context, pool_target)
-    pool_cache = {}
+    pool_cache = {'duties': index['duties']}
     decisions = []
+
+    # Keep hidden participants in the trials. Only the resulting decisions are filtered for disclosure.
+    pool = frozenset.intersection(*(reasons.pool_ids(context, pool_target, a, b, definition, pool_cache=pool_cache)
+                                    for a, b in intervals))
+    plan = supervision_plan(index, shift, kept, trainee, {}, choices_only=True, prepared_pool=(intervals, pool))
+    chosen = {choice['supervisor_person_id'] for choice in plan['supervision']['choices']} & visible
     for supervisor in sorted((p for p in kept if p['person_id'] in visible),
                              key=lambda p: (data['people'][p['person_id']]['display_name'].casefold(), p['person_id'])):
         pid = supervisor['person_id']

@@ -1,10 +1,11 @@
 """The new Schedule's other layouts (`?look=new`): Month, Day, Year and Coverage on real rotas, and two drafts compared."""
+from pathlib import Path
 import re
 
 import pytest
 from playwright.sync_api import expect
 
-from .test_browser import browser, live_server, sign_in  # noqa: F401
+from .test_browser import browser, draft_chip, live_server, sign_in  # noqa: F401
 from .browser_acceptance_support import shot
 
 pytestmark = pytest.mark.browser
@@ -251,7 +252,10 @@ def test_a_month_and_a_coverage_offer_what_the_week_does(browser, live_server, h
         page.keyboard.press('Escape')
         expect(menu).to_have_count(0)
         # A published day around the draft is grey and read-only.
-        expect(page.locator('.wl-day.wl-ctx .wl-line.wl-ctx').first).to_be_visible()
+        published = page.locator('.wl-day.wl-ctx .wl-line.wl-ctx').first
+        expect(published).to_be_visible()
+        # The menu for the read-only line still follows its content.
+        expect(published.locator(':scope > * + .pchip-more')).to_have_count(1)
         # The session's card names when, where and the rules; a modifier adds the session to the selection.
         page.mouse.move(2, 2)
         line.hover()
@@ -361,6 +365,310 @@ def test_year_never_says_that_a_published_day_with_somebody_away_is_well(browser
         fine = old.get_by_role('button', name='4 Oct 2026: October rota, published, 1 session', exact=True)
         expect(fine.locator('.sd-dot')).to_have_class('sd-dot issued')
         expect(page.get_by_role('list', name='Published and draft days')).not_to_contain_text('No issues')
+        assert not errors, errors
+    finally:
+        context.close()
+
+
+_OVERFLOW_GUARD = Path(__file__).with_name('overflow_guard.js').read_text(
+    encoding='utf-8',
+)
+
+_BIDI_AUDIT_JS = """() => {
+  const root = document.querySelector('#schedule-view');
+  if (!root) return {bdiCount: 0, unwrapped: ['missing #schedule-view'], leaked: []};
+  const arabic = /[\\u0600-\\u06FF]/;
+  const isolate = /[\\u2066-\\u2069]/;
+  const unwrapped = [];
+  const leaked = [];
+  let bdiCount = 0;
+  const tw = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  for (let n = tw.nextNode(); n; n = tw.nextNode()) {
+    const text = n.data || '';
+    const parent = n.parentElement;
+    if (!parent || !parent.checkVisibility({opacityProperty: true})) continue;
+    if (isolate.test(text)) leaked.push(text.slice(0, 80));
+    if (parent.closest('.sr-only')) continue;
+    if (arabic.test(text)) {
+      if (parent.closest('bdi')) bdiCount++;
+      else {
+        const cls = [...parent.classList].join('.');
+        const tag = parent.tagName.toLowerCase();
+        unwrapped.push(`${tag}.${cls}: ${text.trim().slice(0, 60)}`);
+      }
+    }
+  }
+  for (const el of root.querySelectorAll('[data-ctip],[data-tip],[aria-label]')) {
+    for (const attr of ['data-ctip', 'data-tip', 'aria-label']) {
+      const val = el.getAttribute(attr);
+      if (val && isolate.test(val)) leaked.push(`${attr}:${val.slice(0, 60)}`);
+    }
+  }
+  return {bdiCount, unwrapped, leaked};
+}"""
+
+
+def test_coverage_1024px_wraps_long_and_arabic_clinic_names_without_overflow(
+    browser, live_server, h,
+):
+    from .test_browser_schedule import at, checked, watch
+
+    long_en = (
+        'Outpatient Subspecialty Consultative Assessment Clinic Wing North'
+    )
+    long_ar = 'عيادة التقييم التخصصي الخارجي للقلب والأوعية الدموية'
+    svc_en = h.configure(
+        'services', {'name': long_en, 'starts_on': '2020-01-01'},
+    )['record']['id']
+    svc_ar = h.configure(
+        'services', {'name': long_ar, 'starts_on': '2020-01-01'},
+    )['record']['id']
+    loc_type = h.get('admin', '/api/catalogues')['location_types'][0]['id']
+    loc_ar = h.configure(
+        'locations',
+        {
+            'name': 'مبنى العيادات التخصصية الشمالي',
+            'starts_on': '2020-01-01',
+            'location_type_id': loc_type,
+            'capacity': 4,
+        },
+    )['record']['id']
+    person = h.configure(
+        'people', {'display_name': 'د. سامي المنصور', 'active': True},
+    )['record']['id']
+    w = h.workspace('Coverage 1024 overflow', '2026-10-11', '2026-10-18')
+    start, end = at(14)
+    for svc, loc in ((svc_en, h.seed['locations'][0]), (svc_ar, loc_ar)):
+        w = h.command(
+            'coordinator',
+            'shift.create',
+            {
+                'workspace_id': w['id'],
+                'assignment_type_id': h.seed['type'],
+                'location_id': loc,
+                'service_ids': [svc],
+                'start': start,
+                'end': end,
+                'participants': [
+                    {'person_id': person, 'start': start, 'end': end},
+                ],
+                'attributes': {},
+                'override_reason': 'Synthetic 1024px coverage test',
+            },
+            revision=w['revision'],
+        )['workspace']
+    d = checked(h, w)
+    context, page = sign_in(
+        browser,
+        live_server,
+        'coordinator',
+        {'width': 1024, 'height': 768},
+        todays_look=False,
+    )
+    errors = watch(page)
+    try:
+        show_new(page, f"schedule/coverage/2026-10-14?edit={d['id']}&look=new")
+        groups = page.locator('.wl-cover .wl-cover-group')
+        expect(groups.filter(has_text=long_en)).to_be_visible()
+        expect(groups.filter(has_text=long_ar)).to_be_visible()
+        findings = page.evaluate(
+            _OVERFLOW_GUARD, {'allow': [], 'focus': False},
+        )
+        assert findings == [], findings
+        assert not errors, errors
+    finally:
+        context.close()
+
+
+def test_arabic_names_are_isolated_in_bdi_across_schedule_layouts(
+    browser, live_server, h,
+):
+    from .test_browser_schedule import at, checked, watch
+
+    person_name = 'د. سارة العتيبي'
+    clinic_name = 'عيادة الباطنة العامة'
+    place_name = 'مبنى العيادات الشمالي'
+    rank_name = 'طبيب مقيم أول'
+    person = h.configure(
+        'people',
+        {'display_name': person_name, 'active': True},
+    )['record']['id']
+    rank = h.configure(
+        'categories', {'name': rank_name, 'starts_on': '2020-01-01'},
+    )['record']['id']
+    h.command(
+        'coordinator',
+        'membership.create',
+        {
+            'person_id': person,
+            'category_id': rank,
+            'starts_on': '2020-01-01',
+        },
+    )
+    clinic = h.configure(
+        'services', {'name': clinic_name, 'starts_on': '2020-01-01'},
+    )['record']['id']
+    loc_type = h.get('admin', '/api/catalogues')['location_types'][0]['id']
+    place = h.configure(
+        'locations',
+        {
+            'name': place_name,
+            'starts_on': '2020-01-01',
+            'location_type_id': loc_type,
+            'capacity': 4,
+        },
+    )['record']['id']
+    w = h.workspace('Arabic bidi layouts', '2026-10-11', '2026-10-18')
+    for start, end in (at(14, '08', '12'), at(14, '10', '14')):
+        w = h.command(
+            'coordinator',
+            'shift.create',
+            {
+                'workspace_id': w['id'],
+                'assignment_type_id': h.seed['type'],
+                'location_id': place,
+                'service_ids': [clinic],
+                'start': start,
+                'end': end,
+                'participants': [
+                    {'person_id': person, 'start': start, 'end': end},
+                ],
+                'attributes': {},
+                'override_reason': 'Synthetic Arabic clash fixture',
+            },
+            revision=w['revision'],
+        )['workspace']
+    d = checked(h, w)
+    context, page = sign_in(
+        browser,
+        live_server,
+        'coordinator',
+        {'width': 1440, 'height': 900},
+        todays_look=False,
+    )
+    errors = watch(page)
+    edit = f"?edit={d['id']}&look=new"
+    try:
+        # Week + People bench
+        show_new(page, 'schedule/week/2026-10-14' + edit)
+        expect(page.locator('#schedule-view .wk-grid')).to_be_visible()
+        expect(
+            page.locator('.wg-bench [data-bench-person]').first,
+        ).to_be_visible()
+        res = page.evaluate(_BIDI_AUDIT_JS)
+        assert res['bdiCount'] > 0 and not res['unwrapped'] and not res['leaked'], (
+            'week',
+            res,
+        )
+
+        # Month (including clash trouble text "<name> in two places")
+        show_new(page, 'schedule/month/2026-10-14' + edit)
+        clash_line = page.locator('.wl-month .wl-line').filter(
+            has_text='in two places',
+        ).first
+        expect(clash_line).to_be_visible()
+        expect(clash_line.locator('b > bdi').first).to_be_visible()
+        res = page.evaluate(_BIDI_AUDIT_JS)
+        assert res['bdiCount'] > 0 and not res['unwrapped'] and not res['leaked'], (
+            'month',
+            res,
+        )
+
+        # Day (Hours)
+        show_new(page, 'schedule/day/2026-10-14' + edit)
+        expect(page.locator('.wl-hours .wl-rh').first).to_be_visible()
+        res = page.evaluate(_BIDI_AUDIT_JS)
+        assert res['bdiCount'] > 0 and not res['unwrapped'] and not res['leaked'], (
+            'day',
+            res,
+        )
+
+        # List
+        show_new(page, 'schedule/list/2026-10-14' + edit)
+        expect(page.locator('#schedule-view table tbody tr').first).to_be_visible()
+        res = page.evaluate(_BIDI_AUDIT_JS)
+        assert res['bdiCount'] > 0 and not res['unwrapped'] and not res['leaked'], (
+            'list',
+            res,
+        )
+
+        # People by rank
+        show_new(page, 'schedule/week/2026-10-14' + edit)
+        page.get_by_role('button', name=re.compile('^All views')).click()
+        page.get_by_role(
+            'menuitemradio', name='People by rank', exact=True,
+        ).click()
+        expect(
+            page.locator(f'#schedule-view [data-row-person="{person}"]'),
+        ).to_be_visible()
+        res = page.evaluate(_BIDI_AUDIT_JS)
+        assert res['bdiCount'] > 0 and not res['unwrapped'] and not res['leaked'], (
+            'people-by-rank',
+            res,
+        )
+
+        # Coverage
+        show_new(page, 'schedule/coverage/2026-10-14' + edit)
+        expect(page.locator('.wl-cover .wl-cover-group').first).to_be_visible()
+        res = page.evaluate(_BIDI_AUDIT_JS)
+        assert res['bdiCount'] > 0 and not res['unwrapped'] and not res['leaked'], (
+            'coverage',
+            res,
+        )
+
+        assert not errors, errors
+    finally:
+        context.close()
+
+
+def test_search_enter_filters_and_move_dialog_populates_targets(
+    browser, live_server, h,
+):
+    from .test_browser_schedule import at, checked, watch
+
+    person = h.configure(
+        'people', {'display_name': 'Dr. Nadia Qasim', 'active': True},
+    )['record']['id']
+    w = h.workspace('Search enter and move', '2026-10-11', '2026-10-18')
+    w = h.shift(w, *at(14, '08', '12'), people=[person])['workspace']
+    w = h.shift(w, *at(15, '08', '12'), people=[])['workspace']
+    d = checked(h, w)
+    context, page = sign_in(
+        browser,
+        live_server,
+        'coordinator',
+        {'width': 1440, 'height': 900},
+        todays_look=False,
+    )
+    errors = watch(page)
+    try:
+        show_new(page, f"schedule/week/2026-10-14?edit={d['id']}&look=new")
+        search = page.get_by_role('searchbox', name='Search sessions')
+        search.fill('Nadia Qasim')
+        search.press('Enter')
+        expect(page.locator('.wb-strip')).to_contain_text(
+            'Search: Nadia Qasim',
+        )
+        expect(
+            page.locator(f'#schedule-view .wk-cell {draft_chip(person)}'),
+        ).to_be_visible()
+        page.get_by_role('button', name='Show all').click()
+        expect(page.locator('.wb-strip')).to_be_hidden()
+
+        chip = page.locator(
+            f'#schedule-view .wk-cell {draft_chip(person)}',
+        ).first
+        chip.click(button='right')
+        page.get_by_role('menuitem', name='Move to…').click()
+        dlg = page.get_by_role(
+            'dialog', name=re.compile(r'^Move Dr\. Nadia Qasim'),
+        )
+        expect(dlg).to_be_visible()
+        select = dlg.get_by_label('Move to session', exact=True)
+        expect(select.locator('option:not([disabled])')).to_have_count(1)
+        expect(select.locator('option:not([disabled])').first).to_contain_text(
+            'Thu 15 Oct',
+        )
         assert not errors, errors
     finally:
         context.close()

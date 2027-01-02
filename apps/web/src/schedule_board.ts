@@ -1,12 +1,12 @@
 /** Board: a column for each value of the view's group (what needs fixing, a clinic, a day …), every session a card. */
-import {el,emptyLine,formatDate,formatTime,hoverCard,plural,overflowMore,LEGEND_ORDER} from './dom.js';
+import {bidi,el,emptyLine,formatDate,formatTime,hoverCard,plural,overflowMore,LEGEND_ORDER} from './dom.js';
 import {ownDutyNotice} from './planner_week.js';
 import {shiftPlace} from './schedule_item.js';
 import {dressSessions,issuesMark,markMore,sessionCard,sessionEntries,withMenu} from './schedule_dress.js';
 import {clashMark} from './double_booking.js';
 import {sessionPeople} from './schedule_people.js';
 import {factsOf,headed,troublesOn,lockOf,lockWords,waitOf,waitWords,fixCount,weekdayName,dayNumber,type LayoutBoard,type Shown} from './schedule_layout.js';
-import {wbIcon,type WbIcon} from './wb_icons.js';
+import {wbIcon,type WbIcon} from './icons.js';
 import type {SessionState} from './schedule_facts.js';
 import type {Row} from './types.js';
 
@@ -26,11 +26,11 @@ export function boardLayout(host:HTMLElement,b:LayoutBoard,o:{/** The view's own
   const card=(s:Row,siblings:string[],column:string)=>{
     const f=facts.of(s),type=b.duty(s),place=shiftPlace(b.ctx,s),day=f.day,notice=ownDutyNotice(s,b.ctx.me.person_id,!!s.context||b.data.workspace.status==='published'),time=`${formatTime(s.start,b.zone)}–${formatTime(s.end,b.zone)}`;
     const open=el('button',{type:'button',class:'wl-card-open','data-ctip':type.name,'data-details':'session:'+s.id,'aria-label':[type.name,place,formatDate(day,b.zone),time,f.trouble?troublesOn(b,f):f.state==='closed'?'closed':'',lockWords(b,[s]),waitWords(b,[s])].filter(Boolean).join(', ')},
-      type.icon()?el('span',{class:'wl-ico duty-'+type.hue,'aria-hidden':'true'},type.icon()):null,el('b',{class:'truncate'},type.name),el('span',{class:'wl-card-when'},`${weekdayName(day)} ${dayNumber(day)} · ${time}`));
+      type.icon()?el('span',{class:'wl-ico duty-'+type.hue,'aria-hidden':'true'},type.icon()):null,el('b',{class:'truncate'},bidi(type.name)),el('span',{class:'wl-card-when'},`${weekdayName(day)} ${dayNumber(day)} · ${time}`));
     open.addEventListener('click',()=>b.open('session',String(s.id),siblings));
     // Sessions of one duty at one time differ by where they are; a column of that place has said it.
     const words=o.written?.(s)||'',issues=issuesMark(b,[s],type.name),clash=b.hooks&&clashMark(s,()=>b.hooks!.refresh(),()=>b.hooks!.live?.().shifts.find(x=>x.id===s.id)||s);
-    const n=el(o.still?'div':'li',{class:`wl-card duty-${b.tint(s)}${f.state==='fix'?' bad':f.state==='closed'?' closed':''}`,'data-session':String(s.id)},el('div',{class:'wl-card-top'},open,lockOf(b,[s]),waitOf(b,[s]),issues),words?el('p',{class:'wl-card-place'},words):place&&place!==column&&place!==type.name?el('p',{class:'wl-card-place truncate'},place):null,
+    const n=el(o.still?'div':'li',{class:`wl-card duty-${b.tint(s)}${f.state==='fix'?' bad':f.state==='closed'?' closed':''}`,'data-session':String(s.id)},el('div',{class:'wl-card-top'},open,lockOf(b,[s]),waitOf(b,[s]),issues),words?el('p',{class:'wl-card-place'},bidi(words)):place&&place!==column&&place!==type.name?el('p',{class:'wl-card-place truncate'},bidi(place)):null,
       (t=>t.length?el('p',{class:'err'},troublesOn(b,{...f,troubles:t})):null)(f.troubles.filter(t=>!['open','lead','supervisor'].includes(t.kind)&&!(notice&&t.kind==='away'&&t.person===b.ctx.me.person_id))),clash||null,notice?el('strong',{},notice):null,
       f.state==='closed'?el('p',{class:'muted'},'Closed'):el('div',{class:'wl-card-people'},...sessionPeople(b,s,o.still?{still:true}:{limit:6})));
     dressSessions(b,n,[s],{menu:false});if(b.hooks)hoverCard(open,()=>sessionCard(b,s));withMenu(b,open,'Actions for '+type.name,()=>sessionEntries(b,[s]));
@@ -47,7 +47,7 @@ export function boardLayout(host:HTMLElement,b:LayoutBoard,o:{/** The view's own
       more.addEventListener('click',()=>{const next=cards.children.length-1;li.remove();draw(from+limit);cards.children[next]?.querySelector('button')?.focus();});cards.append(li);};
     draw(0);
     root.append(el('section',{class:'wl-col',role:'listitem','aria-label':`${shown.name}, ${plural(list.length,'session')}`},
-      el('h3',{class:'wl-col-head'},shown.icon()?el('span',{class:'wl-ico duty-'+shown.hue,'aria-hidden':'true'},shown.icon()):null,headed(b,shown,el('span',{class:'truncate'},shown.name)),el('small',{},String(list.length)),el('span',{class:'grow'}),b.groupLabel||o.columns?waitOf(b,list):null,b.groupLabel||o.columns?fixCount(b.legend,facts.toFix(list)):null),
+      el('h3',{class:'wl-col-head'},shown.icon()?el('span',{class:'wl-ico duty-'+shown.hue,'aria-hidden':'true'},shown.icon()):null,headed(b,shown,el('span',{class:'truncate'},bidi(shown.name))),el('small',{},String(list.length)),el('span',{class:'grow'}),b.groupLabel||o.columns?waitOf(b,list):null,b.groupLabel||o.columns?fixCount(b.legend,facts.toFix(list)):null),
       list.length?cards:emptyLine('No sessions')));
   }
   host.replaceChildren(root);
@@ -59,7 +59,7 @@ function boardTable(all:readonly {shown:Shown;list:Row[]}[],facts:ReturnType<typ
   const body=el('tbody',{}),drawn=all.filter(c=>c.list.length),cols=Math.min(PAPER_COLUMNS,Math.max(1,drawn.length));
   for(let at=0;at<drawn.length;at+=PAPER_COLUMNS){
     const band=drawn.slice(at,at+PAPER_COLUMNS),blanks=Array.from({length:cols-band.length},()=>0);
-    body.append(el('tr',{class:'wl-cover-head'},...band.map(({shown,list})=>el('th',{scope:'col'},shown.name,' ',el('small',{},[String(list.length),facts.toFix(list)?`${facts.toFix(list)} to fix`:'',said(list)].filter(Boolean).join(' · ')))),...blanks.map(()=>el('td',{}))));
+    body.append(el('tr',{class:'wl-cover-head'},...band.map(({shown,list})=>el('th',{scope:'col'},bidi(shown.name),' ',el('small',{},[String(list.length),facts.toFix(list)?`${facts.toFix(list)} to fix`:'',said(list)].filter(Boolean).join(' · ')))),...blanks.map(()=>el('td',{}))));
     for(let r=0;r<Math.max(...band.map(c=>c.list.length));r++)body.append(el('tr',{},...band.map(c=>el('td',{},c.list[r]?card(c.list[r],c.shown.name):null)),...blanks.map(()=>el('td',{}))));}
   return el('table',{class:'wl-board-paper','aria-label':'Board'},body);
 }

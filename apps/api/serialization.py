@@ -2,6 +2,7 @@ from collections.abc import Mapping
 from collections import OrderedDict
 from datetime import date, datetime
 from copy import deepcopy
+from functools import lru_cache
 import json
 import gzip
 import logging
@@ -45,7 +46,7 @@ JOB_INPUT_FIELDS = ('generation_engine', 'strict_weekly_rounds', 'generation_opt
                     'quota_policy_limit', 'planning_group_version_id', 'planning_group_id', 'lookahead', 'planning_context',
                     'proof_scope', 'completion', 'planning_population', 'generation_session_ids', 'generation_manifest', 'continuation',
                     'planner_command_kind', 'planner_source_fingerprint', 'planner_expected_revision', 'fill_options',
-                    '_deferred_generation', 'sequence_bound')
+                    '_deferred_generation', 'sequence_bound', '_linked_quota')
 
 
 def json_array_rows(db, value, name, *, strings=False):
@@ -117,7 +118,7 @@ def fast_json_response(value, *, headers=None):
 _WORKSPACE_JSON_CACHE: OrderedDict[tuple, tuple[bytes, bytes | None]] = OrderedDict()
 _WORKSPACE_JSON_LOCK = Lock()
 _WORKSPACE_JSON_BYTES = 0
-_WORKSPACE_JSON_ENTRY_LIMIT = 8
+_WORKSPACE_JSON_ENTRY_LIMIT = 32
 _WORKSPACE_JSON_MAX_BYTES = 64 * 1024 * 1024
 
 
@@ -251,7 +252,7 @@ def invalidate_workspace_json_cache(engine, *, organisation_id=None, workspace_i
                 continue
             if (existing[0]() is root
                     and (organisation_id is None or existing[2] == organisation_id)
-                    and (workspace_id is None or (len(existing) > 4 and existing[4] == workspace_id))):
+                    and (workspace_id is None or (len(existing) > 4 and existing[4] in (workspace_id, None)))):
                 evicted = _WORKSPACE_JSON_CACHE.pop(existing, None)
                 if evicted is not None:
                     _WORKSPACE_JSON_BYTES -= _workspace_entry_bytes(evicted)
@@ -314,7 +315,13 @@ def compact_reply(result):
     return result
 
 
+# Home, personal sign-in activity and bulk history share these projections. The durable
+# envelope is private unless the audit view explicitly selects a public field.
+AUDIT_ENVELOPE_FIELDS = ('organisation_id', 'impersonator_id', 'support_grant_id', 'target_type', 'outcome',
+                         'ip_address', 'user_agent', 'request_id', 'trace_id', 'schema_version',
+                         'before_summary', 'after_summary')
 _RECORD_EXCLUSIONS = {
+    'audit_events': AUDIT_ENVELOPE_FIELDS,
     'publications': ('calendar_lineage',),
     'push_subscription_versions': ('endpoint_ciphertext', 'endpoint_digest', 'p256dh_ciphertext', 'auth_ciphertext'),
     'organisations': ('paused_at', 'paused_reason', 'pause_billed'),
@@ -332,7 +339,7 @@ _RECORD_EXCLUSIONS = {
     'feedback_reports': ('screenshot', 'screenshot_media_type'),
     # Draft configuration entries hold department values outside any catalogue's read scope; the item read is
     # the one scoped reader (issue 195).
-    'workspaces': ('input_entries',),
+    'workspaces': ('input_entries', 'series_selection'),
 }
 
 
@@ -370,6 +377,11 @@ def _record_plan(cls, exclude):
         plan = (table, tuple(specs))
         _RECORD_PLAN[key] = plan
     return plan
+
+
+# Words typed about a person's leave or request. They live only on the record's own row, where removing a leaver's details
+# clears them, never in stores that cannot be rewritten: command receipts, definition history and saved rota inputs.
+TYPED_LEAVE_TEXT = ('private_reason', 'source_ref')
 
 
 def record(row, exclude=(), *, replaced=()):
@@ -429,6 +441,8 @@ def _finish_record(table, value, row=None):
     if table == "rotations":
         # Bulk rows were detached and never loaded the attachment relationship.
         value['mentor_id'] = row.attachment_mentor_id if row is not None else None
+        if not value.get('include_service_ids') and value.get('service_id'):
+            value['include_service_ids'] = [value['service_id']]
     if table == 'publications' and 'validation' in value:
         value['validation'] = without_round_evidence(value['validation'])
     if table == 'workspaces' and 'validation' in value:
@@ -488,21 +502,34 @@ def records_many(db, sources, *, exclude=None, order_by=None, execution_options=
     return result
 
 
+def active_closure_links(linked):
+    """`linked`: which sessions. The status is a constant, so PostgreSQL still binds one session array for the whole read."""
+    from sqlalchemy import literal_column
+    from .models import CapacitySlotAbsenceClosure as Closure
+    return linked & (Closure.status == literal_column("'active'"))
+
+
 def shift_link_rows(db, ids, *, include_participants, execution_options=None):
-    """Read clinics and public assignment records in one typed statement."""
+    """Read clinics and public assignment records in one typed statement.
+
+    Yields (session, clinic, None), (session, None, assignment), and (session, None, None) for a session with
+    capacity-slot closures, so that only a session that has some is read again for them."""
     from sqlalchemy import Date, DateTime, any_, bindparam, null, union_all
     from sqlalchemy.dialects.postgresql import ARRAY
-    from .models import Assignment, ShiftService
+    from .models import Assignment, CapacitySlotAbsenceClosure as Closure, ShiftService
 
     if db.get_bind().dialect.name == 'postgresql':
         shift_ids = bindparam('shift_ids', ids, type_=ARRAY(ShiftService.shift_id.type))
         links = ShiftService.shift_id == any_(shift_ids)
         participant_links = Assignment.shift_id == any_(shift_ids)
+        closure_links = active_closure_links(Closure.shift_id == any_(shift_ids))
     else:
         links = ShiftService.shift_id.in_(ids)
         participant_links = Assignment.shift_id.in_(ids)
+        closure_links = active_closure_links(Closure.shift_id.in_(ids))
     if not include_participants:
-        query = select(ShiftService.shift_id, ShiftService.service_id).where(links)
+        query = union_all(select(ShiftService.shift_id, ShiftService.service_id).where(links),
+                          select(Closure.shift_id, null()).where(closure_links))
         for shift_id, service_id in db.execute(query.execution_options(**(execution_options or {}))):
             yield shift_id, service_id, None
         return
@@ -519,16 +546,18 @@ def shift_link_rows(db, ids, *, include_participants, execution_options=None):
         shift_index = keys.index('shift_id')
         assign_cols = tuple(getattr(Assignment, key) for key in keys)
         service_cols = tuple(ShiftService.shift_id if key == 'shift_id' else null() for key in keys)
-        plan = (keys, dt_pairs, date_pairs, shift_index, assign_cols, service_cols)
+        closure_cols = tuple(Closure.shift_id if key == 'shift_id' else null() for key in keys)
+        plan = (keys, dt_pairs, date_pairs, shift_index, assign_cols, service_cols, closure_cols)
         _SHIFT_LINK_PLAN['assignment'] = plan
-    keys, dt_pairs, date_pairs, shift_index, assign_cols, service_cols = plan
-    assignments = select(*assign_cols, null()).where(participant_links)
+    keys, dt_pairs, date_pairs, shift_index, assign_cols, service_cols, closure_cols = plan
+    assignments = select(*assign_cols, null(), null()).where(participant_links)
     # Keep the assignment columns first in the UNION so results use their SQLAlchemy types.
-    services = select(*service_cols, ShiftService.service_id).where(links)
-    rows = db.execute(union_all(assignments, services).execution_options(**(execution_options or {}))).all()
+    services = select(*service_cols, ShiftService.service_id, null()).where(links)
+    closures = select(*closure_cols, null(), Closure.id).where(closure_links)
+    rows = db.execute(union_all(assignments, services, closures).execution_options(**(execution_options or {}))).all()
     for row in rows:
-        shift_id, service_id = row[shift_index], row[-1]
-        if service_id is not None:
+        shift_id, service_id, closure_id = row[shift_index], row[-2], row[-1]
+        if service_id is not None or closure_id is not None:
             yield shift_id, service_id, None
             continue
         value = dict(zip(keys, row))
@@ -552,13 +581,33 @@ def rows_many(db, sources, *, order_by=None):
     return result
 
 
+@lru_cache(maxsize=512)
+def _record_projection(name, columns, sqlite):
+    """One record type's rows as labelled JSON text, and the values to convert after decoding.
+
+    Built once for the same columns. It holds no filter, order, organisation or row: each read adds its own."""
+    from sqlalchemy import Boolean, Date, DateTime, JSON, Text, cast, func, literal
+
+    fields, typed = [], []
+    for key, column in columns:
+        value = func.json(column) if sqlite and isinstance(column.type, JSON) else column
+        fields.extend((literal(key), value))
+        if isinstance(column.type, DateTime):
+            typed.append((key, datetime.fromisoformat))
+        elif isinstance(column.type, Date):
+            typed.append((key, date.fromisoformat))
+        elif isinstance(column.type, Boolean):
+            typed.append((key, bool))
+    build = func.json_object if sqlite else func.json_build_object
+    return (literal(name).label('source'), cast(build(*fields), Text)), tuple(typed)
+
+
 def _values_many(db, sources, *, order_by=None, projected_columns=None, execution_options=None):
     import json
-    from sqlalchemy import Boolean, Date, DateTime, JSON, Text, cast, func, literal, union_all
+    from sqlalchemy import func, literal, union_all
     from . import models as m
 
     sqlite = db.bind.dialect.name == 'sqlite'
-    build = func.json_object if sqlite else func.json_build_object
     order_by = order_by or {}
     queries, converters = [], {}
     for name, (cls, where) in sources.items():
@@ -569,23 +618,13 @@ def _values_many(db, sources, *, order_by=None, projected_columns=None, executio
             from .db import live_mentorship_clause
             where = where & live_mentorship_clause()
         mapper = inspect(cls)
-        columns = ((column.key, column) for column in mapper.columns) if projected_columns is None else (
-            projected_columns[name].items())
-        fields, typed = [], []
-        for key, column in columns:
-            value = func.json(column) if sqlite and isinstance(column.type, JSON) else column
-            fields.extend((literal(key), value))
-            if isinstance(column.type, DateTime):
-                typed.append((key, datetime.fromisoformat))
-            elif isinstance(column.type, Date):
-                typed.append((key, date.fromisoformat))
-            elif isinstance(column.type, Boolean):
-                typed.append((key, bool))
-        converters[name] = typed
+        columns = (tuple((column.key, column) for column in mapper.columns) if projected_columns is None
+                   else tuple(projected_columns[name].items()))
+        projection, converters[name] = _record_projection(name, columns, sqlite)
         # Rank before serialization: private ordering expressions need not be public record fields.
         position = func.row_number().over(order_by=order_by[name]) if name in order_by else literal(0)
-        queries.append(select(literal(name).label('source'), cast(build(*fields), Text),
-                              position.label('position')).select_from(mapper.persist_selectable).where(where))
+        queries.append(select(*projection, position.label('position'))
+                       .select_from(mapper.persist_selectable).where(where))
     query = union_all(*queries)
     if order_by:
         query = query.order_by('source', 'position')
@@ -1053,6 +1092,14 @@ def unfrozen_generation_request(snapshot, result=None, *, require_frozen=False):
                 or isinstance(snapshot.get('shifts'), list) and job_ids(snapshot.get('focus_ids')))
 
 
+def linked_quota(snapshot):
+    """The only draft evidence needed for a generation input predating manifests."""
+    workspace = snapshot.get('workspace')
+    return 'quota_context' in snapshot and (
+        snapshot.get('context_draft') is not None
+        or isinstance(workspace, Mapping) and workspace.get('context_draft_id') is not None)
+
+
 def job_read_metadata(snapshot, result):
     # Always recorded (None when not recoverable), so a detail read never reloads the frozen input to find it again.
     from .services.generation_sequence import BINDING
@@ -1062,6 +1109,8 @@ def job_read_metadata(snapshot, result):
     snapshot = {**snapshot, 'run_context': job_run_context(snapshot) if 'workspace' in snapshot else None}
     if snapshot.get(BINDING):
         snapshot['sequence_bound'] = True
+    if 'input_manifest' not in snapshot and snapshot.get('generation_engine') is not None:
+        snapshot['_linked_quota'] = linked_quota(snapshot)
     if 'input_manifest' in snapshot:
         saved = snapshot['input_manifest']
         # A present manifest of any other shape (null included) projects as an empty one, which the shared
@@ -1308,6 +1357,113 @@ def schedule_projection(data):
     if isinstance(workspace.get('validation'), dict):
         workspace = {**workspace, 'validation': schedule_check(workspace['validation'])}
     return {**data, 'workspace': workspace, 'shifts': shifts}
+
+
+_COMPACT_SHIFT_CORE_FIELDS = (
+    'id', 'assignment_type_id', 'location_id', 'service_ids',
+    'start', 'end', 'participants', 'cancelled',
+)
+_COMPACT_PARTICIPANT_CORE_FIELDS = ('id', 'person_id', 'start', 'end')
+_EMPTY_LIST_MARKER = ('__empty_list__',)
+_EMPTY_DICT_MARKER = ('__empty_dict__',)
+
+
+def _compact_default_token(value):
+    if value is None or (type(value) is bool and not value) or (type(value) is str and not value):
+        return (type(value), value)
+    if type(value) is list and not value:
+        return _EMPTY_LIST_MARKER
+    return _EMPTY_DICT_MARKER if type(value) is dict and not value else None
+
+
+def _compact_default_value(token):
+    return [] if token is _EMPTY_LIST_MARKER else {} if token is _EMPTY_DICT_MARKER else token[1]
+
+
+def _pick_row_defaults(rows, *, exclude=()):
+    """Select dominant null/false/empty defaults for non-core keys present on 100% of rows."""
+    if len(rows) < 2:
+        return {}
+    common = set(rows[0]).difference(exclude)
+    for row in rows[1:]:
+        common &= row.keys()
+        if not common:
+            return {}
+    defaults = {}
+    for key in sorted(common):
+        counts = {}
+        for row in rows:
+            if (tok := _compact_default_token(row[key])) is not None:
+                counts[tok] = counts.get(tok, 0) + 1
+        if counts:
+            best_tok, best_count = max(counts.items(), key=lambda item: item[1])
+            if best_count >= 2:
+                defaults[key] = best_tok
+    return defaults
+
+
+def compact_shifts_payload(data, *, field='shifts'):
+    """Opt-in lossless compact wire encoding for shift lists (`?wire=compact` / `X-Shift-Wire: compact`).
+
+    Keeps core shift and participant fields in their canonical JSON shape/types (never integer-indexing IDs
+    or omitting core fields), deduplicates repeated `type_snapshot` and `series_snapshot` objects,
+    and omits non-core null/false/empty defaults present on every row. Caller data is never mutated.
+    """
+    rows = data.get(field) if isinstance(data, dict) else None
+    if not isinstance(rows, list) or not rows:
+        return data
+    types, type_idx, series, series_idx = [], {}, [], {}
+
+    def intern(value, table, index):
+        key = fast_json_bytes(value)
+        if (idx := index.get(key)) is None:
+            idx = len(table)
+            table.append(value)
+            index[key] = idx
+        return idx
+
+    staged, all_participants = [], []
+    for shift in rows:
+        out = {}
+        for key, value in shift.items():
+            if key == 'type_snapshot' and type(value) is dict:
+                out['_t'] = intern(value, types, type_idx)
+            elif key == 'series_snapshot' and type(value) is dict:
+                out['_s'] = intern(value, series, series_idx)
+            elif key == 'participants' and type(value) is list and value:
+                p_list = []
+                for p in value:
+                    if type(p) is dict:
+                        p_out = dict(p)
+                        p_list.append(p_out)
+                        all_participants.append(p_out)
+                    else:
+                        p_list.append(p)
+                out['participants'] = p_list
+            else:
+                out[key] = value
+        staged.append(out)
+
+    defaults_tok = _pick_row_defaults(staged, exclude=_COMPACT_SHIFT_CORE_FIELDS)
+    p_defaults_tok = _pick_row_defaults(all_participants, exclude=_COMPACT_PARTICIPANT_CORE_FIELDS)
+    if p_defaults_tok:
+        for shift in staged:
+            if type(parts := shift.get('participants')) is list and parts:
+                shift['participants'] = [
+                    {pk: pv for pk, pv in p.items() if pk not in p_defaults_tok or _compact_default_token(pv) != p_defaults_tok[pk]}
+                    if type(p) is dict else p for p in parts]
+    compact_rows = ([{k: v for k, v in s.items() if k not in defaults_tok or _compact_default_token(v) != defaults_tok[k]}
+                     for s in staged] if defaults_tok else staged)
+    wire = {'v': 1, 'field': field}
+    if types:
+        wire['types'] = types
+    if series:
+        wire['series'] = series
+    if defaults_tok:
+        wire['defaults'] = {k: _compact_default_value(tok) for k, tok in defaults_tok.items()}
+    if p_defaults_tok:
+        wire['p_defaults'] = {k: _compact_default_value(tok) for k, tok in p_defaults_tok.items()}
+    return {**data, field: compact_rows, '_shift_wire': wire}
 
 
 def without_round_evidence(check):

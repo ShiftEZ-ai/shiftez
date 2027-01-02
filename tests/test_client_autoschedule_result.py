@@ -612,13 +612,55 @@ def test_a_run_that_placed_nothing_lists_no_stage_and_no_score_row(client_module
     assert 'Schedule score' not in got['text'] and 'better one may exist' not in got['text'].lower()
 
 
-@pytest.mark.parametrize(('status', 'tone'), [('OPTIMAL', 'ok'), ('FEASIBLE', 'warn'), ('INFEASIBLE', 'err'), ('UNKNOWN', 'neutral')])
+@pytest.mark.parametrize(('status', 'tone'), [
+    ('OPTIMAL', 'ok'), ('FEASIBLE', 'warn'), ('INFEASIBLE', 'err'),
+    ('MODEL_INVALID', 'err'), ('UNKNOWN', 'neutral'),
+])
 def test_receipt_badges_the_true_cp_sat_status(client_modules, status, tone):
     got = stages(client_modules, {'status': 'candidate_feasible', 'solver_status': status,
                                   'generation_outcome': {'status': status}})
     assert got['status'] == 'badge ' + tone
     assert got['rows'] is None  # a result without stage rows lists none
     assert got['text'].startswith(f'Solver status: {status}')
+
+
+@pytest.mark.parametrize('result', [
+    {
+        'status': 'model_invalid', 'solver_status': 'MODEL_INVALID', 'change_count': 0,
+        'search_stop': {'reason': 'failed'},
+        'generation_outcome': {
+            'status': 'MODEL_INVALID', 'candidate': 'none', 'optimality_proven': False,
+        },
+    },
+    {
+        'status': 'model_invalid', 'solver_status': 'MODEL_INVALID', 'change_count': 0,
+        'search_stop': {'reason': 'failed'},
+        'generation_outcome': {
+            'status': 'UNKNOWN', 'candidate': 'none', 'optimality_proven': False,
+        },
+    },
+    {
+        'status': 'model_invalid', 'solver_status': 'UNKNOWN', 'change_count': 0,
+        'search_stop': {'reason': 'failed'},
+        'generation_outcome': {
+            'status': 'UNKNOWN', 'candidate': 'none', 'optimality_proven': False,
+        },
+    },
+    {
+        'status': 'model_invalid', 'solver_status': 'MODEL_INVALID', 'change_count': 0,
+        'search_stop': {'reason': 'failed'},
+    },
+], ids=['canonical', 'legacy-unknown-outcome', 'legacy-unknown-model', 'no-outcome'])
+def test_solver_receipt_preserves_model_invalid_without_collapsing_to_unknown(
+        client_modules, result):
+    got = stages(client_modules, result)
+    assert got['status'] == 'badge err'
+    expected = (
+        'Solver status: MODEL_INVALID · Stop reason: stopped by an error'
+        ' · no score: nothing placed'
+    )
+    assert got['text'].startswith(expected)
+    assert receipt_tip(client_modules, result) is None
 
 
 def test_solver_receipt_reports_valid_feasible_without_proven_best(client_modules):
@@ -773,7 +815,7 @@ def test_only_who_may_change_the_draft_gets_a_control_that_changes_it_on_the_cla
     got = run(client_modules, toggle + "const {el,button}=await import(new URL('dom.js',a.modules).href),clashCard=m.clashCard,facts={conflict:a.conflict};let edits=false,pages=false;"
               "const may=p=>{if(p!=='planning.draft')throw Error(p);return edits;},allowed=()=>pages,find=(k,id)=>({name:'Rule '+id}),name=(k,id)=>k+' '+id,"
               "openRuleSource=async()=>{},openFiltered=()=>{},navigate=()=>{},setUpRun=()=>{},refresh=async()=>{},reportError=()=>{},fillRest=()=>{},latest={},close=()=>{},"
-              "exceptionButton=()=>button('Allow an exception…',()=>{});" + source
+              "findingDays=()=>({day:'2026-10-05',until:'2026-10-05'}),zone=()=>'UTC',exceptionButton=()=>button('Allow an exception…',()=>{});" + source
               + ";const read=n=>({text:n.textContent,controls:n.all().filter(x=>['button','input','textarea','select'].includes(x.tag)&&!('help' in x.dataset)).map(x=>x.tag==='button'?x.textContent:x.tag),"
               "headings:n.all().filter(x=>x.tag==='h3').map(x=>x.textContent),empty:n.all().filter(x=>['ul','section','li'].includes(x.tag)&&!x.textContent).length});"
               "console.log(JSON.stringify(a.people.map(([e,data,p])=>{edits=e;pages=p;const now=data,rota=data,applied=false,o={strict:false},stale='x',act=true;return ["
@@ -1141,3 +1183,33 @@ def test_a_result_says_who_in_the_rota_has_no_rest_or_hours_limit(client_modules
                    '3 of 9 people have no rest or hours limitOpen rules', '',
                    'Rest and hours limits could not be counted for this resultOpen rules', 'No rest or hours limit yet', '',
                    'Rest and hours limits could not be counted for this result', '']  # a stopped run keeps no summary
+
+
+def test_no_edit_run_needs_the_saved_drafts_own_clear_result(client_modules):
+    job = {'kind': 'generation', 'status': 'succeeded', **CURRENCY['current'][0],
+           'result': {**NO_CHANGE, 'generation_outcome': {'status': 'FEASIBLE', 'candidate': 'valid'},
+                      'fix_list_after': {'summary': {'must': 0, 'could': 0}, 'causes': []}}}
+    assert header(client_modules, job) == 'Current rota is ready for review'
+    for changes in [
+        {'fix_list_after': {'summary': {'must': 1}, 'causes': [{'level': 'must'}]}},
+        {'generation_outcome': {'status': 'UNKNOWN', 'candidate': 'none'}},
+        {'diagnostic_proposal': True},
+        {'fix_list_fallback': 'Only the result is known'},
+        {'summary': {'score_saved': {'blocking_count': 1}}},
+        {'validation': {'valid': True, 'error_count': 1}},
+    ]:
+        assert header(client_modules, {**job, 'result': {**job['result'], **changes}}) == '', changes
+    assert header(client_modules, {**job, 'status': 'running'}) == ''
+    assert header(client_modules, job, reviewable=False) == ''
+
+
+def test_incomplete_run_has_neither_a_saved_score_delta_nor_a_clean_verdict(client_modules):
+    got = run(client_modules, """
+const facts=m.runFacts(a), head=m.resultHead(facts,{changes:0,scoreDelta:null,strict:true});
+console.log(JSON.stringify([facts.scoreDelta,head.nodes[0].textContent,m.solverReceipt(a).textContent]));
+""", {'kind': 'generation', 'score': 98, 'result': {**NO_CHANGE, 'score_completed': False,
+         'score_delta': 7, 'generation_outcome': {'status': 'UNKNOWN', 'candidate': 'none'},
+         'fix_list_after': {'summary': FACTS['after'], 'causes': []}}})
+    assert got[0] is None
+    assert 'mandatory rule is met' not in got[1]
+    assert got[2] == 'Solver status: UNKNOWN · score not calculated yet'

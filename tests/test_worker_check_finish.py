@@ -112,7 +112,10 @@ def test_unchanged_check_inputs_are_not_rebuilt_under_the_writer(h, clock, monke
 
 
 @pytest.mark.parametrize('change', ['unchanged', 'draft edit', 'input change', 'leave'])
-def test_finish_stores_the_same_check_as_the_full_rebuild(h, clock, during_finish, both_paths, change):
+def test_finish_stores_the_same_check_as_the_full_rebuild(h, clock, during_finish, both_paths, change, caplog, monkeypatch):
+    caplog.set_level("INFO", logger=worker.log.name)
+    registry = worker.metrics.REGISTRY
+    monkeypatch.setitem(registry._values, 'worker_job_attempts', {})
     workspace = h.shift(h.workspace())['workspace']
     job = check(h, workspace)
     during_finish({
@@ -122,6 +125,12 @@ def test_finish_stores_the_same_check_as_the_full_rebuild(h, clock, during_finis
         'leave': lambda: absence(h),
     }[change])
     status = settle(h, job, both_paths)
+    record, = [r for r in caplog.records if r.getMessage() == 'job_finished' and r.job_id == job['id']]
+    assert (record.status, record.error_code) == (status['status'], status['error_code'])
+    attempts = [line for line in registry.render().splitlines() if line.startswith('worker_job_attempts_total{')]
+    assert attempts == [
+        f'worker_job_attempts_total{{kind="validation",outcome="{status["status"]}",organisation_id="{h.seed["organisation_id"]}"}} 1'
+    ]
     # A draft edit is refused by the previous-check comparison on both paths, before any rebuild.
     assert both_paths['rebuilds'] == (0 if change in {'unchanged', 'draft edit'} else 1)
     assert status['status'] == ('succeeded' if change == 'unchanged' else 'failed')

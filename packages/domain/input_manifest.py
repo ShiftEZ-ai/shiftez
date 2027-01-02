@@ -11,7 +11,7 @@ import json
 from .conditions import (COUNT_BUCKET, _bucket_descriptor, absolute_values, active_rules, multiple_versions,
                          obligation_slot, selector_dependencies, selector_scopes)
 from .serialization import json_default
-from .time import aware, local_midnight
+from .time import aware, for_the_whole_duty, local_midnight
 from packages.contracts.schemas import GENERATION_RUNTIME_OPTIONS, GenerationOptions, safety_rule
 
 FORMAT = 3
@@ -25,15 +25,20 @@ FIELDS = {
     'people': ('id', 'active', 'inactive_from', 'tags'),
     'tags': ('id', 'name', 'labels', 'members'),
     'memberships': ('id', 'department_id', 'person_id', 'category_id', 'starts_on', 'ends_on'),
-    'eligibilities': ('id', 'department_id', 'person_id', 'service_id', 'starts_on', 'ends_on'),
+    'eligibilities': ('id', 'department_id', 'person_id', 'service_id', 'scope_service_ids', 'duty_mode', 'starts_on', 'ends_on'),
     'grants': ('id', 'department_id', 'person_id', 'capability_id', 'service_id', 'starts_on', 'ends_on', 'revoked'),
-    'rotations': ('id', 'department_id', 'person_id', 'rotation_type_id', 'cohort_id', 'service_id', 'mentor_id',
+    'rotations': ('id', 'department_id', 'person_id', 'rotation_type_id', 'cohort_id', 'service_id',  # noqa: E501
+                  'include_service_ids', 'exclude_service_ids', 'mentor_id',
                   'attachment_link', 'department_available', 'starts_on', 'ends_on'),
     'programme_memberships': ('id', 'department_id', 'person_id', 'programme_id', 'starts_on', 'ends_on', 'external', 'home_programme'),
     'mentorships': ('id', 'department_id', 'person_id', 'mentor_id', 'programme_id', 'starts_on', 'ends_on',
                     'assignment_type_ids', 'service_ids', 'strength'),
-    'availability': ('id', 'person_id', 'kind', 'start', 'end', 'counts_as_unavailable', 'retracted'),
-    'rotation_leave_availability': ('id', 'person_id', 'kind', 'start', 'end', 'counts_as_unavailable', 'leave_type_id', 'retracted'),
+    'availability': ('id', 'person_id', 'kind', 'start', 'end', 'counts_as_unavailable', 'retracted', 'source_kind',
+                     'import_batch_id', 'import_row_no', 'category', 'effective_from', 'effective_until',
+                     'status', 'unresolved'),
+    'rotation_leave_availability': ('id', 'person_id', 'kind', 'start', 'end', 'counts_as_unavailable', 'leave_type_id',
+                                   'retracted', 'source_kind', 'import_batch_id', 'import_row_no',
+                                   'category', 'effective_from', 'effective_until', 'status', 'unresolved'),
     'closures': ('id', 'location_id', 'start', 'end'),
     'locations': ('id', 'department_id', 'location_type_id', 'parent_id', 'calendar_id', 'capacity', 'tags', 'active', 'starts_on', 'ends_on'),
     'services': ('id', 'department_id', 'mode', 'calendar_id', 'tags', 'active', 'starts_on', 'ends_on'),
@@ -49,6 +54,8 @@ FIELDS = {
     'resource_pools': ('id', 'department_id', 'capacity', 'location_id', 'calendar_id', 'active', 'starts_on', 'ends_on'),
     'programmes': ('id', 'department_id', 'tags', 'active', 'starts_on', 'ends_on'),
     'rotation_types': ('id', 'department_id', 'leave_policy', 'tags', 'active', 'starts_on', 'ends_on'),
+    'rotation_type_service_grants': ('id', 'organisation_id', 'department_id', 'rotation_type_id', 'programme_id',
+                                     'service_id', 'duty_type_ids', 'duty_mode'),
     'cohorts': ('id', 'department_id', 'programme_id', 'starts_on', 'ends_on', 'tags', 'active'),
     'recurring_series': ('id', 'department_id', 'name', 'description', 'assignment_type_id', 'location_id',
                          'definition', 'active', 'starts_on', 'ends_on'),
@@ -62,7 +69,8 @@ FIELDS = {
 }
 SHIFT_FIELDS = ('id', 'lineage_id', 'revision', 'workspace_id', 'assignment_type_id', 'type_revision', 'location_id', 'start', 'end', 'cancelled',
                 'locked', 'attributes', 'service_ids', 'series_id', 'series_revision', 'series_snapshot', 'occurrence_on',
-                'series_modified', 'template_skipped', 'closed', 'usual_assignee_unavailability', 'series_state_frozen')
+                'series_modified', 'template_skipped', 'closed', 'usual_assignee_unavailability', 'series_state_frozen',
+                'capacity_slots', 'capacity_slot_closures', 'capacity_absence')
 PARTICIPANT_FIELDS = ('id', 'person_id', 'start', 'end', 'participation', 'overtime', 'fixed', 'supervisor_person_id',
                       'team_lead', 'segments')
 
@@ -144,9 +152,11 @@ def policy_input(row, *, keep_revision=False, live=False):
         value.pop('revision', None)
     else:
         value = project(row, ('id', 'department_id', 'starts_on', 'ends_on', 'active', 'definition',
-            'template_line', 'count_bucket', '_count_scope', '_quota_full_window', '_protected_interval',
+            'template_line', 'count_bucket', '_count_scope', '_counted_scope', '_lines_together', '_own_scope', '_others', '_by_rank', '_quota_full_window', '_protected_interval',
             '_live_zero', '_legacy_own_lines', '_overtime_fact', '_overtime_request', '_overtime_source', '_overtime_dates',
             '_balance_sources', '_balance_people', '_balance_broad'))
+        if '_others' in value:  # numbers beside it: read like itself, without their names and history
+            value['_others'] = [policy_input(other) for other in value['_others']]
         definition = row['definition']
         rule = definition['rule']
         if rule['kind'] == 'block_quota':
@@ -170,7 +180,7 @@ def _review_selectors(policies, mandatory, cache):
     """Only applicability and inherited levels feed a mandatory copy from other lines."""
     sources, inherited = {}, set()
     for row in mandatory:
-        for scope in (row['definition'].get('scope') or {}, row.get('_count_scope') or {}):
+        for scope in (row['definition'].get('scope') or {}, row.get('_count_scope') or {}, row.get('_counted_scope') or {}):
             refs, levels = selector_dependencies(policies, scope.get('conditions'), cache)
             sources.update((ref['key'], ref) for ref in refs if 'key' in ref)
             inherited.update(levels)
@@ -440,33 +450,78 @@ def skill_dependencies(inputs, granted):
     if not granted:
         return granted
     named = set()
+    seen = {}
 
-    def uses_any(node):
-        if isinstance(node, list):
-            return any(uses_any(item) for item in node)
-        if not isinstance(node, dict):
-            return False
-        if node.get('field') == 'capability_ids':
-            values = absolute_values(node)
-            if values is None or node.get('op') in {'empty', 'not_empty'}:
-                return True
-            named.update(values)
-        if node.get('field') == COUNT_BUCKET:
-            return any(uses_any(_bucket_descriptor(value)[0]) for value in absolute_values(node) or ())
-        named.update(node.get('capability_ids') or ())
-        if skill := node.get('capability_id'):
-            named.add(skill)
-        return any(uses_any(value) for value in node.values())
+    for root in inputs:
+        stack = [root]
+        while stack:
+            node = stack.pop()
+            if not isinstance(node, (dict, list)) or id(node) in seen:
+                continue
+            # Keep the object alive even when it came from a generator or an evicted bucket.
+            seen[id(node)] = node
+            if isinstance(node, list):
+                stack.extend(node)
+                continue
+            field = node.get('field')
+            if field == 'capability_ids':
+                values = absolute_values(node)
+                if values is None or node.get('op') in {'empty', 'not_empty'}:
+                    return granted
+                named.update(values)
+            elif field == COUNT_BUCKET:
+                stack.extend(_bucket_descriptor(value)[0] for value in absolute_values(node) or ())
+                continue
+            if ids := node.get('capability_ids'):
+                named.update(ids)
+            if skill := node.get('capability_id'):
+                named.add(skill)
+            stack.extend(node.values())
+    return named & granted
 
-    return granted if any(uses_any(value) for value in inputs) else named & granted
+
+def _effective_type_definitions(data, shifts):
+    """Resolve shared duty snapshots within one scan, keeping each shift's own programme selectors."""
+    from .validation import (_effective_type_definition_parts, _effective_type_definition_view,
+                             _stored_type_definition_view, on_its_date)
+
+    if data.get('_line_index_cache') is not None:
+        data = {**data, '_line_index_cache': None}
+    # Separately decoded records can all have their own snapshot. Avoid retaining a
+    # resolved definition per duty when there cannot be a hit.
+    if isinstance(shifts, (list, tuple)) and len({id(s.get('type_snapshot')) for s in shifts}) == len(shifts):
+        for shift in shifts:
+            yield shift, _effective_type_definition_view(data, shift)
+        return
+    cache = {}
+    for shift in shifts:
+        snapshot = shift['type_snapshot']
+        issued, current, operational, published, prepared = _effective_type_definition_parts(data, shift)
+        key = (shift['assignment_type_id'], shift.get('type_revision'), id(snapshot), id(issued), id(current),
+               operational, published, prepared)
+        entry = cache.get(key)
+        if entry is None:
+            stored = _stored_type_definition_view(data, shift)
+            # Inspect stored rows before a clock change can remove a partial row. Hold all
+            # identity keys alive so even a generator of temporary snapshots cannot alias them.
+            dated = None if for_the_whole_duty(stored.get('requirements') or ()) else {}
+            cache[key] = snapshot, issued, current, stored, dated
+        else:
+            _, _, _, stored, dated = entry
+        if dated is None:
+            yield shift, stored
+        else:
+            # The two folds of a repeated local hour compare equal until converted to UTC.
+            period = aware(shift['start']), aware(shift['end'])
+            if period not in dated:
+                dated[period] = on_its_date(data, shift, stored)
+            yield shift, dated[period]
 
 
 def duty_definitions(data, shifts):
     """The effective definitions of these duties, read-only, once per distinct definition of a duty type."""
-    from .validation import _effective_type_definition_view
     seen = {}
-    for shift in shifts:
-        definition = _effective_type_definition_view(data, shift)
+    for shift, definition in _effective_type_definitions(data, shifts):
         # A month repeats a few definitions over thousands of duties, each decoded from its own record.
         distinct = seen.setdefault(shift['assignment_type_id'], [])
         if definition not in distinct:
@@ -476,20 +531,22 @@ def duty_definitions(data, shifts):
 
 def required_programmes(data, shifts, people=None):
     """The programmes that decide who can work these duties: those their duty types ask for, of the people who hold them."""
-    from .validation import _effective_type_definition_view
     if not (held := {row['programme_id'] for row in data.get('programme_memberships', ()) if people is None or row['person_id'] in people}):
         return set()
     named, department = set(), data.get('department') or {}
     wide = any((department.get(key) or {}).get('programme_required_category_ids') for key in ('generation_defaults', 'display_settings'))
     if wide or department.get('programme_required_category_ids'):
         return held
-    for shift in shifts:
-        definition = _effective_type_definition_view(data, shift)
-        ids = [*(definition.get('required_programme_ids') or ()), *(shift.get('required_programme_ids') or ())]
-        if not ids and (definition.get('programme_required') or shift.get('programme_required')
-                        or (definition.get('supervision') or {}).get('programme_required')):
+    for shift, definition in _effective_type_definitions(data, shifts):
+        ids = definition.get('required_programme_ids')
+        own = shift.get('required_programme_ids')
+        if not ids and not own and (definition.get('programme_required') or shift.get('programme_required')
+                                    or (definition.get('supervision') or {}).get('programme_required')):
             return held
-        named.update(ids)
+        if ids:
+            named.update(ids)
+        if own:
+            named.update(own)
     return held & named
 
 
@@ -580,6 +637,8 @@ def manifest(data, *, content_revision=None, include_sources=True, include_revie
             scopes.append(definition['scope'])
             if '_count_scope' in row:
                 scopes.append(row['_count_scope'])
+            if '_counted_scope' in row:
+                scopes.append(row['_counted_scope'])
         yield from selector_scopes(active_policies, scopes, selector_cache)
 
     # Rule review binds duty requirements and mandatory selectors. Full checks also bind advisory selectors.
@@ -688,6 +747,9 @@ def manifest(data, *, content_revision=None, include_sources=True, include_revie
         if row['id'] in versioned:
             # Concurrent versions can share a line and slot. Neither may overwrite the other.
             key += ':' + str(row.get('revision', 1))
+        if by_rank := row.get('_by_rank'):
+            # The two readings for people whose rank changes keep distinct manifest entries.
+            key += ':' + by_rank
         registry = row.get('_catalogue_sources')
         if registry is not None and id(registry) not in registries:
             registries.add(id(registry))

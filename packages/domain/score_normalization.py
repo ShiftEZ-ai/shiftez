@@ -83,9 +83,14 @@ def rule_opportunities(data):
     return instances
 
 
-def rule_normalization(data, strengths, quota_weights):
-    return (sum(strengths[p['definition'].get('strength', 'medium')] for p in rule_opportunities(data).values())
-            + sum(quota_weights))
+def rule_normalization(data, strengths, quota_weights, *, placement_weights=None):
+    """Fixed opportunities share one weight across placement trials. Quota rows belong to each trial."""
+    weight = placement_weights.get('rules') if placement_weights is not None else None
+    if weight is None:
+        weight = sum(strengths[p['definition'].get('strength', 'medium')] for p in rule_opportunities(data).values())
+        if placement_weights is not None:
+            placement_weights['rules'] = weight
+    return weight + sum(quota_weights)
 
 
 def rule_loss(violated, total, *, unit=1, clip=min, divide=truediv):
@@ -129,12 +134,17 @@ def workload_normalization(data, measure, *, exclude_fixed_schedule=False):
             continue
         if potential is not None and pid not in potential:
             continue
+        # Keep composite grants in the candidate audience. The canonical
+        # dated predicate below decides exact scope and duty mode.
         services = {row['service_id'] for row in person_rows(data, 'eligibilities', pid)}
-        if not any(scope <= services for scope in service_scopes):
-            continue  # Dated qualification cannot succeed without a record for every session clinic.
+        composite_scopes = {frozenset(row.get('scope_service_ids') or ())
+                           for row in person_rows(data, 'eligibilities', pid)}
+        has_composite = bool(composite_scopes & service_scopes)
+        if not has_composite and not any(scope <= services for scope in service_scopes):
+            continue  # Dated qualification cannot succeed without a matching grant.
         for s, sc in shift_services:
             check()
-            if not (sc <= services):
+            if not (sc <= services or sc in composite_scopes):
                 continue
             if candidate_eligible(data, pid, s):
                 audience.append(pid)

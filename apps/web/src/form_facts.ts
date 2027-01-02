@@ -2,21 +2,33 @@
 // page loads only when somebody opens a form.
 import {activeOn} from './dated_facts.js';
 import {helpButton,CAPABILITY,departmentToday,el,field,select,labelOf,COLOUR_NAMES,byLabel} from './dom.js';
-import {RULE_KINDS as GEN_RULE_KINDS,RULE_NUMBER_FIELD as GEN_RULE_NUMBER_FIELD,RULE_TOPICS as GEN_RULE_TOPICS,LINE_NUMBER_FIELDS,NEVER_OVERRIDDEN} from './generated.js';
+import {PARTICIPATION} from './terms.js';
+import {PARTICIPATION_KINDS,RULE_KINDS as GEN_RULE_KINDS,RULE_NUMBER_FIELD as GEN_RULE_NUMBER_FIELD,RULE_TOPICS as GEN_RULE_TOPICS,LINE_NUMBER_FIELDS,NEVER_OVERRIDDEN} from './generated.js';
 import {RULE_CATALOGUE,RULE_CATALOGUE_V2} from './generated_tables.js';
 import {tagChoices} from './tags.js';
 import {RULE_FIELDS,SESSION_FIELDS} from './conditions.js';
 import {STRENGTHS} from './balance_goal.js';
 import {entryChoices} from './date_sets.js';
+import {CONFIG_KINDS} from './config_kinds.js';
 import type {IconName} from './dom.js';
 import type {Row,PersonRow,WorkspaceData} from './types.js';
-import type {WorkspaceCompactDetail,PersonAmount} from './generated.js';
+import type {WorkspaceCompactDetail,PersonAmount,RuleCatalogueEntry,RuleLine} from './generated.js';
 import type {ConditionField} from './conditions.js';
 import type {Context} from './forms.js';
 import {locationChoices} from './location_paths.js';
 
 export type ChoiceRow = Pick<Row, 'id'> & Partial<Row>;
 export const options=(rows:ChoiceRow[])=>rows.map(r=>({value:r.id,label:labelOf(r)+(r.active===false?' · inactive':'')}));
+export const occurrencePeriod={value:'date_set_occurrence',label:'Per date-set occurrence'};
+export function occurrenceSet(sets:Row[],saved?:string|null){
+  const choices=options(sets.filter(r=>r.active!==false||r.id===saved));
+  if(saved&&!choices.some(c=>c.value===saved))choices.push({value:saved,label:'Unavailable date set'});
+  return select('Date set',choices,saved||'',true,undefined,false);
+}
+export function participationPicker(selected='',assigning=false){
+  return select('Participation role',PARTICIPATION_KINDS.map(value=>({value,
+    label:PARTICIPATION[value]+(assigning&&value==='supervisor'?' · verified capability required':'')})),selected,true,undefined,false);
+}
 export const locationOptions=(rows:ChoiceRow[])=>locationChoices(rows);
 export function all(ctx:Context,kind:'people'):PersonRow[];
 export function all(ctx:Context,kind:string):Row[];
@@ -100,7 +112,16 @@ export function ruleTopic(rule:{kind:string;comparison?:string;id?:string;catalo
 /** A catalogue rule's entry in the representation it was stored in (v1 ids stay readable in history). */
 export const catalogueEntryOf=(rule:{kind:string;id?:string;catalogue_version?:number}|undefined)=>rule?.kind==='catalogue'?(rule.catalogue_version===2?RULE_CATALOGUE_V2:RULE_CATALOGUE).find(e=>e.id===rule.id):undefined;
 export const safetyRule=(rule:{kind:string;id?:string;catalogue_version?:number}|undefined)=>!!rule&&(NEVER_OVERRIDDEN.includes(rule.kind)||!!catalogueEntryOf(rule)?.safety);
-export const allowsException=(policy:Row|undefined)=>!!policy?.definition?.exception_allowed&&!safetyRule(policy?.definition?.rule);
+/** A line that sets a safety number (D7, C1): one of its numbers fills a slot of a safety kind (the contract's
+ *  NEVER_OVERRIDDEN: restriction / no duties, min_rest, forbidden_transition…), as schemas.safety_rule judges it. */
+export const setsSafety=(e:Pick<RuleCatalogueEntry,'numbers'>,l:Pick<RuleLine,'numbers'>)=>Object.keys(l.numbers||{}).some(k=>(e.numbers[k]||[]).some(slot=>NEVER_OVERRIDDEN.includes(slot.kind)));
+/** Whether a rule can have no exception, as the server judges it (schemas.safety_rule): one that can mix safety numbers
+ *  and others (Workload limit) by the lines it has, any other by its kind. */
+export function neverExcepted(rule:Row|undefined):boolean{
+  const r=rule as {kind:string;id?:string;catalogue_version?:number}|undefined,e=catalogueEntryOf(r);
+  return e?.mixed_safety&&r!.catalogue_version===2?((rule!.lines||[]) as RuleLine[]).some(l=>setsSafety(e,l)):safetyRule(r);
+}
+export const allowsException=(policy:Row|undefined)=>!!policy?.definition?.exception_allowed&&!neverExcepted(policy?.definition?.rule);
 /** What a line's own settings are called (which a kind's lines may set: LINE_SETTINGS, generated). Empty: the rule's. */
 export const SETTING_LABELS:Record<string,string>={required_policy_ids:'Required limits',when_person_ids:'When on duty',supervisor_ids:'Led by',mode:'Supervises',
   supervisor_conditions:'Preferred supervisors',
@@ -143,10 +164,16 @@ export function quotaLimits(given:Record<string,any>={}){
       target_amount:comparison!=='target'?t:null,target_strength:comparison!=='target'&&t!=null?strength.input.value:null};};
   return {wrap,read,onlyTarget,step:(s:string)=>{for(const f of [min,max,target])f.input.step=s;}};
 }
+function emptyDateSets(ctx:Context){
+  if(!ctx.catalogues.date_sets)return {text:'Date sets unavailable. Reload the page.'};
+  const label=CONFIG_KINDS.date_sets.label,setup=ctx.setup;
+  return setup?.can?.('date_sets')?{text:'No date sets yet',action:{label:'Open '+label,run:()=>setup.catalogue('date_sets')}}
+    :{text:`No date sets yet. Ask an admin to add one in Configuration › ${label}.`};
+}
 export const ruleConditionFields=(ctx:Context,tags=true):ConditionField[]=>RULE_FIELDS.map(f=>({key:f.key,label:f.label,creatable:f.value_kind==='tags',group:SESSION_FIELDS.includes(f.key)?'What · duties':'Who · people',
   // Tags that label the field's kind are offered with its records (a tags line offers tags labelling people).
   choices:[...(f.kind==='people'?peopleChoices(ctx):f.kind==='locations'?locationOptions(all(ctx,'locations')):f.kind?options(all(ctx,f.kind)):[]),...(tags?tagChoices(ctx,f.key):[])],
   // A date set line may narrow to some of its named entries (Eid al-Fitr, National Day).
-  ...(f.kind==='date_sets'?{entries:(ids:string[])=>entryChoices(all(ctx,'date_sets').filter(r=>ids.includes(r.id)))}:{}),
+  ...(f.kind==='date_sets'?{empty:emptyDateSets(ctx),entries:(ids:string[])=>entryChoices(all(ctx,'date_sets').filter(r=>ids.includes(r.id)))}:{}),
   // The Tag field with no tags yet says so, with the way to make some (Configuration › Tags).
   ...(f.key==='tags'?{empty:{text:'No tags yet',action:ctx.permits(CAPABILITY.ADMIN,CAPABILITY.COORDINATOR)?{label:'Create tags',run:()=>ctx.navigate('configuration/tags')}:undefined}}:{})}));

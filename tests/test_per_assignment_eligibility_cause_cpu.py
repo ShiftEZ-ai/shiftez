@@ -10,7 +10,7 @@ import pytest
 from packages.contracts.schemas import PolicyDefinition, TypeDefinition
 from packages.domain import conditions, finding_causes, leadership, score, validation
 from packages.domain.rota_summary import rota_summary
-from tests.fact_guard import facts_stay_fixed
+from tests.fact_guard import facts_stay_fixed, snapshots_released
 from tests.golden_checks import place
 from tests.test_validation_evaluate_parity import without_answers
 from tests.test_validation_score_wave2_equivalence import _id, _rich_department
@@ -407,20 +407,37 @@ def test_zero_lingering_evaluation_snapshots_after_evaluate():
     for idx, shift in enumerate(data['shifts']):
         place(data, shift['id'], [meta['people'][idx % len(meta['people'])]])
 
-    validation.evaluate(data, explain_findings=True)  # Warm imports/constants first.
-
-    def lingering():
-        return [obj for obj in gc.get_objects() if type(obj) is conditions.EvaluationSnapshot]
-
-    gc.collect()
-    gc.disable()
-    try:
-        assert not lingering()
+    with snapshots_released():
+        validation.evaluate(data, explain_findings=True)  # Warm imports/constants first.
+        gc.collect()
         result = validation.evaluate(data, explain_findings=True)
         assert result['findings']
-        assert not lingering()
-    finally:
-        gc.enable()
+
+
+@pytest.mark.parametrize('canonical_invalid', [False, True], ids=['snapshot_only', 'canonical'])
+def test_invalid_type_definition_validation_error_does_not_leak_evaluation_snapshot(canonical_invalid):
+    """Caching TypeDefinition validation errors must not retain ValidationError tracebacks or EvaluationSnapshot."""
+    data, _ = _multi_clinic_department(n_people=6, n_days=2, n_clinics=1)
+    cap_id = '00000000-0000-0000-0000-000000000001'
+    shifts = data['shifts'][:2]
+    data['shifts'] = shifts
+    data['focus_ids'] = [s['id'] for s in shifts]
+    bad_def = copy.deepcopy(shifts[0]['type_snapshot']['definition'])
+    bad_def['requirements'][0]['capabilities'] = [{'capability_id': cap_id, 'minimum': 1}]
+    bad_def['requirements'][0]['distinct_capability_seats'] = True
+    for shift in shifts:
+        shift['type_snapshot']['definition'] = bad_def
+    if canonical_invalid:
+        data['types'][shifts[0]['assignment_type_id']]['definition'] = bad_def
+
+    with snapshots_released():
+        checked = validation.evaluate(data, explain_findings=False)
+        invalid = [f for f in checked['findings'] if f['code'] == 'CUSTOM_FIELD_INVALID']
+        assert len(invalid) == 2
+        assert invalid[0]['message'] == invalid[1]['message']
+        assert 'Distinct seats require at least two capability clauses' in invalid[0]['message']
+        del checked, invalid
+        gc.collect()
 
 
 def test_applicable_policies_omitted_policies_key_does_not_raise_keyerror():

@@ -9,7 +9,7 @@ from calendar import day_name
 from collections import defaultdict
 from datetime import date, timedelta
 from zoneinfo import ZoneInfo
-from .time import aware, duty_minutes, local_midnight, local_stamp, overlaps, duration_hours
+from .time import aware, duty_minutes, local_midnight, local_stamp, merge_intervals, overlaps, duration_hours
 from .date_sets import DateSetRangeError, matching_date_sets, prepare_date_sets
 
 
@@ -29,9 +29,20 @@ def date_set_rule(calendar, day, date_sets=None, *, data=None):
 
 
 def date_set_closes(calendar, start, end, date_sets=None, *, data=None):
-    """Skip only closed days; partial opening conflicts remain for validation."""
-    if not calendar['definition'].get('date_set_rules'):
-        return False
+    """Skip only explicitly closed days; partial opening conflicts remain for validation.
+
+    Explicit dated overrides are opening rules in their own right, even when the calendar has no
+    date-set rules. An empty ``windows`` list is a deliberate all-day closure and must not fall
+    back to the weekly opening windows.
+    """
+    return any(closed_opening_days(calendar, start, end, date_sets, data=data))
+
+
+def closed_opening_days(calendar, start, end, date_sets=None, *, data=None):
+    """Yield the winning rule (or override) and its calendar-local day for each all-day closure."""
+    definition = calendar['definition']
+    if not definition.get('date_set_rules') and not definition.get('overrides'):
+        return
     zone = ZoneInfo(calendar['definition']['timezone'])
     first, last = start.astimezone(zone).date(), (end - timedelta(microseconds=1)).astimezone(zone).date()
     overrides = {override['on']: override for override in calendar['definition'].get('overrides', [])}
@@ -39,8 +50,37 @@ def date_set_closes(calendar, start, end, date_sets=None, *, data=None):
         day = first + timedelta(days=n)
         opening = overrides.get(day.isoformat()) or date_set_rule(calendar, day, date_sets, data=data)
         if opening is not None and not opening['windows']:
-            return True
-    return False
+            yield day, opening
+
+
+def explicit_override_intervals(calendar, start, end):
+    """Return explicit dated opening intervals intersecting an instant range.
+
+    ``None`` means no explicit override applies. An empty list is an explicit all-day closure.
+    The returned intervals are resolved in the calendar's local timezone, keeping date matching
+    correct when a series timezone and its operating calendar timezone differ.
+    """
+    definition = calendar['definition']
+    overrides = {override['on']: override for override in definition.get('overrides', [])}
+    if not overrides:
+        return None
+    zone = ZoneInfo(definition['timezone'])
+    first = start.astimezone(zone).date()
+    last = (end - timedelta(microseconds=1)).astimezone(zone).date()
+    intervals = []
+    matched = False
+    for n in range((last - first).days + 1):
+        day = first + timedelta(days=n)
+        override = overrides.get(day.isoformat())
+        if override is None:
+            continue
+        matched = True
+        for window in override['windows']:
+            a = _opening_time(day, window['start_time'], definition['timezone'])
+            b = _opening_time(day, window['end_time'], definition['timezone'])
+            if a < b and overlaps(a, b, start, end):
+                intervals.append((max(a, start), min(b, end)))
+    return merge_intervals(intervals) if matched else None
 
 
 def _opening_time(day, clock, zone):

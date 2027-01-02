@@ -1,12 +1,16 @@
 """What a change to a published rota causes or makes worse, and what the published rota had already (#4952)."""
+import json
 from collections import Counter
+from copy import deepcopy
 from datetime import timedelta
+from unittest.mock import Mock
 
 import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 
 from packages.contracts import schemas as s
+from packages.domain import published_problems
 from packages.domain.published_problems import compare_with_published, mark_already_published, stops_change, with_absences_alone
 from packages.domain.rota_summary import rota_summary
 from packages.domain.time import aware
@@ -72,6 +76,12 @@ ROWS = {
                       'SCOPED_COVERAGE_GAP', [[(0, 1)]], [[]]),
     'maximum_participants': ({'kind': 'maximum_participants', 'maximum': 1}, FOUR_DAYS[:1], [(0, 0), (0, 1)],
                              'SCOPED_PARTICIPANT_LIMIT', [[(0, 0), (0, 1), (1, 2)]], [[(0, 0), (0, 1), (0, 2)], [(0, 0), (0, 2)]]),
+    'day_pairing_limit': ({'kind': 'day_pairing_limit', 'maximum': 0, 'window_weeks': 2,
+                           'first_where': {'conditions': [{'field': 'assignment_type_ids', 'values': [uid(DAY)]}]},
+                           'second_where': {'conditions': [{'field': 'assignment_type_ids', 'values': [uid(NIGHT)]}]}},
+                           [[0, DAY], [0, NIGHT], [7, DAY], [7, NIGHT]], [(0, 0), (1, 0)],
+                           'DAY_PAIRING_LIMIT', [[(0, 0), (1, 0), (2, 1)], [(0, 0), (1, 0), (3, 1)]],
+                           [[(2, 0), (3, 0)], [(0, 1), (1, 1)]]),
 }
 # Problems that hang on a person or a session, without a rule somebody wrote.
 FACTS = {
@@ -110,7 +120,8 @@ def test_only_what_the_change_causes_or_makes_worse_is_new(kind):
 # These never make a mandatory finding of their own, or only with a definition the rows above cannot hold.
 ELSEWHERE = {'balance_goal', 'block_quota', 'supervision_limit', 'team_lead_requirement', 'handover_overlap', 'travel_buffer'}
 ADVISORY = {'spread_evenly', 'supervision_continuity', 'absence_closure', 'allocation_preference', 'allocation_overtime', 'run_length',
-            'days_off_run', 'weekend_shape', 'shift_succession', 'together_apart', 'duty_alternation', 'staffing_combinations'}
+            'days_off_run', 'weekend_shape', 'shift_succession', 'together_apart', 'duty_alternation', 'staffing_combinations',
+            'weekday_rotation', 'slot_fairness'}
 
 
 def test_every_kind_of_rule_has_its_place_in_the_table():
@@ -305,6 +316,30 @@ def paired(sessions):
             row.update(participation='trainee', supervisor_person_id=uid('p0'))
 
 
+def test_repeated_swap_trials_resolve_the_role_again_for_the_same_duty():
+    """Swaps share reads of older findings. A later trial may change who chose the role on the very same row."""
+    data = with_places(supervised(1), at((0, 0)))
+    issued = data['shifts'][0]
+    issued['participants'][0]['participation'] = 'supervisor'
+    trial = deepcopy(issued)
+    place = trial['participants'][0]
+    place.update(participation='trainee', source='swap')
+    rows = [{'code': 'RESTRICTION', 'severity': 'error', 'message': 'Restricted', 'shift_id': issued['id'],
+             'person_id': place['person_id'], 'start': place['start'], 'end': place['end'], 'rule_id': uid('rule'), 'detail': None}]
+    read = published_problems.remembered(published_problems.mandatory)
+    key = published_problems.remembered(published_problems.problem_key)
+
+    def older():
+        [found] = mark_already_published(rows, {'findings': rows}, [trial], [issued], data, read=read, key=key)
+        return bool(found.get('already_published'))
+
+    assert older()  # The rank and skill still make them a supervisor.
+    place['source'] = 'manual'
+    assert not older()
+    place['source'] = 'swap'
+    assert older()
+
+
 @pytest.mark.parametrize('places,older', [
     ([(0, 0), (0, 1), (0, 2)], True), ([(0, 0), (0, 1), (0, 2), (1, 0)], True), ([(0, 0), (0, 1), (0, 3)], False),
     ([(0, 0), (0, 1), (0, 2), (0, 3)], False)], ids=['unchanged', 'another day', 'one trainee for another', 'one trainee more'])
@@ -337,6 +372,34 @@ def test_a_place_an_absence_opens_is_new_once_the_change_takes_that_person_off()
     assert problems(data, at((0, 0)), at(), staged={away['id']}) == {('COVERAGE_GAP', None): False}
     assert problems(data, at((0, 0)), at()) == {('COVERAGE_GAP', None): False}
     assert problems(data, at((0, 0)), at((0, 0))) == {('UNAVAILABLE', uid('p0')): True}, 'they stay on it, and it is as it was'
+
+
+def test_a_shared_duty_is_projected_once_and_its_unchanged_seat_never_decoded(monkeypatch):
+    """Replacing an absent person compares the issued, as-planned and remaining duties."""
+    data = snapshot({**WEEK, 'duties': FOUR_DAYS[:2], 'cover': {DAY: [2, None]}, 'leave': [(0, 0)], 'placed': [(0, 1), (1, 2)]})
+    data['workspace']['base_publication_id'] = uid('publication')
+    issued = with_places(data, at((0, 0)))['shifts'][0]
+    changed, shared = data['shifts']
+    data.update(_published_sessions=[issued, shared], _published_session_checks=set(data['focus_ids']),
+                person_rule_subjects=set(data['people']))
+    result = evaluate(data, explain_findings=False, _skip_rounds=True)
+    original = deepcopy((data, result))
+    [unchanged] = published_problems.seats([shared]).values()
+    codec = Mock(wraps=json)
+    monkeypatch.setattr(published_problems, 'json', codec)
+    evaluate_again = Mock(wraps=evaluate)
+    monkeypatch.setattr(published_problems, 'evaluate', evaluate_again)
+
+    found = compare_with_published(data, result)['findings']
+    assert [(f['shift_id'], f['code'], bool(f.get('already_published'))) for f in found] == [
+        (changed['id'], 'COVERAGE_GAP', True), (shared['id'], 'COVERAGE_GAP', True)]
+    checks = [call.args[0] for call in evaluate_again.call_args_list]
+    assert [places_of(check) for check in checks] == [at((0, 0), (1, 2)), at((0, 0), (1, 2)), at((1, 2))]
+    assert [len(check['availability']) for check in checks] == [1, 2, 1]  # Only the middle check cuts the duty out of leave.
+    assert (data, result) == original
+    encoded = [json.dumps(*call.args, **call.kwargs) for call in codec.dumps.call_args_list]
+    decoded = [call.args[0] for call in codec.loads.call_args_list]
+    assert (encoded.count(unchanged), decoded.count(unchanged)) == (1, 0)
 
 
 def test_a_gap_the_change_opens_is_not_filed_under_an_older_absence():

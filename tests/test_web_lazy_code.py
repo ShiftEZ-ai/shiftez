@@ -25,19 +25,20 @@ def test_the_sign_in_form_and_the_first_page_load_no_code_of_other_pages(client_
     edges = graph(client_modules)
     signed_out, app = reached(edges, 'start'), reached(edges, 'app')
     assert 'sign_in' in signed_out
+    assert 'score_check_report' not in reached(edges, 'score_check')
     assert signed_out.isdisjoint({'app', 'home', 'table_view', 'conditions', 'generated_tables'})
     assert len(signed_out) <= 40, sorted(signed_out)
     # Each of these opens from a press or a page of its own: page_code.ts and openers.ts.
     assert app.isdisjoint({
         'forms', 'leave_forms', 'bulk_change', 'rule_review', 'draft_impact', 'configuration_impact',
         'planner_week', 'planner_rules', 'planner_tools', 'schedule', 'schedule_grid', 'schedule_export', 'schedule_print', 'export_render', 'export_layout', 'print_presets',
-        'fix_list', 'autoschedule_result', 'published_changes', 'issues', 'score_check',
+        'fix_list', 'autoschedule_result', 'published_changes', 'issues', 'score_check', 'score_check_audit', 'score_check_report',
         'rule_catalogue', 'rules_tree', 'rule_simplify', 'fairness', 'requests', 'governance', 'sheet', 'rotation_board',
         'person_profile', 'person_timeline', 'accounts', 'agent_access', 'feedback', 'notifications', 'staff_import',
         'settings_pages', 'autoschedule_settings', 'scheduling_groups', 'branding_settings', 'integrations',
         'wb_schedule', 'wb_page', 'wb_rules', 'wb_dims', 'schedule_two', 'schedule_layouts', 'schedule_year',
         'details_records', 'details_rules', 'platform_organisations',
-        'events', 'receipts', 'email', 'email_settings', 'closures', 'monitor_connection', 'org_blueprints'})
+        'events', 'receipts', 'email', 'email_settings', 'closures', 'monitor_connection', 'org_blueprints', 'org_governance'})
 
 
 def test_all_code_that_comes_later_comes_through_lazy():
@@ -73,6 +74,53 @@ let drawn;const page=new Promise(done=>{drawn=done;});warm([file('d')],()=>page)
 console.log(JSON.stringify({failed,came,now,asked,pages,newer:stale.serverBuild===('b'.repeat(64)),waited,order,opened}));""")
     assert got == {'failed': ['READ_UNAVAILABLE', 0], 'came': 4, 'now': 8, 'asked': 2, 'pages': 1, 'newer': True,
                    'waited': ['a', 'b'], 'order': ['a', 'b', 'd'], 'opened': ['last']}
+
+
+def test_idle_imports_recheck_the_session_and_connection_after_each_draw(client_modules):
+    got = node(f"const base={json.dumps(client_modules.as_uri() + '/')};" + r"""
+globalThis.window=globalThis;globalThis.addEventListener=()=>{};globalThis.dispatchEvent=()=>true;
+globalThis.location={hash:'',href:'http://x/'};
+globalThis.document={cookie:'',addEventListener(){},querySelector:()=>null,querySelectorAll:()=>[]};
+const net={};Object.defineProperty(globalThis,'navigator',{value:{connection:net},configurable:true});
+const {lazy,warm}=await import(base+'lazy.js'),{clearSessionState}=await import(base+'api.js');
+const timer=setTimeout,queue=[],enqueue=run=>queue.push(run),settle=()=>new Promise(done=>setImmediate(done));
+async function drain(){while(queue.length){queue.shift()();await settle();}}
+const results=[];
+for(const idle of [true,false])for(const size of [1,8,257])for(const change of ['reset','save','2g','slow-2g']){
+  if(idle)globalThis.requestIdleCallback=enqueue;
+  else{delete globalThis.requestIdleCallback;globalThis.setTimeout=enqueue;}
+  net.saveData=false;net.effectiveType='3g';
+  let started=0,finish;
+  const files=Array.from({length:size},(_,i)=>lazy(async()=>{started++;return {open:()=>i};}));
+  // On longer queues let one file arrive, then hold the next draw until conditions change.
+  const first=size===1?0:1,page=new Promise((ok,fail)=>{finish=idle?ok:fail;});
+  warm(files,()=>started<first?Promise.resolve():page);
+  await drain();
+  const held=started;
+  if(change==='reset')clearSessionState();
+  else if(change==='save')net.saveData=true;
+  else net.effectiveType=change;
+  finish();await settle();await drain();globalThis.setTimeout=timer;
+  const obsolete=started-first,opened=await files[first].opens('open')();
+  results.push({idle,size,change,held,obsolete,opened,started});
+}
+// On reconnect, an explicit load can still join an import started before a reset.
+net.effectiveType='3g';globalThis.requestIdleCallback=enqueue;
+let arrive,requests=0;
+const pending=lazy(()=>new Promise(done=>{requests++;arrive=done;}));
+warm([pending]);await drain();const inFlight=requests;clearSessionState();
+const joined=pending.load();arrive({name:'ready'});await joined;await drain();
+// A fresh queue on 3G still runs after a failed draw. A failed import waits for a real press to retry.
+let attempts=0;
+const retry=lazy(async()=>{if(++attempts===1)throw new TypeError('lost');return {open:()=>42};});
+warm([retry],()=>Promise.reject(new Error('draw')));await drain();
+console.log(JSON.stringify({results,inFlight,requests,joined:pending.now().name,before:attempts,opened:await retry.opens('open')(),attempts}));""")
+    results = got.pop('results')
+    assert len(results) == 24
+    for row in results:
+        first = 0 if row['size'] == 1 else 1
+        assert (row['held'], row['obsolete'], row['opened'], row['started']) == (first, 0, first, first + 1), row
+    assert got == {'inFlight': 1, 'requests': 1, 'joined': 'ready', 'before': 1, 'opened': 42, 'attempts': 2}
 
 
 def test_what_a_page_uses_at_once_is_never_a_promise(client_modules):

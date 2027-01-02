@@ -2,7 +2,7 @@
  *  read once per draw from the same check, absences and double bookings the grid reads. Pure: nothing here draws. */
 import {coverOf,ownDutyNotice,OPEN_PLACE_CODES} from './planner_week.js';
 import {clashesOf} from './double_booking.js';
-import {ABSENCE_CODES,isCoverCode,absentFrom,findingAppliesTo,findingsNow,isClosed,outOfDate,staffingTally,type StaffingTally,hasCheck} from './planner_logic.js';
+import {ABSENCE_CODES,isCoverCode,absentFrom,findingAppliesTo,findingsNow,isClosed,outOfDate,staffingTally,type StaffingTally,hasCheck,capacityAbsenceProjection} from './planner_logic.js';
 import {toLocal} from './dom.js';
 import type {Finding,Row,WorkspaceData} from './types.js';
 
@@ -40,11 +40,11 @@ export function scheduleFacts(data:WorkspaceData,zone:string):ScheduleFacts{
   const of=(s:Row):SessionFacts=>{
     const kept=known.get(s);if(kept)return kept;
     const mine=found.get(String(s.id))||[],must=mine.filter(f=>f.severity==='error'),could=mine.filter(f=>f.severity!=='error');
-    const closed=isClosed(s),c=closed?undefined:cover.get(s.id),old=!closed&&!s.context&&stale.has(String(s.id)),away=absentFrom(s,status,mine),clashes=clashesOf(s).length;
+    const capacity=capacityAbsenceProjection(s),closed=isClosed(s)||capacity?.session_state==='closed_session',c=closed?undefined:cover.get(s.id),old=!closed&&!s.context&&stale.has(String(s.id)),away=absentFrom(s,status,mine),clashes=clashesOf(s).length;
     const counts=!!c&&!dated&&(checked&&!old||c.required>0);
     const base={day:toLocal(s.start,zone).slice(0,10),must,could,away,clashes,open:c?.open||0,have:c&&counts?Math.max(0,c.available):people(s).length-away.size,need:dated?0:c?.required||0,known:counts,old};
     const urgent=must.length||clashes||away.size;
-    const state:SessionState=closed?'closed':urgent?'fix':base.open||c?.gap?'open':old?'unchecked':could.length?'improve':!checked?'unchecked':'ok';
+    const state:SessionState=closed?'closed':capacity?.state==='unfilled_capacity'?'open':capacity?.state==='unavailable_staff'?'fix':urgent?'fix':base.open||c?.gap?'open':old?'unchecked':could.length?'improve':!checked?'unchecked':'ok';
     const troubles=closed?[]:troublesOf(s,base,!!s.context||status==='published'),facts:SessionFacts={...base,state,trouble:troubles[0]||null,troubles};
     known.set(s,facts);return facts;
   };
@@ -83,17 +83,48 @@ export function onDuty(items:readonly {from:number;to:number;have:number;need:nu
 
 /** What two versions of the same rota differ in, by session id: who joins and who leaves. */
 export interface Difference{joins:string[];leaves:string[];only?:'this'|'other';moved?:boolean}
-/** Sessions are paired by id first, then by what, where and when they are: a copied draft has ids of its own. */
+/** Pairing reads this projection alone. Reuse it only after checking the values, since edits
+ *  can change participants, services or closure in place without a new row or revision. */
+interface DraftSession{id:string;type:string;place:string;start:string;end:string;services:string;closed:boolean;ids:string[]}
+function draftSession(s:Row,last?:DraftSession):DraftSession{
+  const {id,assignment_type_id:type,location_id:place,start,end}=s,serviceIds=s.service_ids||[];
+  // Match the sorted service key, without allocating a copy for the usual single service.
+  const services=serviceIds.length===1?serviceIds[0]:[...serviceIds].sort().join(),closed=isClosed(s),on=people(s);
+  if(last&&id===last.id&&type===last.type&&place===last.place&&start===last.start&&end===last.end&&
+      services===last.services&&closed===last.closed&&on.length===last.ids.length&&on.every((p,i)=>String(p.person_id)===last.ids[i]))return last;
+  return {id,type,place,start,end,services,closed,ids:on.map(p=>String(p.person_id))};
+}
+
+/** Keep only the current comparison. Row order matters for duplicate slots. */
+export function draftPairing():typeof draftDifferences{
+  const mine:DraftSession[]=[],other:DraftSession[]=[];
+  let last:Map<string,Difference>|undefined;
+  const update=(rows:readonly Row[],saved:DraftSession[])=>{
+    if(saved.length!==rows.length){last=undefined;saved.length=rows.length;}
+    for(let i=0;i<rows.length;i++){
+      const current=draftSession(rows[i],saved[i]);
+      if(current!==saved[i]){last=undefined;saved[i]=current;}
+    }
+  };
+  return (a,b)=>{
+    update(a,mine);update([...new Set(b)],other);
+    return last??=differencesOf(mine,other);
+  };
+}
 export function draftDifferences(mine:readonly Row[],other:readonly Row[]):Map<string,Difference>{
-  const key=(s:Row)=>[s.assignment_type_id,s.location_id,Date.parse(s.start),Date.parse(s.end),[...(s.service_ids||[])].sort().join()].join('|');
-  const byId=new Map(other.map(s=>[String(s.id),s])),left=new Set(other),byKey=new Map<string,Row[]>(),out=new Map<string,Difference>(),pairs:[Row,Row|undefined][]=[];
+  return draftPairing()(mine,other);
+}
+/** Sessions are paired by id first, then by what, where and when they are: a copied draft has ids of its own. */
+function differencesOf(mine:DraftSession[],other:DraftSession[]):Map<string,Difference>{
+  const key=(s:DraftSession)=>[s.type,s.place,Date.parse(s.start),Date.parse(s.end),s.services].join('|');
+  const byId=new Map(other.map(s=>[String(s.id),s])),left=new Set(other),byKey=new Map<string,DraftSession[]>(),out=new Map<string,Difference>(),pairs:[DraftSession,DraftSession|undefined][]=[];
   for(const s of mine){const o=byId.get(String(s.id));if(o)left.delete(o);}
   for(const o of left){const k=key(o),l=byKey.get(k);if(l)l.push(o);else byKey.set(k,[o]);}
   for(const s of mine){const o=byId.get(String(s.id))||byKey.get(key(s))?.shift();if(o)left.delete(o);pairs.push([s,o]);}
-  const ids=(s:Row)=>isClosed(s)?[]:people(s).map(p=>String(p.person_id));
+  const ids=(s:DraftSession)=>s.closed?[]:s.ids;
   for(const [a,b] of pairs){
     if(!b){out.set(String(a.id),{joins:[],leaves:ids(a),only:'this'});continue;}
-    const x=ids(a),y=ids(b),joins=y.filter(p=>!x.includes(p)),leaves=x.filter(p=>!y.includes(p)),moved=key(a)!==key(b)||isClosed(a)!==isClosed(b);
+    const x=ids(a),y=ids(b),joins=y.filter(p=>!x.includes(p)),leaves=x.filter(p=>!y.includes(p)),moved=key(a)!==key(b)||a.closed!==b.closed;
     if(!joins.length&&!leaves.length&&!moved)continue;
     const d:Difference={joins,leaves,...(moved?{moved}:{})};
     out.set(String(a.id),d);if(a.id!==b.id)out.set(String(b.id),d);

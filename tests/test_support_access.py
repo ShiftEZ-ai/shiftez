@@ -5,8 +5,9 @@ import pytest
 from sqlalchemy import select, text, update
 
 from apps.api import models as m
-from apps.api.db import transaction
-from apps.api.auth import digest
+from apps.api.db import bind_organisation, transaction
+from apps.api.auth import digest, session_actor
+from apps.api.errors import Problem
 from packages.contracts import schemas as s
 from .test_accounts import PASSWORD, sign_in
 from .test_platform_organisations import PATH, REASON, harbour, listed, platform, post, runtime  # noqa: F401 (fixtures)
@@ -77,6 +78,41 @@ def test_nothing_is_readable_until_the_organisation_approves(harbour):
     assert ask(h, organisation)["state"] == "pending"
 
 
+def test_organisation_support_keeps_the_legacy_list_shape(harbour):
+    _, _, admin = harbour
+    assert admin.get(OURS).json() == {"grants": []}
+
+
+def test_platform_support_projection_redacts_requester_and_free_text(harbour):
+    h, organisation, _ = harbour
+    grant = ask(h, organisation)
+    shown = h.get("operator", f"{PATH}/{organisation}/support")["grants"][0]
+    assert shown["id"] == grant["id"] and shown["requested_by"] is None and shown["reason"] is None
+    assert shown["decided_by"] is None
+
+
+def test_platform_support_paginates_departments_beyond_the_first_page(harbour):
+    h, organisation, _ = harbour
+    with transaction(h.app.state.engine, write=True) as db:
+        db.add_all(m.Department(organisation_id=organisation, name=f"Synthetic department {number:03d}")
+                   for number in range(1, 52))
+
+    first = h.client("operator").get(f"{PATH}/{organisation}/support", params={"limit": 50})
+    assert first.status_code == 200, first.text
+    first_page = first.json()
+    assert first_page["departments_next_cursor"]
+    assert not any(row["name"] == "Synthetic department 051" for row in first_page["departments"])
+
+    second = h.client("operator").get(f"{PATH}/{organisation}/support", params={
+        "limit": 50, "department_cursor": first_page["departments_next_cursor"]})
+    assert second.status_code == 200, second.text
+    second_page = second.json()
+    target = next(row for row in second_page["departments"] if row["name"] == "Synthetic department 051")
+    requested = post(h, f"/{organisation}/support", {
+        "department_id": target["id"], "hours": 4, "reason": REASON})
+    assert requested["grants"][0]["department"] == "Synthetic department 051"
+
+
 def test_an_approval_opens_one_department_to_read_and_nothing_to_change(inside):
     h, organisation, admin, grant, client = inside
     me = client.get("/api/me").json()
@@ -85,13 +121,56 @@ def test_an_approval_opens_one_department_to_read_and_nothing_to_change(inside):
     assert client.get("/api/audit").status_code == 200
     text_ = client.get("/api/audit").text + client.get("/api/me").text
     assert h.seed["department_id"] not in text_
+    with transaction(h.app.state.engine, write=True) as db, pytest.raises(Problem) as error:
+        session_actor(db, client.cookies["rota_session"], client.cookies["rota_csrf"], h.settings)
+    assert error.value.code == "SUPPORT_READ_ONLY"
     # The console, the approval itself and every kind of change are closed to it.
+    assert code(client.get("/api/console/overview"), 403) == "FORBIDDEN"
     assert code(client.get(PATH), 403) == "FORBIDDEN" and code(client.get(OURS), 403) == "FORBIDDEN"
+    assert code(client.get(f"{PATH}/{organisation}/entitlements"), 403) == "FORBIDDEN"
     refused = [client.post(f"{OURS}/{grant['id']}/approve", json={"reason": REASON}),
                client.post(f"{PATH}/{organisation}/pause", json={"reason": REASON}),
                client.post("/api/commands", json={"kind": "catalogue.create", "payload": {"catalogue": "people", "value": {"display_name": "Synthetic"}, "reason": REASON}}, headers={"idempotency-key": "x" * 20}),
                client.post("/api/feedback", json={"kind": "problem", "message": "Synthetic", "route": "#home"})]
     assert [row.json()["error"]["code"] for row in refused] == ["SUPPORT_READ_ONLY"] * len(refused), [row.text for row in refused]
+
+
+@pytest.mark.parametrize("role_fields", [
+    {"roles": ["Synthetic private role", {"role": "Synthetic private object"}]},
+    {"role": "Synthetic private role"},
+])
+def test_a_refused_command_from_support_records_the_grant(inside, role_fields):
+    h, organisation, _, grant, client = inside
+    response = client.post(
+        "/api/commands",
+        json={"kind": "catalogue.create", "payload": {
+            "catalogue": "people", "value": {"display_name": "Synthetic private nested name"},
+            "display_name": "Synthetic private name", "reason": REASON, **role_fields}},
+        headers={"idempotency-key": "support-refusal-regression", "user-agent": "SyntheticSupportAgent",
+                 "x-impersonator-id": "untrusted-identity"},
+    )
+    assert response.status_code == 403 and response.json()["error"]["code"] == "SUPPORT_READ_ONLY"
+    correlation_id = response.json()["correlation_id"]
+    with transaction(h.app.state.engine) as db:
+        bind_organisation(db, organisation)
+        event = db.scalar(select(m.AuditEvent).where(
+            m.AuditEvent.correlation_id == correlation_id, m.AuditEvent.action == "command.refused"))
+        assert event is not None
+        assert event.organisation_id == organisation and event.support_grant_id == grant["id"]
+        assert event.impersonator_id == event.actor_id == h.seed["identities"]["operator"]
+        assert event.outcome == "denied" and event.user_agent == "SyntheticSupportAgent"
+        assert event.detail["error_code"] == "SUPPORT_READ_ONLY"
+        assert "Synthetic private" not in repr(event.detail)
+        assert "target_label" not in event.detail and event.detail["roles"] == []
+        event_id = event.id
+    projected = client.get(f"/api/audit/{event_id}")
+    assert projected.status_code == 200 and projected.json()["outcome"] == "denied"
+    private = {"impersonator_id", "support_grant_id", "ip_address", "user_agent", "trace_id", "request_id"}
+    assert private.isdisjoint(projected.json())
+    assert "Synthetic private" not in projected.text
+    listed = client.get("/api/audit")
+    assert listed.status_code == 200 and event_id in listed.text
+    assert "Synthetic private" not in listed.text
 
 
 def test_leaving_returns_to_the_operators_own_organisation(inside):
@@ -108,6 +187,25 @@ def test_leaving_returns_to_the_operators_own_organisation(inside):
     assert code(client.post(OURS + "/leave"), 409) == "NOT_IN_SUPPORT"
     # The approval still stands, so it opens again without a second request.
     enter(h, organisation, grant)
+
+
+def test_feedback_from_a_support_page_left_in_another_tab_is_not_saved(inside):
+    """The browser already holds the operator's own session: what the old page shows must not reach that organisation."""
+    h, _, _, _, client = inside
+    page = client.get("/api/me").headers["x-session-id"]
+    adopt(client, client.post(OURS + "/leave"))
+    own = client.get("/api/me").headers["x-session-id"]
+
+    def send(session):
+        return client.post("/api/feedback", json={"kind": "problem", "message": "Synthetic", "route": "#home"},
+                           headers={"x-session-id": session, "idempotency-key": "feedback-from-" + session})
+
+    def saved():
+        return client.get("/api/feedback").json()["total"]
+
+    before = saved()
+    assert page != own and code(send(page), 401) == "SESSION_EXPIRED" and saved() == before
+    assert send(own).status_code == 200 and saved() == before + 1
 
 
 def test_the_organisation_ends_access_at_once(inside):
@@ -151,19 +249,40 @@ def test_only_that_organisations_administrators_decide(harbour):
     assert decide(h.client("admin"), grant, status=404) == "NOT_FOUND"
     # Someone who administers the organisation still cannot answer their own request.
     change(h, organisation, update(m.SupportGrant).values(requested_by=admin.get("/api/me").json()["identity_id"]))
+    assert admin.get(OURS).json()["grants"][0]["mine"] is True
+    assert "support_requests" not in {row["key"] for row in admin.get("/api/home").json()["attention"]}
     assert decide(admin, grant, status=403) == "OWN_REQUEST"
 
 
-def test_another_operator_cannot_open_the_approval(harbour):
+@pytest.mark.parametrize("linked", [False, True])
+def test_another_operator_cannot_open_the_approval(harbour, linked):
     from .governance_support import identity
     h, organisation, admin = harbour
+    person = h.seed["people"][1] if linked else None
+    if linked:
+        change(h, h.seed["organisation_id"], update(m.Identity).where(
+            m.Identity.id == h.seed["identities"]["operator"]).values(person_id=person))
+    identity(h, "second_operator", ["operator"], person=person)
     grant = ask(h, organisation)
+
+    def check_ownership(state):
+        for role, mine in (("operator", True), ("second_operator", False)):
+            shown, = h.get(role, f"{PATH}/{organisation}/support")["grants"]
+            assert (shown["id"], shown["state"], shown["mine"]) == (grant["id"], state, mine)
+            assert all(shown[key] is None for key in ("requested_by", "decided_by", "reason"))
+
+    check_ownership("pending")
     decide(admin, grant)
-    identity(h, "second_operator", ["operator"])
+    check_ownership("active")
     other = h.client("second_operator")
     assert code(other.post(f"{PATH}/{organisation}/support/{grant['id']}/open"), 404) == "NOT_FOUND"
-    # They may still end it.
-    assert other.post(f"{PATH}/{organisation}/support/{grant['id']}/end", json={"reason": REASON}).status_code == 200
+    # A platform operator cannot end another operator's cross-organisation grant.
+    assert code(other.post(f"{PATH}/{organisation}/support/{grant['id']}/end", json={"reason": REASON}), 404) == "NOT_FOUND"
+    ended = h.client("operator").post(f"{PATH}/{organisation}/support/{grant['id']}/end", json={"reason": REASON})
+    assert ended.status_code == 200, ended.text
+    check_ownership("ended")
+    shown = ended.json()["grants"][0]
+    assert all(shown[field] is None for field in ("requested_by", "reason", "decided_by"))
 
 
 def test_a_request_names_a_department_of_that_organisation_and_a_short_time(harbour):
@@ -181,6 +300,17 @@ def test_every_step_is_audited_in_the_organisation_it_is_about(inside):
     assert h.client("operator").post(f"{PATH}/{organisation}/support/{grant['id']}/end", json={"reason": REASON}).status_code == 200
     events = [row for row in admin.get("/api/audit?group=organisation").json()["events"] if row["action"].startswith("support.")]
     assert sorted(row["action"] for row in events) == ["support." + verb for verb in ("approve", "end", "leave", "open", "request")]
+    assert all({"impersonator_id", "support_grant_id"}.isdisjoint(row) for row in events)
+    with transaction(h.app.state.engine) as db:
+        bind_organisation(db, organisation)
+        stored = db.scalars(select(m.AuditEvent).where(m.AuditEvent.id.in_([row["id"] for row in events]))).all()
+        assert len(stored) == len(events)
+        for event in stored:
+            if event.action in {"support.open", "support.leave"}:
+                assert event.support_grant_id == grant["id"]
+                assert event.impersonator_id == event.actor_id == h.seed["identities"]["operator"]
+            else:
+                assert event.impersonator_id is None and event.support_grant_id is None
     assert not [row for row in h.get("auditor", "/api/audit?group=organisation")["events"] if row["action"].startswith("support.")]
 
 
@@ -248,6 +378,49 @@ def test_linked_identity_is_treated_as_the_same_support_request_person(harbour):
     shown = next(row for row in linked.get(OURS).json()["grants"] if row["id"] == grant["id"])
     assert shown["mine"] is True
     assert linked_id != h.seed["identities"]["admin"]
+
+
+@pytest.mark.parametrize("local_link", [True, False])
+def test_support_decision_without_a_session_person(harbour, monkeypatch, local_link):
+    from dataclasses import replace
+
+    from apps.api import main
+    from .governance_support import identity
+
+    h, organisation, admin = harbour
+    department = admin.get("/api/me").json()["department"]["id"]
+    person = h.seed["people"][1]
+    if local_link:
+        with transaction(h.app.state.engine, write=True) as db:
+            bind_organisation(db, organisation)
+            row = m.Person(organisation_id=organisation, display_name="Fictional support reviewer")
+            db.add(row)
+            db.flush()
+            person = row.id
+    change(h, h.seed["organisation_id"], update(m.Identity).where(
+        m.Identity.id == h.seed["identities"]["operator"]).values(person_id=person))
+    identity(h, "linked_admin", ["admin"], person=person, department=department)
+    grant = ask(h, organisation)
+    linked = h.client("linked_admin")
+
+    # Keep real authentication and model a session that omits its persisted person link.
+    authenticate = main.authenticate
+
+    def local_actor(*args, **kwargs):
+        return replace(authenticate(*args, **kwargs), person_id=None)
+
+    monkeypatch.setattr(main, "authenticate", local_actor)
+    for client, mine in ((linked, True), (admin, False)):
+        grants = client.get(OURS)
+        home = client.get("/api/home")
+        if not local_link:
+            assert person not in grants.text and person not in home.text
+        shown, = grants.json()["grants"]
+        assert (shown["id"], shown["mine"]) == (grant["id"], mine)
+        counts = {row["key"]: row["count"] for row in home.json()["attention"]}
+        assert counts.get("support_requests") == (None if mine else 1)
+    assert decide(linked, grant, status=403) == "OWN_REQUEST"
+    assert decide(admin, grant)["state"] == "active"
 
 
 @pytest.mark.parametrize("ended_by", ["role", "expiry"])

@@ -508,7 +508,7 @@ def archived_holds(db, actor, workspace):
     `free_from`, or the archived one is changed first (`takes_over`, for the dates in `change`): `can_restore` says
     whether this person may, `ask` who else. A rota made from the archived one waits for its Restore: `free_from` None."""
     from . import planning
-    from .common import neutral_rota_name
+    from .common import neutral_rota_names
     from .workspace_access import access_record
     start, end = window(db, workspace)
     eligible = []
@@ -520,10 +520,11 @@ def archived_holds(db, actor, workspace):
         if stop > max(start, pub.starts_on):
             eligible.append((pub, kept, from_it, stop))
     held_workspaces = _archived_workspaces(db, [pub for pub, _, _, _ in eligible])
+    names = neutral_rota_names(db, {wid: w.name for wid, w in held_workspaces.items()})
     rows = []
     for pub, kept, from_it, stop in eligible:
         held = held_workspaces[pub.workspace_id]
-        rows.append({"id": pub.id, "sequence": pub.sequence, "name": neutral_rota_name(held.name), "workspace_id": held.id,
+        rows.append({"id": pub.id, "sequence": pub.sequence, "name": names[held.id], "workspace_id": held.id,
                      "revision": held.revision, "starts_on": pub.starts_on.isoformat(), "ends_on": pub.ends_on.isoformat(),
                      "effective_until": pub.effective_until.isoformat() if pub.effective_until else None,
                      "overlap": span(start, end, pub.starts_on, stop),
@@ -562,7 +563,7 @@ def require_free_days(db, actor, workspace):
 def archived_taken(db, workspace):
     """What publishing this rota takes from archived ones for good, said before the press: each with the days that Restore
     could still bring back afterwards, `left` None when there are none (`free_archived_days`, `takes_over`)."""
-    from .common import neutral_rota_name
+    from .common import neutral_rota_names
     start, end = window(db, workspace)
     eligible = []
     for pub, kept in _kept(db, workspace.department_id, start, end):
@@ -571,9 +572,10 @@ def archived_taken(db, workspace):
             continue  # Refused instead: archived_holds.
         eligible.append((pub, first))
     held_workspaces = _archived_workspaces(db, [pub for pub, _ in eligible])
+    names = neutral_rota_names(db, {wid: w.name for wid, w in held_workspaces.items()})
     rows = []
     for pub, first in eligible:
-        rows.append({"id": pub.id, "name": neutral_rota_name(held_workspaces[pub.workspace_id].name),
+        rows.append({"id": pub.id, "name": names[pub.workspace_id],
                      "left": None if first == pub.starts_on else {"starts_on": pub.starts_on.isoformat(), "ends_on": first.isoformat()}})
     return rows
 
@@ -589,6 +591,7 @@ def free_archived_days(db, workspace):
     forget_archived(db)
     eligible = _kept(db, workspace.department_id, start, end)
     held_workspaces = _archived_workspaces(db, [pub for pub, _ in eligible])
+    name = neutral_rota_name(db, workspace) if eligible else None
     for pub, kept in eligible:
         if takes_over(db, workspace, pub):
             continue  # make_room supersedes it
@@ -596,7 +599,7 @@ def free_archived_days(db, workspace):
                 "An archived rota was worked on some of these days; open the rota again to see which", 409)
         held = held_workspaces[pub.workspace_id]
         first = max(start, pub.starts_on)
-        state = {**(held.archive_state or {}), "taken": {"name": neutral_rota_name(workspace.name), "from": first.isoformat()}}
+        state = {**(held.archive_state or {}), "taken": {"name": name, "from": first.isoformat()}}
         if first == pub.starts_on:
             pub.current, held.status, state["status"] = False, "superseded", "superseded"
         else:
@@ -686,7 +689,7 @@ def make_room(db, workspace):
         held.status, held.revision = "superseded", held.revision + 1
         from .common import neutral_rota_name
         held.archive_state = {**(held.archive_state or {}), 'status': 'superseded',
-                              'taken': {'name': neutral_rota_name(workspace.name), 'from': archived.starts_on.isoformat()}}
+                              'taken': {'name': neutral_rota_name(db, workspace), 'from': archived.starts_on.isoformat()}}
         forget_archived(db)
         db.flush()
         return archived, None, None
@@ -703,7 +706,7 @@ def make_room(db, workspace):
     return None, None, None
 
 
-def flags(db, department_id, rows):
+def flags(db, department_id, rows, *, has_publications=True):
     """Per rota in a list: competing drafts for the same days, published rotas it overlaps without a decision and, only
     where there are any, archived published rotas that keep its days (`archived_holds`).
     shortcut: compares every live rota with every other (tens per department); index by date if that grows."""
@@ -714,7 +717,7 @@ def flags(db, department_id, rows):
     W = m.Workspace
     drafts = list(db.execute(select(W.id, W.starts_on, W.ends_on).where(
         _competing_draft_clause(department_id, lo, hi))))
-    found = list(_with_kept(db, [department_id], lo, hi, True))
+    found = list(_with_kept(db, [department_id], lo, hi, True)) if has_publications else []
     pubs = [pub for pub, kept in found if kept is None]
     archived = [(pub, kept) for pub, kept in found if kept is not None and kept > pub.starts_on]
     result = {}

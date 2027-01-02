@@ -1,8 +1,8 @@
 /** People for each clinic, duty and day as one table: a row per clinic, a column per duty and day. A number that differs
  *  from what most clinics have that day stands out. */
 import {el,WEEKDAYS,weekOrder,typeColour,type Child} from './dom.js';
-import {lineFacts,validText,valuesOf,treeText,effectiveOf,type RuleLines} from './rule_catalogue.js';
-import {wbIcon} from './wb_icons.js';
+import {countsWhole,lineFacts,validText,valuesOf,treeText,effectiveOf,type RuleLines} from './rule_catalogue.js';
+import {wbIcon} from './icons.js';
 import {cellOf,daysOf,wholeDay,bigNumber,lineState,whenShort} from './wb_rules_model.js';
 import type {RuleLine} from './generated.js';
 
@@ -70,7 +70,7 @@ export function staffingTable(r:RuleLines,cells:RuleLine[]):HTMLElement{
       const b=el('button',{type:'button',tabindex:-1,class:'wr-cell'+(m.changed?' is-changed':'')+(bad?' is-bad':'')+(l.id===pointed?' is-pointed':'')+(m.proposed?' is-proposed':'')+(m.state?' is-idle':''),'data-line':l.id,'data-row':l.id,'data-key':'line:'+l.id,
         'aria-label':`${place}: ${m.text}${m.proposed?', proposed':''}${m.state?`, ${m.state}`:''}${differs?`, others have ${normal}`:''}${bad?', has a finding':''}${m.more.map(x=>', '+x).join('')}`,
         'data-tip':[m.proposed?'Proposed, waiting for approval':'',m.state,...m.more,differs?`Other clinics have ${normal}`:'',...m.issues.map(x=>x.title)].filter(Boolean).join(' · ')||undefined},
-        m.proposed?wbIcon('hourglass',12):m.state?wbIcon('calendar-days',12):m.advisory?wbIcon('target',12):'',l.numbers.apply?wbIcon('check',14):m.text,wholeDay(l)?'':el('small',{},l.start_time||''));
+        m.proposed?wbIcon('hourglass',12):m.state?wbIcon('calendar-days',12):m.advisory?wbIcon('target',12):'',el('span',{class:'wr-cell-number'},m.text),l.numbers.apply?wbIcon('check',14):'',wholeDay(l)?'':el('small',{},l.start_time||''));
       b.addEventListener('click',()=>r.open(l.id));return b;
     });
     if(!ls.length&&r.editable){const b=el('button',{type:'button',tabindex:-1,class:'wr-cell wr-add','aria-label':`${place}: nothing said. Add a line`,'data-key':`add:${k}:${duty}:${d}`},wbIcon('plus',12));
@@ -83,8 +83,9 @@ export function staffingTable(r:RuleLines,cells:RuleLine[]):HTMLElement{
     el('tbody',{},...clinics.map(k=>el('tr',{},el('th',{scope:'row'},clinicNames.get(k)),...cols.flatMap(c=>c.days.map((d,i)=>cell(k,c.duty,d,i===0)))))));
   arrows(table);
   const marks:readonly [boolean,'hourglass'|'calendar-days'|'target',string][]=[[hasProposed,'hourglass','proposed'],[hasIdle,'calendar-days','not on these dates'],[hasAdvisory,'target','advisory']];
+  const keyItems=marks.filter(([on])=>on).map(([,g,words])=>el('span',{class:'wr-sheet-key-item'},wbIcon(g,12),el('span',{},words)));
   return el('div',{class:'wr-sheet-wrap'},el('div',{class:'wr-sheet-scroll',tabindex:0,role:'region','aria-label':`${e.name} by clinic`},table),
-    el('p',{class:'wr-hint'},otherCount?el('span',{class:'wr-key-other'},'2–4'):'',otherCount?' differs from most clinics that day':'',...marks.filter(([on])=>on).flatMap(([,g,words])=>[' ',wbIcon(g,12),` ${words}`])));
+    el('p',{class:'wr-hint wr-sheet-key'},otherCount?el('span',{class:'wr-key-other'},'2–4'):'',otherCount?el('span',{},'differs from most clinics that day'):'',...keyItems));
 }
 /** The table is one stop of the Tab key: arrows, Home and End move inside it, Enter opens a cell. */
 export function arrows(table:HTMLElement):void{
@@ -115,7 +116,7 @@ export function preferenceTable(r:RuleLines,lines:RuleLine[]):HTMLElement{
   for(const c of cells){const key=`${c.clinic}\0${c.duty}`,slot=bySlot.get(key);if(slot)slot.push(c.l);else bySlot.set(key,[c.l]);}
   const one=(l:RuleLine,place:string)=>{
     const big=bigNumber(e,l,()=>r.draft.lines,r.names,r.draft.settings,r.inherited(l.id),r.applied(l.id)),who=treeText(l.who,r.names,'Everyone',2),bad=r.issues(l.id).length>0,state=lineState(l,r.day)?.textContent||'',proposed=r.proposed(l.id);
-    const more=[...big.levels.map(x=>x.textContent||''),wholeDay(l)&&daysOf(l).length===7?'':whenShort(e,l,r.draft.settings),...lineFacts(r.ctx,e,l,r.names,r.draft.settings,false),validText(l)==='Always'?'':validText(l),l.note||'',...r.issues(l.id).map(x=>x.title)].filter(Boolean);
+    const more=[...big.levels.map(x=>x.textContent||''),wholeDay(l)&&daysOf(l).length===7?'':whenShort(e,l,r.draft.settings),...lineFacts(r.ctx,e,l,r.names,r.draft.settings,false),validText(l)==='Always'?'':validText(l),countsWhole(e,l,r.draft.lines,r.draft.settings),l.note||'',...r.issues(l.id).map(x=>x.title)].filter(Boolean);
     const b=el('button',{type:'button',tabindex:-1,class:'wr-cell wr-choice'+(r.changedLine(l)?' is-changed':'')+(bad?' is-bad':'')+(l.id===r.pointed()?' is-pointed':'')+(proposed?' is-proposed':'')+(state?' is-idle':''),'data-line':l.id,'data-row':l.id,'data-key':'line:'+l.id,
       'aria-label':[`${place}: ${who}, ${big.number.textContent} ${big.unit}`.trim(),proposed?'proposed':'',state,...more].filter(Boolean).join(', '),'data-tip':more.join(' · ')||undefined},
       proposed?wbIcon('hourglass',12):'',el('span',{class:'truncate'},who),el('b',{},Object.entries(l.numbers).filter(([,v])=>v?.value!=null).length===1?String(priority(l)):big.number.textContent),state?el('small',{},state):'');

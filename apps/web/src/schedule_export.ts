@@ -107,7 +107,7 @@ export interface ExportHost{
   layouts?:{people:boolean;coverage:boolean};
   /** The interactive page: the parts this reader is offered, and what is read for it with its own permission (who is away,
    *  rotations, targets) once such a part is on. */
-  page?:{scope:string;offers:readonly PageChoice[];read(on:ReadonlySet<PagePart>,src:ExportSource):Promise<Pick<PageSource,'away'|'rotations'|'targets'|'note'>>};
+  page?:{scope:string;offers:readonly PageChoice[];read(on:ReadonlySet<PagePart>,src:ExportSource):Promise<Pick<PageSource,'away'|'rotations'|'targets'|'ranks'|'note'>>};
   /** Server-side schedule export (an .xlsx workbook and grouped CSV via POST /api/schedule/export). */
   serverExport?:ServerExportContext;
   /** A host that draws its own pages (Rules): the formats, built-in presets, views and Include labels it offers, the
@@ -1213,7 +1213,7 @@ export function bundleName(department:string,items:BundleItem[],include:readonly
 
 // ---- Each group: a saved Schedule view as a group of people, one set of images each ----
 /** Who is in each group over a set's range (app.ts exportGroups); `everyone` is the active people and everyone on a published duty. */
-export interface ExportGroups{everyone:Set<string>;of(view_id:string):{members:Set<string>;keeps(session_id:string,person_id:string):boolean}}
+export interface ExportGroups{everyone:ReadonlySet<string>;of(view_id:string):{readonly members:ReadonlySet<string>;keeps(session_id:string,person_id:string):boolean}}
 /** Everyone else's place among a set's groups (never a view id). */
 const EVERYONE='everyone-else';
 /** The saved toast: the images, and the groups skipped because no one is in them (two named, then "+N"). */
@@ -1240,7 +1240,7 @@ const scrub=(n:Element):Element=>{const c=n.cloneNode(true) as Element;
  *  blocking leave as Away alone (never its type); totals as plain counts. A trainee's duty keeps the People image's
  *  supervisor line (↳ and the print name) only when that image drew it: the group never works a pairing out. Never
  *  contacts, tags, wishes, findings, open places, targets or drafts. */
-export function groupPage(src:ExportSource,name:string,members:Set<string>,keeps:(session:string,person:string)=>boolean):ExportSource{
+export function groupPage(src:ExportSource,name:string,members:ReadonlySet<string>,keeps:(session:string,person:string)=>boolean):ExportSource{
   const panel=src.view.cloneNode(true) as HTMLElement,grid=panel.querySelector<HTMLElement>('.people-grid');
   if(!grid)throw new Error('Each group draws the People view. Choose a People view in What.');
   const first=(grid.querySelector('[data-lg]')?.getAttribute('data-lg')||'').split(' ')[0],id=first.includes(':')?first.slice(0,first.indexOf(':')):'';
@@ -1310,7 +1310,7 @@ export function groupPage(src:ExportSource,name:string,members:Set<string>,keeps
 /** A group set's pages, or null when no one is in it: a view's group, or Everyone else (the people in none of `ids`). */
 function groupSources(srcs:ExportSource[],group:string,name:string,ids:string[]):ExportSource[]|null{
   const g=srcs[0]?.group;if(!g)throw new Error('The groups could not be read. Try again.');
-  let members:Set<string>,keeps=(_s:string,_p:string)=>true;
+  let members:ReadonlySet<string>,keeps=(_s:string,_p:string)=>true;
   if(group===EVERYONE){const taken=new Set(ids.flatMap(id=>[...g.of(id).members]));members=new Set([...g.everyone].filter(p=>!taken.has(p)));}
   else ({members,keeps}=g.of(group));
   return members.size?srcs.map(z=>groupPage(z,name,members,keeps)):null;
@@ -1386,6 +1386,22 @@ const PAPERS:[Paper,string][]=[['a4','A4'],['a3','A3'],['letter','Letter'],['leg
 const ORIENTATIONS:[Print['orientation'],string][]=[['landscape','Landscape'],['portrait','Portrait']];
 const MARGINS:[Print['margins'],string][]=[['narrow','Narrow'],['normal','Normal'],['wide','Wide']];
 const TEXT_SIZES:[Print['text_size'],string][]=[['small','Small'],['normal','Normal'],['large','Large']];
+
+/** Page choices for a multi-page PNG export: All pages (.zip) comes first so long sheets save complete by default. */
+export function pngPageChoices(pages:number):{value:string;label:string}[]{
+  if(pages<2)return [];
+  return [{value:'all',label:'All pages (.zip)'},...Array.from({length:pages},(_,i)=>({value:String(i+1),label:`Page ${i+1} of ${pages}`}))];
+}
+/** Whether a single-set PNG export saves a ZIP of every page rather than one PNG image. */
+export const pngSavesZip=(pages:number,pick:number|'all'):boolean=>pages>1&&pick==='all';
+/** Primary button and summary line for a single-set PNG export before Save is clicked. */
+export function pngSaveCopy(pages:number,pick:number|'all',px:{width:number;height:number},short=false,notes=''):{button:string;summary:string}{
+  const zip=pngSavesZip(pages,pick);
+  return {
+    button:zip?(short?'Save (.zip)':'Save images (.zip)'):'Save PNG',
+    summary:(pages<2?'1 page':zip?`${pages} pages (.zip)`:`Page ${pick} of ${pages}`)+` · ${px.width} × ${px.height} px`+notes,
+  };
+}
 
 export function exportDialog(host:ExportHost){
   // A host drawing its own pages (Rules) brings its built-in presets and session; it has no saved presets, and it is
@@ -1847,8 +1863,9 @@ export function exportDialog(host:ExportHost){
         return;
       }
       const many=sets.length>1,short=phoneQuery.matches,each=grouped();
+      const singlePng=s.format==='png'?pngSaveCopy(pages,pick,pagePixels(s,dpiOf(s)),short,notes):null;
       if(statusBox)statusBox.hidden=!s.layout&&!many;
-      if(!saving)go.lastChild!.textContent=each?(failed?'Save again':'Save images'):s.format==='print'?'Print…':many?(short?'Save (.zip)':s.format==='png'?'Save images (.zip)':s.format==='html'?'Save HTML (.zip)':'Save CSV (.zip)'):s.format==='png'?'Save PNG':s.format==='html'?'Save HTML':s.format==='text'?'Save TXT':'Save CSV';
+      if(!saving)go.lastChild!.textContent=each?(failed?'Save again':'Save images'):s.format==='print'?'Print…':many?(short?'Save (.zip)':s.format==='png'?'Save images (.zip)':s.format==='html'?'Save HTML (.zip)':'Save CSV (.zip)'):singlePng?singlePng.button:s.format==='html'?'Save HTML':s.format==='text'?'Save TXT':'Save CSV';
       kept.last={id:presetId,print:s};
       // Several sets: every page of every set is saved (no Page to save); the sets, how they are made, the paper and pixels.
       // Each group: the group-and-page select above the preview takes Page to save's place.
@@ -1865,19 +1882,19 @@ export function exportDialog(host:ExportHost){
         if(!failed&&sets.length<=MAX_SETS&&s.format!=='csv'&&sources.some(x=>x.leavePartial))summary.textContent+=' · '+TERMS.leaveIncomplete;}
       // A preview that failed says why, never an earlier drawing's pages (issue 2194).
       else if(drawFailed)summary.textContent=NOT_DRAWN+drawFailed;
-      // An image is one page: its exact pixels, and which page of how many (the PDF holds every page).
-      else if(s.format==='png'&&pages){const px=pagePixels(s,dpiOf(s));
-        summary.textContent=(pages<2?'1 page':pick==='all'?`${pages} pages`:`Page ${pick} of ${pages}`)+` · ${px.width} × ${px.height} px`+notes;}
+      // An image is one page, or every page as one ZIP: its exact pixels and what Save downloads.
+      else if(singlePng&&pages)summary.textContent=singlePng.summary;
     }
     /** The preview: the view and range drawn (when they changed), then paged. */
     let pages=0,notes='';  // the preview's page count and its warnings, for the summary
     let drawFailed='';  // why the set previewed could not be drawn, until the next draw starts
     const NOT_DRAWN='Nothing to save · ';
-    // PNG of several pages: the page to save (1-based), or every page as one ZIP, chosen beside the image quality.
-    let pick:number|'all'=1;const pageSlot=el('div',{class:'export-page-pick'});
-    const pickPage=()=>{if(saving)return;if(pick!=='all')pick=Math.min(Math.max(1,pick),Math.max(1,pages));
-      if(pages<2){pageSlot.replaceChildren();return;}
-      const f=select('Page to save',[...Array.from({length:pages},(_,i)=>({value:String(i+1),label:`Page ${i+1} of ${pages}`})),{value:'all',label:'All pages (.zip)'}],String(pick));
+    // PNG of several pages: every page as one ZIP by default, or one page (1-based), chosen beside the image quality.
+    let pick:number|'all'='all';const pageSlot=el('div',{class:'export-page-pick'});
+    const pickPage=()=>{if(saving)return;
+      if(pages<2){pick='all';pageSlot.replaceChildren();return;}
+      if(pick!=='all')pick=Math.min(Math.max(1,pick),pages);
+      const f=select('Page to save',pngPageChoices(pages),String(pick));
       f.input.addEventListener('change',()=>{pick=f.input.value==='all'?'all':Number(f.input.value);sync();});pageSlot.replaceChildren(f.wrap);};
     // Save is offered when the preview is drawn and no save is running (a preview finishing mid-save never re-offers it).
     // bundling: a save of several sets draws each set itself, so the preview does not draw meanwhile.
@@ -1955,7 +1972,10 @@ export function exportDialog(host:ExportHost){
     async function draw(){
       if(closed||bundling)return;waitSays();
       if(serverMode()){serial++;stage.removeAttribute('aria-busy');ready=!!serverCtx?.rota;renderServerPreview();sync();return;}
-      if(paged){const mine=++serial;ready=false;able();
+      // Reusing the host's data still repaginates it. The old preview can stay visible, but its Save
+      // must not accept a press and then become disabled under the pointer when page 1 arrives.
+      ready=false;able();
+      if(paged){const mine=++serial;
         try{const out=await paged.pages({...s});if(mine!==serial||closed)return;
           if(out.doc){out.doc.setAttribute('aria-hidden','true');out.doc.inert=true;stage.replaceChildren(out.doc);
             // Fitted to one page's width: on a phone the pages sit side by side and scroll sideways.
@@ -1967,9 +1987,9 @@ export function exportDialog(host:ExportHost){
         return;}
       const i=at,x=sets[i],table=s.format==='csv'&&!s.layout,mine=++serial,chunk=!table&&!interactive(s)&&(s.page_break==='week'||s.page_break==='month')?s.page_break:null;
       const want=wantOf(x,s),stale=()=>closed||bundling||mine!==serial,since=Date.now();drawFailed='';
-      if(x.group===''){stage.removeAttribute('aria-busy');groupDocs=new Map();groupPages=null;nobody=false;pickGroupPage();showGroupPage();ready=false;paintGroups();sync();return;}
+      if(x.group===''){stage.removeAttribute('aria-busy');groupDocs=new Map();groupPages=null;nobody=false;pickGroupPage();showGroupPage();paintGroups();sync();return;}
       // A large sheet takes a moment to lay out: until it is ready the last one is dimmed, never shown as what will be saved.
-      const working=()=>{if(stale()||saving)return;stage.setAttribute('aria-busy','true');ready=false;able();summary.textContent='Laying out the pages…';},waiting=setTimeout(working,200);
+      const working=()=>{if(stale()||saving)return;stage.setAttribute('aria-busy','true');summary.textContent='Laying out the pages…';},waiting=setTimeout(working,200);
       // Cancel leaves the settings and the last drawing as they are; nothing can be saved until it is drawn again.
       const cancel=()=>{serial++;stage.removeAttribute('aria-busy');stage.replaceChildren();drawn='';ready=false;pages=0;notes='';drawFailed='cancelled';pickPage();sync();
         const again=button('Draw again',()=>void draw(),'secondary');waitSays(again);again.focus();};
@@ -1981,7 +2001,7 @@ export function exportDialog(host:ExportHost){
         // behind is drawn again once that draw ends, or it shows the other set until the dialog closes (issue 2244).
         if(want===drawn&&behind!==want)void hostDraw(ask,active,want).catch(()=>{});
         if(want!==drawn){
-          stage.replaceChildren(el('p',{class:'muted export-wait'},'Drawing…'));ready=false;able();
+          stage.replaceChildren(el('p',{class:'muted export-wait'},'Drawing…'));
           const next=await hostDraw(ask,active,want);
           if(!next||!next.length||stale())return;sources=next;drawn=want;paintHours();if(!paged&&!!host.month?.shown()!==monthAsked)rebuild();
           if(sets.some((y,j)=>info[j]?.state==='failed'&&wantOf(y,s)===want)){
@@ -2168,12 +2188,12 @@ export function exportDialog(host:ExportHost){
           printPdf(laid.doc,print,name);
         }else{
           // Layout + PNG rendering tracked through one cancellable progress line ("Making images · i of N").
-          const estTotal=page==='all'&&count>1?count:1;
+          const estTotal=pngSavesZip(count,page)?count:1;
           go.lastChild!.textContent='Saving…';
           showProgress(1,estTotal);
           const laid=await pagesOfAsync(from,print,layoutOpts(()=>closed));if(!laid||closed)return;
           const {doc,count:total}=laid;
-          if(page==='all'&&total>1){
+          if(pngSavesZip(total,page)){
             // Every page, one at a time (only one picture is held while drawing), then one ZIP of them.
             const files:{name:string;data:Uint8Array}[]=[];
             for(let k=0;k<total;k++){

@@ -3,6 +3,7 @@
 endpoint, rule.propose and the resolver share."""
 import pytest
 
+from packages.domain import rule_lines
 from packages.domain.conditions import OUTRANKED, active_rules
 from packages.domain.rule_lines import both_apply, duplicates, line_relations, outranking
 
@@ -121,6 +122,9 @@ def test_same_line_outranking_and_both_apply(case, entry, settings, lines, same,
     assert duplicates(rule['definition']['rule']) == same
     assert outranking(rule) == outranks
     assert both_apply(rule) == both
+    groups = rule_lines._by_number(rule['definition']['rule'])
+    winners = rule_lines.outranking_by_number(rule, by_number=groups)
+    assert both_apply(rule, by_number=groups, winners_by_number=winners) == both
     if same:
         return
     # The resolver reads the same answer: a line that gives way carries the lines that win (a quota line a person's own
@@ -150,6 +154,41 @@ def test_relation_effective_numbers_include_all_applicable_lines():
     ])
     relation = line_relations(rule)[rule['definition']['rule']['lines'][2]['id']]
     assert relation['both_apply'] and relation['effective_numbers']['max'] == 3
+
+
+def test_advisory_people_session_targets_have_no_pairwise_overlap():
+    rule = made('people_per_session', None, [
+        {'who': tag(), 'numbers': {'target': {'value': n, 'level': 'medium'}}}
+        for n in range(1, 6)
+    ])
+    assert both_apply(rule) == []
+
+
+def test_mandatory_people_per_session_minimums_and_caps_still_overlap():
+    minimums = made('people_per_session', None, [
+        {'who': who, 'numbers': {'min': {'value': n, 'level': 'mandatory'}}}
+        for who, n in ((rank(), 1), (tag(), 2))
+    ])
+    caps = made('people_per_session', None, [
+        {'who': who, 'numbers': {'max': {'value': n, 'level': 'mandatory'}}}
+        for who, n in ((rank(), 3), (tag(), 4))
+    ])
+    assert both_apply(minimums) == [(0, 1)]
+    assert both_apply(caps) == [(0, 1)]
+
+
+def test_empty_winner_map_still_reports_mandatory_cross_tier_safety_pairs(monkeypatch):
+    policy = made('rest_between_duties', None, [
+        {'who': scope, 'numbers': {'min': {'value': 11, 'level': 'mandatory'}}}
+        for scope in (None, rank(), tag(), person(A))
+    ])
+    groups = rule_lines._by_number(policy['definition']['rule'])
+    winners = rule_lines.outranking_by_number(policy, by_number=groups)
+    assert winners == {}
+    monkeypatch.setattr(rule_lines, 'outranking_by_number', lambda *args, **kwargs: pytest.fail('recomputed winners'))
+    assert both_apply(policy, by_number=groups, winners_by_number=winners) == [(1, 2)]
+    assert both_apply(policy, by_number=groups, winners_by_number=winners, include_safety=True) == [
+        (0, 1), (0, 2), (0, 3), (1, 2), (1, 3), (2, 3)]
 
 
 def test_relations_exclude_a_line_whose_dated_population_does_not_reach_the_person():

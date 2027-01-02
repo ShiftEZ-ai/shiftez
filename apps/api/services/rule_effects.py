@@ -188,6 +188,7 @@ def draft_line_effect(db, actor, catalogue_id, value):
     """Compare an admitted, unsaved line with the draft's current saved assignments."""
     from packages.domain.rule_effects import observed_effect
     from packages.domain.rule_map import line_check_scope
+    from packages.domain.rule_evaluator.adapters import evaluate_workspace_impact
     from .rule_catalogue import catalogue_version, check
     from .common import expected
     from .independence import today
@@ -242,7 +243,9 @@ def draft_line_effect(db, actor, catalogue_id, value):
                                     include_manifest=False, shared_inputs=shared)
         elif scope := line_check_scope(before, after, previous, candidate.id):
             after['_partial'] = scope
-        effect = observed_effect(previous, evaluate(after, _skip_rounds=True))
+        previous, proposed = evaluate_workspace_impact(
+            before, after, evaluate=evaluate, previous=previous, _skip_rounds=True)
+        effect = observed_effect(previous, proposed)
         effects.append({'workspace_id': workspace.id, 'name': workspace.name,
                         'effect': {key: effect[key] for key in ('status', 'clears', 'adds', 'effect')}})
     return {'effects': {line['id']: effects}}
@@ -640,13 +643,15 @@ def _ended_span(rule, before, after, previous, policy):
     return lo - NARROWED_BEFORE, hi and hi + NARROWED_AFTER
 
 
-def _only_person(line, comparable):
-    people = (named_people(line) if comparable and unconditional_people(line)
+def _span_people(line, comparable, *, multiple=False):
+    people = (named_people(line) if line and comparable and unconditional_people(line)
               and not line.get('source_bindings') and not line.get('source_default') else [])
-    return people[0] if len(people) == 1 else None
+    if not people or (not multiple and len(people) > 1):
+        return None
+    return tuple(people)
 
 
-def changed_periods(db, actor, policies, *, skipped_people=None, predecessors=None):
+def changed_periods(db, actor, policies, *, skipped_people=None, predecessors=None, multiple_people=False):
     if predecessors is None:
         predecessors = predecessor_rows(db, actor, policies)
     by_id = {p.id: p for p in predecessors}
@@ -680,7 +685,7 @@ def changed_periods(db, actor, policies, *, skipped_people=None, predecessors=No
                     narrowed[ident] = span
                     if span:
                         periods.append((*span, policy.definition.get('workspace_id')))
-                        person_spans.append((_only_person(after[ident], comparable), span[0]))
+                        person_spans.append((_span_people(after[ident], comparable, multiple=multiple_people), span[0]))
         for p in rows:
             rule = p.definition['rule']
             spans = [(line, when(rule, line)) for line in rule.get('lines') or []
@@ -693,11 +698,11 @@ def changed_periods(db, actor, policies, *, skipped_people=None, predecessors=No
                         if hours:
                             last += timedelta(days=rest_tail_days(hours))
                     periods.append((first, last, p.definition.get('workspace_id')))
-                    person_spans.append((_only_person(line, comparable), first))
-    if person_spans and all(pid for pid, _ in person_spans):
+                    person_spans.append((_span_people(line, comparable, multiple=multiple_people), first))
+    if person_spans and all(pids for pids, _ in person_spans):
         from packages.domain.time import local_midnight
         from packages.domain.validation import valid_dates
-        people = {pid for pid, _ in person_spans}
+        people = {pid for pids, _ in person_spans for pid in pids}
         M = m.Membership
         ends = {pid: last for pid, count, dated, last in db.execute(select(
             M.person_id, func.count(), func.count(M.ends_on), func.max(M.ends_on)).where(
@@ -705,7 +710,7 @@ def changed_periods(db, actor, policies, *, skipped_people=None, predecessors=No
         department = db.get(m.Department, actor.department_id)
         zone = db.get(m.Organisation, department.organisation_id).timezone
         # A positive duty interval reuses the solver's membership end boundary, including its exclusive last day.
-        starts = [(pid, local_midnight(first, zone)) for pid, first in person_spans]
+        starts = [(pid, local_midnight(first, zone)) for pids, first in person_spans for pid in pids]
         if all(pid in ends and not valid_dates({'ends_on': str(ends[pid])}, at,
                    at + timedelta(microseconds=1), zone) for pid, at in starts):
             # Saved placements can still carry rule findings after membership ends; keep those checks.
@@ -975,8 +980,6 @@ def relax_seed(db, actor, policy_id, value):
             'SAFETY_EXCEPTION', 'Safety rules cannot be relaxed for a person', 422)
     workspace = scoped(db, m.Workspace, value.workspace_id, actor)
     require(workspace.status == 'draft' and workspace.archived_at is None, 'WORKFLOW_STATE', 'Only a current draft can be adjusted', 409)
-    require(workspace.starts_on <= value.starts_on < value.ends_on <= workspace.ends_on,
-            'RELAX_PERIOD', 'Choose the blocker period inside this rota', 422)
     data = domain_snapshot(db, workspace)
     validation = evaluate(data, _skip_rounds=True)
     no = policy.definition['rule']['lines'].index(line)
@@ -989,23 +992,25 @@ def relax_seed(db, actor, policy_id, value):
     numbers = numbers or set(line['numbers'])
     number = value.number or (next(iter(numbers)) if len(numbers) == 1 else None)
     require(number in numbers, 'BINDING_LINE_REQUIRED', 'Choose the number of this binding blocker', 409)
-    a, b = when(policy.definition['rule'], line)
-    require((not a or str(a) <= str(value.starts_on)) and (not b or str(value.ends_on) <= str(b)),
-            'RELAX_PERIOD', 'Choose dates within the binding line', 422)
+    # A blocker's week, month or run can begin before the line or the rota does: the days on which this number holds here.
+    limits = when(policy.definition['rule'], line), (policy.starts_on, policy.ends_on), (workspace.starts_on, workspace.ends_on)
+    first = max(str(value.starts_on), *(str(a) for a, _ in limits if a))
+    last = min(str(value.ends_on), *(str(b) for _, b in limits if b))
+    require(first < last, 'RELAX_PERIOD', 'This line does not hold on these days of this rota', 422)
     # What the line counts, as the rule's own page reads it: from the line itself, never from the week below.
     from packages.contracts.rule_catalogue import workload_fields
     rule = policy.definition['rule']
     lines = [{**deepcopy(row), **workload_fields(rule, row)} for row in rule['lines']]
     seed = {**lines[no], 'id': str(uuid4()), 'who': {'match': 'all', 'conditions': [
         {'field': 'person_ids', 'op': 'any', 'values': [value.person_id]}]},
-        'starts_on': str(value.starts_on), 'ends_on': str(value.ends_on), 'source_bindings': {}, 'source_default': None}
+        'starts_on': first, 'ends_on': last, 'source_bindings': {}, 'source_default': None}
     return {'catalogue_id': policy.definition['rule']['id'],
             'catalogue_version': policy.definition['rule'].get('catalogue_version', 1),
             'expected_policy_id': policy.id, 'expected_revision': policy.revision,
             'binding_line_id': line['id'], 'binding_line_no': no + 1, 'line': seed,
             'lines': [*lines, seed], 'scope': 'rota', 'needs_approval': False,
             'adjustment': {'policy_id': policy.id, 'line_id': line['id'], 'person_id': value.person_id,
-                'starts_on': str(value.starts_on), 'ends_on': str(value.ends_on), 'mode': 'set',
+                'starts_on': first, 'ends_on': last, 'mode': 'set',
                 'number': number, 'amount': line['numbers'][number].get('value')},
             'permanent_change': {'needs_approval': True}}
 

@@ -36,6 +36,7 @@ _KIND_LABELS = {
     'max_duties': ('duties', 'maximum'), 'max_hours': ('hours', 'maximum'),
     'max_consecutive_days': ('days in a row', 'maximum'),
     'max_consecutive_weekends': ('weekends in a row', 'maximum'),
+    'day_pairing_limit': ('days with both duties', 'maximum'),
     'min_rest': ('hours of rest between duties', 'minimum'),
     'travel_buffer': ('minutes between duties', 'minimum'),
     'minimum_cover': ('people', 'minimum'), 'maximum_participants': ('people', 'maximum'),
@@ -463,7 +464,9 @@ def _when_text(copy, workspace, zone, source_line=None, source_rule=None, *, rot
             # Catalogue policy activation is lifecycle metadata; the authored line owns the rule's dates.
             from packages.domain.rule_lines import when
             starts_on, ends_on = when(rule, source_line)
-            block = (source_line.get('settings') or {}).get('block_quota') or {}
+            source_settings = source_line.get('settings') if isinstance(source_line, dict) else None
+            block = source_settings.get('block_quota') if isinstance(source_settings, dict) else None
+            block = block if isinstance(block, dict) else {}
             if (starts_on and not ends_on and block.get('repeat')
                     and str(starts_on) == str(copy.get('starts_on'))):
                 # This start is also the block anchor; rule.propose auto-filled it, so it will show in the counting-period field once that field exists.
@@ -507,8 +510,11 @@ def _period_words(rule, line):
     settings = dict(measured[kind])
     if entry:
         settings.update(entry.get('default_settings', {}).get(kind, {}))
-        settings.update((rule.get('settings') or {}).get(kind, {}))
-        settings.update((line.get('settings') or {}).get(kind, {}))
+        for holder in (rule, line):
+            holder_settings = holder.get('settings') if isinstance(holder, dict) else None
+            block = holder_settings.get(kind) if isinstance(holder_settings, dict) else None
+            if isinstance(block, dict):
+                settings.update(block)
         keys = list(line.get('numbers') or {})
         for key in keys:
             slot = slot_for_number(entry, key, rule, line, keys)
@@ -518,6 +524,8 @@ def _period_words(rule, line):
     alignment = settings.get('window_alignment')
     window = settings.get('window')
     days = settings.get('window_days')
+    if alignment == 'date_set_occurrence':
+        return 'per date-set occurrence'
     if alignment == 'calendar_month' or window == 'month':
         return 'a month'
     if alignment == 'calendar_week' or window == 'week':
@@ -747,6 +755,8 @@ def _text(copy, who, where, when, number, *, audience='', condition='', level='m
             phrase = 'must have no duties'
     elif kind in {'forbidden_transition', 'shift_succession'}:
         phrase = number if kind == 'forbidden_transition' else f'must follow {number}'
+        if copy['definition']['rule'].get('from_where') or copy['definition']['rule'].get('to_where'):
+            phrase = f'after the configured from-scope, block the configured to-scope ({phrase})'
     elif kind == 'minimum_cover':
         phrase = ' '.join(part for part in (number, audience, 'per session') if part)
         subject = f'{who} across all clinics and duties' if where == 'All clinics and duties' else where
@@ -1299,7 +1309,7 @@ def explain_rules(data, *, who=None, where=None, rota=True, permitted_people=Non
     selected = _people_for_who({**data, 'people': people, '_person_rows': person_rows}, tokens, first, last)
     allowed_categories = {token.partition(':')[2] for token in tokens if token.startswith('rank:')}
     where_tokens = _where_tokens(where)
-    runtime = {**data, 'policies': active_rules(data.get('policies') or [], context=data),
+    runtime = {**data, 'policies': active_rules(data.get('policies') or [], context=data, counting=False),
                '_person_rows': person_rows,
                '_person_dates_cache': {}, '_line_index_cache': {}, '_scope_matches_cache': {},
                '_scope_interval_cache': {}, '_scope_membership_index': data.get('_scope_membership_index')}
@@ -1307,6 +1317,35 @@ def explain_rules(data, *, who=None, where=None, rota=True, permitted_people=Non
     current = safety_scope_inputs(runtime, {'_current_safety_scope': True})
     current_labels = captured_labels if current is runtime else _sentence_labels(current, department, people)
     originals = {p['id']: p for p in data.get('policies') or []}
+    # A converted line is projected back through its retired source policy for
+    # explanation.  Its effective catalogue identity lives on the destination
+    # policy (or the binding's mapped v2 catalogue id once bound_policies has
+    # replaced the destination policy with its projected source), so resolve
+    # that identity before grouping or assigning a question.
+    from packages.contracts.rule_catalogue import CATALOGUE_MAPPING
+    destinations = {p['id']: p for p in data.get('policies') or ()}
+    source_catalogues = {}
+    for binding in data.get('source_bindings') or ():
+        source_id = binding.get('source_policy_id')
+        for destination in binding.get('destinations') or ():
+            if destination.get('kind') != 'policy':
+                continue
+            target = destinations.get(destination.get('id'))
+            rule = (target or {}).get('definition', {}).get('rule', {})
+            if not rule.get('id'):
+                source_catalogue_id = (
+                    binding.get('source_catalogue_id')
+                    or (binding.get('rule_shape') or {}).get('id')
+                )
+                mapped = destination.get('catalogue_id') or (
+                    CATALOGUE_MAPPING.get(source_catalogue_id, source_catalogue_id)
+                    if source_catalogue_id else None
+                )
+                if mapped:
+                    rule = {'kind': 'catalogue', 'id': mapped, 'catalogue_version': 2}
+            if rule.get('id'):
+                source_catalogues[source_id] = rule
+                break
     policy_order = {policy_id: index for index, policy_id in enumerate(originals)}
     authored_lines = _authored_line_index(data.get('policies') or ())
     grouped = {}
@@ -1314,7 +1353,12 @@ def explain_rules(data, *, who=None, where=None, rota=True, permitted_people=Non
     rendered_copies = defaultdict(list)
     for copy in sorted(runtime['policies'], key=lambda copy: (
             policy_order.get(copy['id'], len(originals)), safety_display_key(copy))):
-        original = originals.get(copy['id'])
+        source_policy_id = str(copy.get('_catalogue_source_id') or copy.get('id') or '').split(':', 1)[0]
+        original = originals.get(copy['id']) or originals.get(source_policy_id)
+        destination_rule = source_catalogues.get(source_policy_id)
+        if original is None and destination_rule:
+            original = {'id': source_policy_id, 'name': copy.get('name') or 'Rule',
+                        'definition': {'rule': destination_rule}}
         if (original is None or department and original.get('department_id') not in (None, department)
                 or not within_dates(copy, first, last, zone)):
             continue
@@ -1331,7 +1375,7 @@ def explain_rules(data, *, who=None, where=None, rota=True, permitted_people=Non
                 continue
         else:
             matches = set()
-        original_rule = (original.get('definition') or {}).get('rule') or {}
+        original_rule = destination_rule or (original.get('definition') or {}).get('rule') or {}
         definition = copy['definition']
         rule = definition['rule']
         kind = rule.get('kind')
@@ -1361,7 +1405,9 @@ def explain_rules(data, *, who=None, where=None, rota=True, permitted_people=Non
             display_line = source_line if source_line is not None else template_line
             period = _period_words(display_rule, display_line)
             condition = _condition_text(labels, display_scope.get('conditions'), restriction_allowed=restriction_allowed)
-            question_group = _question_group(data, original, scope, kind, sentence_level)
+            question_original = ({**original, 'definition': {**(original.get('definition') or {}), 'rule': original_rule}}
+                                 if destination_rule else original)
+            question_group = _question_group(data, question_original, scope, kind, sentence_level)
             cell, qualified = _cell_text(copy, number, sentence_where, period, display_rule, display_line)
             sentence = {'text': _text(copy, sentence_who, sentence_where, sentence_when, number,
                                       audience=audience, condition=condition, level=level, weight=weight,

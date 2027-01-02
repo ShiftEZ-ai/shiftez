@@ -16,18 +16,22 @@ import uuid
 from collections import Counter
 from copy import deepcopy
 from functools import lru_cache
-
 from typing import get_args
 
 from pydantic import ValidationError
 from pydantic_core import PydanticCustomError, to_jsonable_python
 
-from packages.contracts.rule_catalogue import _MODELS, CATALOGUE_BY_ID, LIMIT_MEASURES, NUMBER_ORDER, catalogue_entry, counting_conflict, slot_for_number as _slot
+from packages.contracts.rule_catalogue import (
+    _MODELS, CATALOGUE_BY_ID, LIMIT_MEASURES, NUMBER_ORDER, additive_advisory_slot,
+    catalogue_entry, counting_conflict, slot_for_number as _slot,
+)
 from packages.contracts.schemas import (COMBINING_OPERATOR_BY_KIND, DEFAULT_QUOTA_PRORATION_BASIS, BlockQuota,
                                         NEVER_OVERRIDDEN, PRIMITIVE_MODELS, QUOTA_PRORATION_FIELDS,
                                         SAFETY_STRICTNESS, PolicyDefinition, RANKED_TURNS, RuleLine,
                                         _canonical_tree, safety_rule)
 from .conditions import FLAT_ONE, INHERITED_LEVEL, OUTRANKED, OWN_LINE, absolute_values, active_rules, and_scope_conditions, covers_throughout
+
+_json_dumps_sorted = json.JSONEncoder(sort_keys=True, default=str).encode
 
 LEVELS = ('off', 'low', 'medium', 'high', 'critical', 'mandatory')
 # Private resolver guards retained on expanded v2 copies for idempotency and mixed-source verification.
@@ -475,13 +479,41 @@ def seeded_policies(policies, rows):
     for policy in policies:
         extra = [row['line'] for row in by_policy.get(policy['id'], [])
                  if row['policy_revision'] == policy.get('revision', 1)]
-        rule = policy['definition']['rule']
-        if extra and rule['kind'] == 'catalogue':
-            existing = {line['id'] for line in rule.get('lines', [])}
-            lines = rule.get('lines', []) + [line for line in extra if line['id'] not in existing]
-            policy = {**policy, 'definition': {**policy['definition'], 'rule': {**rule, 'lines': lines}}}
+        definition = policy.get('definition')
+        rule = definition.get('rule') if isinstance(definition, dict) else None
+        if extra and isinstance(rule, dict) and rule.get('kind') == 'catalogue' and isinstance(rule.get('lines', []), list):
+            raw_lines = rule.get('lines', [])
+            existing = {line['id'] for line in raw_lines if isinstance(line, dict) and 'id' in line}
+            lines = raw_lines + [line for line in extra if line['id'] not in existing]
+            policy = {**policy, 'definition': {**definition, 'rule': {**rule, 'lines': lines}}}
         result.append(policy)
     return result
+
+
+def _shape_validation_error(loc, value, *, expected='dictionary'):
+    return ValidationError.from_exception_data('BalanceGoal', [{
+        'type': 'list_type' if expected == 'list' else 'dict_type',
+        'loc': loc,
+        'input': value,
+    }])
+
+
+def _settings_mapping(holder, *, prefix=()):
+    if not isinstance(holder, dict):
+        raise _shape_validation_error(prefix or ('line',), holder)
+    if 'settings' not in holder:
+        return {}
+    raw_settings = holder['settings']
+    if not isinstance(raw_settings, dict):
+        raise _shape_validation_error((*prefix, 'settings'), raw_settings)
+    for key, value in raw_settings.items():
+        if not isinstance(value, dict):
+            raise _shape_validation_error((*prefix, 'settings', key), value)
+    return raw_settings
+
+
+def _goal_mapping(holder, *, prefix=()):
+    return _settings_mapping(holder, prefix=prefix).get('balance_goal') or {}
 
 
 def _fair_share_read_quality(read_quality, findings, policies, completed, context=None):
@@ -513,22 +545,28 @@ def _complete_fair_share_goals(policies, read_quality, context=None):
     findings = []
     completed = []
 
-    def goal_settings(policy, line=None):
+    def other_department(policy):
         policy_dept = policy.get('department_id')
-        other_department = (dept is not None and isinstance(departments, dict)
-                            and policy_dept is not None and policy_dept != dept and policy_dept in departments)
+        return (dept is not None and isinstance(departments, dict)
+                and policy_dept is not None and policy_dept != dept and policy_dept in departments)
+
+    def record_invalid(policy, error):
+        if other_department(policy):
+            return
+        issue = error.errors(include_input=False, include_url=False)[0]
+        problem = ': '.join(filter(None, ('.'.join(map(str, issue['loc'])), issue['msg'])))
+        findings.append({'code': 'FAIR_SHARE_GOAL_INVALID', 'severity': 'warning', 'rule_id': policy['id'],
+            'message': f"Fair-share target is invalid: {problem}; open the rule ({policy['id']})",
+            'detail': {'stored_invalid': True, 'policy_id': policy['id'], 'problem': problem}})
+
+    def goal_settings(policy, line=None):
         try:
             # Malformed stored goals are reported and omitted; raw precision stays for the solver's hard guard.
             goal = fair_share_goal_settings(policy['definition']['rule'], line, stored_goal=True)
         except ValidationError as error:
-            if not other_department:
-                issue = error.errors(include_input=False, include_url=False)[0]
-                problem = ': '.join(filter(None, ('.'.join(map(str, issue['loc'])), issue['msg'])))
-                findings.append({'code': 'FAIR_SHARE_GOAL_INVALID', 'severity': 'warning', 'rule_id': policy['id'],
-                    'message': f"Fair-share target is invalid: {problem}; open the rule ({policy['id']})",
-                    'detail': {'stored_invalid': True, 'policy_id': policy['id'], 'problem': problem}})
+            record_invalid(policy, error)
             return None
-        if goal is None and not other_department:
+        if goal is None and not other_department(policy):
             findings.append({'code': 'FAIR_SHARE_GOAL_INCOMPLETE', 'severity': 'warning',
                              'rule_id': policy['id'],
                              'message': f"Fair-share target has no measure; open the rule ({policy['id']})",
@@ -536,7 +574,14 @@ def _complete_fair_share_goals(policies, read_quality, context=None):
         return goal
 
     for policy in policies:
-        rule = policy.get('definition', {}).get('rule', {})
+        if policy.get('status', 'active') != 'active' or not policy.get('active', True):
+            completed.append(policy)
+            continue
+        definition = policy.get('definition')
+        rule = definition.get('rule') if isinstance(definition, dict) else None
+        if not isinstance(rule, dict):
+            completed.append(policy)
+            continue
         if rule.get('kind') == 'balance_goal':
             if goal_settings(policy) is not None:
                 completed.append(policy)
@@ -544,9 +589,20 @@ def _complete_fair_share_goals(policies, read_quality, context=None):
         if rule.get('kind') != 'catalogue' or rule.get('id') != 'fair_share':
             completed.append(policy)
             continue
+        try:
+            _goal_mapping(rule)
+            if 'lines' in rule and not isinstance(rule['lines'], list):
+                raise _shape_validation_error(('lines',), rule['lines'], expected='list')
+        except ValidationError as error:
+            record_invalid(policy, error)
+            continue
+        raw_lines = rule.get('lines') or []
         lines = []
         changed = False
-        for line in rule.get('lines') or []:
+        for n, line in enumerate(raw_lines):
+            if not isinstance(line, dict):
+                record_invalid(policy, _shape_validation_error(('lines', n), line))
+                continue
             goal = goal_settings(policy, line)
             if goal is None:
                 continue
@@ -557,10 +613,10 @@ def _complete_fair_share_goals(policies, read_quality, context=None):
             else:
                 lines.append(line)
         if lines:
-            if not changed and len(lines) == len(rule.get('lines') or []):
+            if not changed and len(lines) == len(raw_lines):
                 completed.append(policy)
             else:
-                completed.append({**policy, 'definition': {**policy['definition'],
+                completed.append({**policy, 'definition': {**definition,
                     'rule': {**rule, 'lines': lines}}})
     _fair_share_read_quality(read_quality, findings, policies, completed, context)
     return completed
@@ -602,25 +658,50 @@ def bound_policies(policies, context=None, *, read_quality=None, match_goal_sour
     # in the read projection only; issued rows and evidence remain byte-for-byte unchanged.
     frozen = []
     for policy in result:
-        rule = policy['definition']['rule']
+        if policy.get('status', 'active') != 'active' or not policy.get('active', True):
+            frozen.append(policy)
+            continue
+        definition = policy.get('definition')
+        rule = definition.get('rule') if isinstance(definition, dict) else None
+        if not isinstance(rule, dict):
+            frozen.append(policy)
+            continue
         if not legacy_semantics(context):
             from packages.contracts.schemas import BalanceGoal
             window = context['fairness_default_window']
-            if rule['kind'] == 'balance_goal':
+            if rule.get('kind') == 'balance_goal':
                 rule = BalanceGoal.measure_defaults(rule, window=window)
-            elif rule['kind'] == 'catalogue' and rule.get('id') == 'fair_share':
-                parent = (rule.get('settings') or {}).get('balance_goal', {})
-                rule = {**rule, 'lines': [{**line, 'settings': {**(line.get('settings') or {}),
-                    'balance_goal': BalanceGoal.measure_defaults(
-                        {**parent, **(line.get('settings') or {}).get('balance_goal', {})}, window=window)}}
-                    for line in rule.get('lines', [])]}
-            frozen.append({**policy, 'definition': {**policy['definition'], 'rule': rule}})
+            elif rule.get('kind') == 'catalogue' and rule.get('id') == 'fair_share':
+                rule_settings_ok = 'settings' not in rule or isinstance(rule['settings'], dict)
+                rule_settings = rule.get('settings') or {} if rule_settings_ok else {}
+                parent_ok = rule_settings_ok and ('balance_goal' not in rule_settings or isinstance(rule_settings['balance_goal'], dict))
+                raw_lines = rule.get('lines', [])
+                if parent_ok and isinstance(raw_lines, list):
+                    parent = rule_settings.get('balance_goal', {})
+                    updated_lines = []
+                    for line in raw_lines:
+                        if not isinstance(line, dict):
+                            updated_lines.append(line)
+                            continue
+                        line_settings_ok = 'settings' not in line or isinstance(line['settings'], dict)
+                        line_settings = line.get('settings') or {} if line_settings_ok else {}
+                        line_goal_ok = line_settings_ok and ('balance_goal' not in line_settings or isinstance(line_settings['balance_goal'], dict))
+                        if not line_goal_ok:
+                            updated_lines.append(line)
+                            continue
+                        updated_lines.append({**line, 'settings': {**line_settings,
+                            'balance_goal': BalanceGoal.measure_defaults(
+                                {**parent, **line_settings.get('balance_goal', {})}, window=window)}})
+                    rule = {**rule, 'lines': updated_lines}
+            frozen.append({**policy, 'definition': {**definition, 'rule': rule}})
             continue
-        if rule['kind'] == 'catalogue' and rule.get('id') == 'fair_share':
-            settings = rule.get('settings') or {}
-            goal = {'period': 'rota', 'share_by': 'available_days', **settings.get('balance_goal', {})}
-            rule = {**rule, 'settings': {**settings, 'balance_goal': goal}}
-            policy = {**policy, 'definition': {**policy['definition'], 'rule': rule}}
+        if rule.get('kind') == 'catalogue' and rule.get('id') == 'fair_share':
+            if 'settings' not in rule or isinstance(rule['settings'], dict):
+                settings = rule.get('settings') or {}
+                if 'balance_goal' not in settings or isinstance(settings['balance_goal'], dict):
+                    goal = {'period': 'rota', 'share_by': 'available_days', **settings.get('balance_goal', {})}
+                    rule = {**rule, 'settings': {**settings, 'balance_goal': goal}}
+                    policy = {**policy, 'definition': {**definition, 'rule': rule}}
         frozen.append(policy)
     return _complete_fair_share_goals(frozen, read_quality, context)
 
@@ -649,15 +730,63 @@ _BINDING_STRICTNESS = {
     'days_off_run': {'minimum': 'max'},
 }
 
+_LIFECYCLE_STRICTNESS = {**_BINDING_STRICTNESS, **SAFETY_STRICTNESS}
+
+
+def _lifecycle_strictness_qualifier(kind, rule):
+    """Return the hashable measure/window qualifier that must match before two lifecycle copies compare."""
+    base = _strictness_qualifier(kind, rule)
+    if base:
+        return base
+    if kind == 'max_consecutive_duty_days':
+        return (tuple(sorted(rule.get('assignment_type_ids') or ())),)
+    if kind == 'rest_after_duty_run':
+        return (tuple(sorted(rule.get('assignment_type_ids') or ())), rule.get('run_days'))
+    if kind == 'handover_overlap':
+        return (
+            rule.get('service_id'),
+            rule.get('from_type_id'),
+            rule.get('from_start'),
+            rule.get('from_days_before', 0),
+            rule.get('to_type_id'),
+            rule.get('to_start'),
+        )
+    if kind == 'minimum_cover':
+        return (
+            rule.get('aggregation', 'assignment'),
+            tuple(sorted(rule.get('when_person_ids') or ())),
+            json.dumps(rule.get('when_conditions'), sort_keys=True, default=str),
+            rule.get('companion_count', 'session'),
+            json.dumps(rule.get('credit_conditions'), sort_keys=True, default=str),
+            rule.get('credit_minimum_others', 0),
+            json.dumps(rule.get('selection_order') or [], sort_keys=True, default=str),
+            rule.get('selection_period', 'duty'),
+        )
+    if kind == 'maximum_participants':
+        return (
+            rule.get('aggregation', 'assignment'),
+            rule.get('overflow_maximum', 0),
+            tuple(sorted(rule.get('overflow_category_ids') or ())),
+        )
+    if kind == 'team_lead_requirement':
+        return (
+            rule.get('continuity', 'whole_duty'),
+            rule.get('count_scope', 'duty'),
+            json.dumps(rule.get('selection_order') or [], sort_keys=True, default=str),
+        )
+    return ()
+
 
 def _strictness_qualifier(kind, rule):
     """Return the hashable measure/window qualifier that must match before two copies can compare on one scalar."""
     if kind == 'block_quota':
+        from .quotas import quota_adjustment
         weekdays = rule.get('proration_weekdays')
         return (
             str(rule.get('starts_on') or ''),
             str(rule.get('ends_on') or ''),
             rule.get('window_alignment') or 'rolling',
+            rule.get('date_set_id'),
             rule.get('window_days'),
             str(rule.get('window_anchor_on') or ''),
             bool(rule.get('repeat')),
@@ -667,12 +796,15 @@ def _strictness_qualifier(kind, rule):
             tuple(sorted(rule.get('participation') or ())),
             bool(rule.get('prorate_partial_windows')),
             bool(rule.get('prorate_department_days')),
+            # Numbers that other duties change are never one scalar with numbers that stay.
+            json.dumps(quota_adjustment(rule), sort_keys=True, default=str),
             rule.get('proration_basis') or DEFAULT_QUOTA_PRORATION_BASIS,
             tuple(sorted(weekdays)) if weekdays is not None else None,
             rule.get('weekend_start'),
             rule.get('weekend_days'),
             # An explicit proration policy resolves amounts differently: never one scalar with a legacy copy.
             rule.get('workload_mode'),
+            rule.get('relief_date_set_id'),
             rule.get('proration_bounds'),
             rule.get('rounding') if rule.get('proration_bounds') is not None else None,
         )
@@ -726,6 +858,374 @@ def binding_strictness(copy):
         return None
     field, direction, value = populated[0]
     return (kind, field, direction, value, _strictness_qualifier(kind, rule))
+
+
+def _lifecycle_strictnesses(copy):
+    slot = (copy.get('template_line') or {}).get('slot') or ''
+    if '+' in slot:
+        return ()
+    rule = (copy.get('definition') or {}).get('rule') or {}
+    kind = rule.get('kind')
+    if kind == 'block_quota':
+        info = binding_strictness(copy)
+        return (info,) if info is not None else ()
+    qualifier = _lifecycle_strictness_qualifier(kind, rule)
+    return tuple((kind, field, direction, rule[field], qualifier)
+                 for field, direction in (_LIFECYCLE_STRICTNESS.get(kind) or {}).items()
+                 if rule.get(field) is not None)
+
+
+def _lifecycle_scope_atoms(scope):
+    """Return the simple, absolute predicates in a scope without changing the scope."""
+    atoms = {}
+    aliases = {'person_id': 'person_ids', 'category_id': 'category_ids', 'service_id': 'service_ids',
+               'programme_id': 'programme_ids', 'location_id': 'location_ids',
+               'assignment_type_id': 'assignment_type_ids', 'rotation_type_id': 'rotation_type_ids'}
+
+    def add(field, values, *, intersect=False):
+        field = aliases.get(field, field)
+        if values is None:
+            return
+        items = values if isinstance(values, (list, tuple, set, frozenset)) else [values]
+        normalized = frozenset(
+            value.lower() if field == 'tags' and isinstance(value, str) else value
+            for value in items if value is not None
+        )
+        if not normalized:
+            return
+        if intersect and field in atoms:
+            atoms[field] = atoms[field] & normalized
+        else:
+            atoms[field] = normalized
+
+    for field in ('person_id', 'category_id', 'service_id', 'programme_id', 'location_id',
+                  'assignment_type_id', 'rotation_type_id', 'person_ids', 'category_ids',
+                  'service_ids', 'programme_ids', 'location_ids', 'assignment_type_ids',
+                  'rotation_type_ids', 'cohort_ids', 'capability_ids', 'tags'):
+        add(field, scope.get(field), intersect=True)
+    conditions = scope.get('conditions')
+    unknown = False
+
+    def visit(node):
+        nonlocal unknown
+        if not isinstance(node, dict) or node.get('match', 'all') != 'all' or node.get('count') == 'each':
+            unknown = True
+            return
+        for child in node.get('conditions') or ():
+            if 'conditions' in child:
+                visit(child)
+                continue
+            if child.get('op', 'any') not in {'any', 'is'} or child.get('count') == 'each':
+                unknown = True
+                continue
+            values = absolute_values(child)
+            if not values:
+                unknown = True
+                continue
+            add(child['field'], values, intersect=True)
+
+    if conditions:
+        visit(conditions)
+    return atoms, unknown
+
+
+def _lifecycle_scope_relation(left, right):
+    """Compare two copies conservatively. Unknown predicates are treated as overlapping."""
+    left_atoms, left_unknown = _lifecycle_scope_atoms(left)
+    right_atoms, right_unknown = _lifecycle_scope_atoms(right)
+    if any(not values for values in left_atoms.values()) or any(not values for values in right_atoms.values()):
+        return 'disjoint'
+    left_weekdays = frozenset(left.get('weekdays') or range(7))
+    right_weekdays = frozenset(right.get('weekdays') or range(7))
+    if left_weekdays.isdisjoint(right_weekdays):
+        return 'disjoint'
+    left_start, left_end = left.get('start_time') or '00:00', left.get('end_time') or '24:00'
+    right_start, right_end = right.get('start_time') or '00:00', right.get('end_time') or '24:00'
+    if left_start <= left_end and right_start <= right_end:
+        if left_end <= right_start or right_end <= left_start:
+            return 'disjoint'
+        left_time_contains = left_start <= right_start and left_end >= right_end
+        right_time_contains = right_start <= left_start and right_end >= left_end
+    else:
+        left_time_contains = (left_start, left_end) in {('00:00', '24:00'), (right_start, right_end)}
+        right_time_contains = (right_start, right_end) in {('00:00', '24:00'), (left_start, left_end)}
+    for field in set(left_atoms) & set(right_atoms):
+        if left_atoms[field].isdisjoint(right_atoms[field]):
+            return 'disjoint'
+    if left_unknown or right_unknown:
+        return 'overlap'
+    fields = set(left_atoms) | set(right_atoms)
+
+    def contains(container, contained):
+        # An absent predicate is the universe. A finite container cannot contain
+        # an unconstrained predicate, while an unconstrained container contains
+        # every finite predicate.
+        return all(container.get(field) is None
+                   or (contained.get(field) is not None and contained[field] <= container[field])
+                   for field in fields)
+
+    left_schedule_contains = left_weekdays >= right_weekdays and left_time_contains
+    right_schedule_contains = right_weekdays >= left_weekdays and right_time_contains
+    left_contains = contains(left_atoms, right_atoms) and left_schedule_contains
+    right_contains = contains(right_atoms, left_atoms) and right_schedule_contains
+    if left_contains and right_contains:
+        return 'equal'
+    if left_contains:
+        return 'left_contains'
+    if right_contains:
+        return 'right_contains'
+    return 'overlap'
+
+
+def _lifecycle_interval(copy):
+    starts = [str(value) for value in (copy.get('starts_on'),) if value]
+    ends = [str(value) for value in (copy.get('ends_on'),) if value]
+    line = copy.get('template_line') or {}
+    starts += [str(value) for value in (line.get('starts_on'),) if value]
+    ends += [str(value) for value in (line.get('ends_on'),) if value]
+    return max(starts, default=''), min(ends, default='\uffff')
+
+
+def _lifecycle_overlap(left, right):
+    a, b = _lifecycle_interval(left), _lifecycle_interval(right)
+    return max(a[0], b[0]) < min(a[1], b[1]), (max(a[0], b[0]), min(a[1], b[1]))
+
+
+def _lifecycle_tier(copy):
+    scope = copy.get('definition', {}).get('scope') or {}
+    atoms, unknown = _lifecycle_scope_atoms(scope)
+    if atoms.get('person_ids'):
+        return 3
+    weekdays = frozenset(scope.get('weekdays') or range(7))
+    schedule_narrow = (
+        weekdays != frozenset(range(7))
+        or (scope.get('start_time') or '00:00') != '00:00'
+        or (scope.get('end_time') or '24:00') != '24:00'
+    )
+    return 2 if (atoms or unknown or schedule_narrow) else 1
+
+
+def _lifecycle_semantic_key(copy):
+    infos = _lifecycle_strictnesses(copy)
+    if infos:
+        kind, _field, direction, _value, qualifier = infos[0]
+        if kind == 'block_quota':
+            return ('numeric', kind, direction, qualifier)
+        return ('numeric', kind, qualifier)
+    rule = copy.get('definition', {}).get('rule') or {}
+    ignored = {'amount', 'maximum', 'minimum', 'hours', 'value', 'target_amount', 'maximum_amount'}
+    shape = {key: value for key, value in rule.items() if key not in ignored}
+    return ('rule', rule.get('kind'), json.dumps(shape, sort_keys=True, default=str))
+
+
+def cross_policy_rule_findings(policies, *, candidate_id=None, tenant_id=None, department_id=None,
+                               workspace_id=None, replaces_ids=()):
+    """Find deterministic lifecycle conflicts across effective rules.
+
+    ``policies`` is a tenant-scoped snapshot. Active and proposed rows are resolved as
+    active for this comparison, while organisation-floor projections may have no
+    department. The input is copied before expansion and is never mutated. Findings are
+    informational for ordinary overlap, and blocking for duplicate, precedence, or
+    mandatory-floor weakening conflicts.
+    """
+    from packages.contracts.schemas import ALWAYS_MANDATORY_KINDS, safety_rule
+    from .conditions import effective_severity
+    from .rule_groups import _canonical_scope
+
+    raw_rows = deepcopy(list(policies or ()))
+    inferred_workspace_id = workspace_id
+    filter_by_workspace = workspace_id is not None
+    if not filter_by_workspace and candidate_id is not None:
+        for row in raw_rows:
+            if isinstance(row, dict) and row.get('id') == candidate_id and isinstance(row.get('definition'), dict):
+                inferred_workspace_id = row['definition'].get('workspace_id')
+                filter_by_workspace = True
+                break
+
+    rows = []
+    for row in raw_rows:
+        if not isinstance(row, dict) or not isinstance(row.get('definition'), dict):
+            continue
+        if row.get('organisation_id') != tenant_id:
+            continue
+        if department_id is not None and row.get('department_id') not in (None, department_id):
+            continue
+        row_workspace_id = row['definition'].get('workspace_id')
+        if filter_by_workspace:
+            if inferred_workspace_id is None:
+                if row_workspace_id is not None:
+                    continue
+            elif row_workspace_id not in (None, inferred_workspace_id):
+                continue
+        if row.get('status') not in ('active', 'proposed') or not row.get('active', True):
+            continue
+        rows.append({**row, 'status': 'active', 'active': True})
+
+    # ``active_rules`` intentionally omits waiting rows. Marking the copied rows active makes the
+    # same canonical expansion available to preview, save, and activation checks.
+    copies = active_rules(rows, overrides=False, department_id=department_id)
+    by_id = {row['id']: row for row in rows}
+    extra_replaces = frozenset(replaces_ids or ())
+    grouped = {}
+    for copy in copies:
+        if copy.get('id') not in by_id:
+            continue
+        grouped.setdefault(_lifecycle_semantic_key(copy), []).append(copy)
+
+    def is_org_floor(copy):
+        definition = copy.get('definition') or {}
+        return bool(definition.get('org_floor') or copy.get('org_floor'))
+
+    def replaces(successor_copy, predecessor_copy):
+        definition = by_id[successor_copy['id']]['definition']
+        if definition.get('replaces_id') == predecessor_copy['id']:
+            return True
+        if predecessor_copy['id'] in (definition.get('merged_ids') or ()):
+            return True
+        return bool(candidate_id and successor_copy['id'] == candidate_id and predecessor_copy['id'] in extra_replaces)
+
+    def side(left, right, relation):
+        if replaces(left, right) and not replaces(right, left):
+            return right, left
+        if replaces(right, left) and not replaces(left, right):
+            return left, right
+        if candidate_id and left['id'] == candidate_id:
+            return right, left
+        if candidate_id and right['id'] == candidate_id:
+            return left, right
+        if is_org_floor(left) and not is_org_floor(right):
+            return left, right
+        if is_org_floor(right) and not is_org_floor(left):
+            return right, left
+        if relation == 'left_contains':
+            return left, right
+        if relation == 'right_contains':
+            return right, left
+
+        def order(item):
+            return (_lifecycle_interval(item)[0], int(by_id[item['id']].get('revision') or 1), item['id'])
+
+        return (left, right) if order(left) <= order(right) else (right, left)
+
+    findings = []
+    for semantic_key, members in grouped.items():
+        members.sort(key=lambda item: (item['id'], (item.get('template_line') or {}).get('line', -1),
+                                       (item.get('template_line') or {}).get('slot', '')))
+        for index, left in enumerate(members):
+            for right in members[index + 1:]:
+                if left['id'] == right['id']:
+                    continue
+                left_ws = (left.get('definition') or {}).get('workspace_id')
+                right_ws = (right.get('definition') or {}).get('workspace_id')
+                if left_ws is not None and right_ws is not None and left_ws != right_ws:
+                    continue
+                intervals_overlap, interval = _lifecycle_overlap(left, right)
+                if not intervals_overlap:
+                    continue
+                scope_left = left.get('definition', {}).get('scope') or {}
+                scope_right = right.get('definition', {}).get('scope') or {}
+                relation = _lifecycle_scope_relation(scope_left, scope_right)
+                if relation == 'disjoint':
+                    continue
+                predecessor, successor = side(left, right, relation)
+                predecessor_strictly_broader = (
+                    (relation == 'left_contains' and predecessor is left)
+                    or (relation == 'right_contains' and predecessor is right)
+                )
+                successor_strictly_broader = (
+                    (relation == 'left_contains' and successor is left)
+                    or (relation == 'right_contains' and successor is right)
+                )
+                predecessor_scope = predecessor.get('definition', {}).get('scope') or {}
+                successor_scope = successor.get('definition', {}).get('scope') or {}
+                before_values = _lifecycle_strictnesses(predecessor)
+                after_values = _lifecycle_strictnesses(successor)
+                comparisons = [
+                    (old, next((item for item in after_values if item[:2] == old[:2] and item[4] == old[4]), None))
+                    for old in before_values
+                ]
+                comparable = [(old, new) for old, new in comparisons if new is not None]
+                dropped = any(new is None for _, new in comparisons)
+                weaker = dropped or any(new[3] < old[3] if old[2] == 'max' else new[3] > old[3]
+                                        for old, new in comparable)
+                same_shape = bool(before_values) and (bool(comparable) or dropped)
+                all_equal_values = (
+                    bool(before_values)
+                    and len(comparable) == len(before_values)
+                    and len(after_values) == len(before_values)
+                    and all(old[3] == new[3] for old, new in comparable)
+                )
+                tier_before, tier_after = _lifecycle_tier(predecessor), _lifecycle_tier(successor)
+                predecessor_definition = predecessor.get('definition') or {}
+                predecessor_org_floor = is_org_floor(predecessor)
+                explicit_successor = replaces(successor, predecessor)
+                replaces_predecessor = explicit_successor and not predecessor_org_floor
+
+                predecessor_rule = predecessor_definition.get('rule') or {}
+                predecessor_mandatory = effective_severity(
+                    predecessor_rule.get('kind'), predecessor_definition.get('severity', 'mandatory'),
+                    advisory_slot=bool(predecessor.get('_advisory_catalogue_slot'))) == 'mandatory'
+                template_line = predecessor.get('template_line') or {}
+                safety_copy = (safety_rule(predecessor_definition, catalogue_slot=template_line)
+                               if predecessor_rule.get('kind') == 'catalogue' and template_line.get('kind')
+                               else safety_rule(predecessor_definition))
+                mandatory_floor = (predecessor_org_floor
+                                   or (safety_copy and predecessor_mandatory)
+                                   or any(item[0] in ALWAYS_MANDATORY_KINDS for item in before_values))
+
+                category = 'overlap'
+                if replaces_predecessor:
+                    if same_shape and mandatory_floor and weaker and predecessor_strictly_broader:
+                        category = 'weakens_mandatory_floor'
+                elif relation == 'equal' and ((not before_values and not after_values) or all_equal_values):
+                    category = 'duplicate'
+                elif predecessor_rule.get('kind') == 'minimum_cover' and relation != 'equal' and not explicit_successor:
+                    # Coverage minima are additive constraints. A narrower qualified-cover
+                    # requirement does not replace or lower the broader headcount minimum.
+                    category = 'overlap'
+                elif before_values and after_values:
+                    # A broader successor still leaves the predecessor's stricter
+                    # floor in force for its narrower scope. It is an overlap, not
+                    # a weakening, unless the operator explicitly replaced it.
+                    if same_shape and mandatory_floor and weaker and not successor_strictly_broader:
+                        category = 'weakens_mandatory_floor'
+                    elif same_shape and (weaker or (tier_before == tier_after
+                                                    and any(old[3] != new[3] for old, new in comparable))):
+                        category = 'precedence_conflict'
+
+                if len(before_values) == 1 and len(after_values) == 1:
+                    before, after = before_values[0], after_values[0]
+                else:
+                    before, after = next(
+                        ((old, new) for old, new in comparisons
+                         if new is None or (new[3] < old[3] if old[2] == 'max' else new[3] > old[3])),
+                        next(
+                            ((old, new) for old, new in comparable if old[3] != new[3]),
+                            (before_values[0] if before_values else None, after_values[0] if after_values else None),
+                        ),
+                    )
+                findings.append({
+                    'category': category,
+                    'predecessor_id': predecessor['id'],
+                    'predecessor_revision': int(by_id[predecessor['id']].get('revision') or 1),
+                    'successor_id': successor['id'],
+                    'successor_revision': int(by_id[successor['id']].get('revision') or 1),
+                    'predecessor_org_floor': predecessor_org_floor,
+                    'predecessor_strictly_broader': predecessor_strictly_broader,
+                    'explicit_replacement': replaces_predecessor,
+                    'scope': {'predecessor': _canonical_scope(predecessor_scope),
+                              'successor': _canonical_scope(successor_scope)},
+                    'overlapping_effective_interval': {'starts_on': interval[0] or None,
+                                                       'ends_on': None if interval[1] == '\uffff' else interval[1]},
+                    'semantic_rule_key': semantic_key,
+                    'precedence_tier': {'predecessor': tier_before, 'successor': tier_after},
+                    'before_numeric_strictness': (before and {'kind': before[0], 'field': before[1],
+                                                              'direction': before[2], 'value': before[3]}),
+                    'after_numeric_strictness': (after and {'kind': after[0], 'field': after[1],
+                                                            'direction': after[2], 'value': after[3]}),
+                })
+    return sorted(findings, key=lambda item: (item['category'], item['predecessor_id'], item['successor_id'],
+                                              item['semantic_rule_key']))
 
 
 def strictest_copy(copies, *, tiers=None):
@@ -834,15 +1334,22 @@ def weakens_safety_rules(before, after, *, matching_scopes_only=False, from_day=
             kind = rule['kind']
             directions = SAFETY_STRICTNESS.get(kind, {})
             if kind == 'spread_evenly':
-                # Both spread modes enforce the same gap bound.
+                # Levelled and maximum-gap one have identical obligations. Round-robin
+                # remains a distinct, stricter obligation because it constrains the
+                # assignment order as well as the final load gap.
+                mode = rule.get('mode', 'levelled')
                 rule = {key: value for key, value in rule.items() if key != 'mode'}
                 rule['maximum_gap'] = spread_gap(copy)
-                directions = {'maximum_gap': 'min'}
+                # Treat round-robin's extra assignment-order guarantee as a
+                # comparable strictness dimension. It stays out of the shape
+                # so levelled can be replaced by round-robin safely.
+                rule['_round_robin'] = int(mode == 'round_robin')
+                directions = {'maximum_gap': 'min', '_round_robin': 'max'}
             first = max(str(copy.get('starts_on') or ''), from_day or '')
             last = str(copy.get('ends_on') or '\uffff')
             if from_day is None or first < last:
                 required = [rule]
-                if also_session and kind == 'spread_evenly' and rule.get('within') == 'calendar_week':
+                if also_session and kind == 'spread_evenly' and rule.get('within') == 'calendar_week':  # noqa: E501
                     required.append({**rule, 'within': 'session'})
                 for obligation in required:
                     # A transition preference has no bearing on the safety obligation.
@@ -930,6 +1437,23 @@ def catalogue_display_policies(policies, context):
     return result
 
 
+def _unreadable_catalogue_part(part):
+    if not isinstance(part, dict):
+        return True
+    if 'settings' in part:
+        settings = part['settings']
+        if not isinstance(settings, dict) or any(not isinstance(value, dict) for value in settings.values()):
+            return True
+    if 'numbers' in part:
+        numbers = part['numbers']
+        if not isinstance(numbers, dict) or any(not isinstance(value, dict) for value in numbers.values()):
+            return True
+    source_default = part.get('source_default')
+    if source_default is not None and _unreadable_catalogue_part(source_default):
+        return True
+    return False
+
+
 def unreadable_history(policy):
     """A damaged inactive body can still carry replacement links and revision history."""
     if policy.get('status', 'active') == 'active' and policy.get('active', True):
@@ -939,8 +1463,10 @@ def unreadable_history(policy):
     if not isinstance(rule, dict) or not rule.get('kind'):
         return True
     if rule['kind'] == 'catalogue':
+        if _unreadable_catalogue_part(rule):
+            return True
         lines = rule.get('lines')
-        return not isinstance(lines, list) or any(not isinstance(line, dict) for line in lines)
+        return not isinstance(lines, list) or any(_unreadable_catalogue_part(line) for line in lines)
     return False
 
 
@@ -1099,7 +1625,7 @@ def _assembled_sources(policies):
 
 def _check_personal_copies(expected, supplied, facts, context):
     """Compare the operative multiset, including split bounds, dates, selectors and revisions."""
-    from .conditions import with_tags
+    from .conditions import read_alone, read_for, with_tags
     from .rule_map import adjusted_rules
     from .validation import named_people as scope_people
 
@@ -1114,8 +1640,10 @@ def _check_personal_copies(expected, supplied, facts, context):
             expected = with_tags({'policies': expected, 'tags': context.get('tags'),
                                   '_current_safety_scope_inputs': context.get('_current_safety_scope_inputs'),
                                   '_catalogue_v2_materialized': True})['policies']
-        required = active_rules(expected)
-        actual = active_rules(supplied)
+        # An approved number is compared by itself: the other lines of the rule decide only how the work beside it counts.
+        required = [read_alone(copy) for copy in active_rules(expected)]
+        # Those for people whose rank changes say it a second time.
+        actual = [read_alone(read_for(copy)[0]) for copy in active_rules(supplied) if copy.get('_by_rank') != 'any']
     except (KeyError, IndexError, TypeError, AttributeError, ValueError) as error:
         raise RuleBindingError(facts[0][1], 'data.line.source_bindings',
                                'Cannot verify the resolved personal obligations.') from error
@@ -1822,25 +2350,34 @@ def trainee_place_editor_definition(definition):
 
 
 def _settings(rule, line):
-    parent = trainee_place_settings(rule.get('settings') or {})
-    own = trainee_place_settings(line.get('settings') or {})
+    parent = trainee_place_settings(_settings_mapping(rule))
+    own = trainee_place_settings(_settings_mapping(line))
     return {k: {**parent.get(k, {}), **own.get(k, {})} for k in parent.keys() | own.keys()}
 
 
 def fair_share_goal_settings(rule, line=None, *, stored_goal=False):
     """Resolve a Fair-share goal from its parent and line, never from catalogue defaults."""
-    line = line or {}
+    if not isinstance(rule, dict):
+        raise _shape_validation_error(('rule',), rule)
     if rule.get('kind') == 'balance_goal':
         settings = {key: value for key, value in rule.items() if key != 'kind'}
     elif rule.get('id') == 'fair_share':
-        settings = dict((rule.get('settings') or {}).get('balance_goal') or {})
+        settings = dict(_goal_mapping(rule))
     else:
         return None
-    settings.update((line.get('settings') or {}).get('balance_goal') or {})
+    if line is not None:
+        settings.update(_goal_mapping(line))
+        if 'numbers' in line:
+            numbers = line['numbers']
+            if not isinstance(numbers, dict):
+                raise _shape_validation_error(('numbers',), numbers)
+            for key, entry in numbers.items():
+                if not isinstance(entry, dict):
+                    raise _shape_validation_error(('numbers', key), entry)
     metric = settings.get('metric')
     if not metric:
         return None
-    target = (line.get('numbers') or {}).get('target') or {}
+    target = (line.get('numbers') or {}).get('target') or {} if isinstance(line, dict) else {}
     if settings.get('amount') is None and target.get('value') is not None:
         settings['amount'] = target['value']
     from packages.contracts.schemas import BalanceGoal
@@ -2022,9 +2559,13 @@ def line_validity(policy, line, day):
     return {'effective': effective, 'starts_on': start, 'ends_on': end}
 
 
-def _where(rule, line):
+def _where_fields(line):
     return [_canonical_tree(line.get('where')), sorted(line.get('weekdays') or range(7)), line.get('start_time') or '00:00',
-            line.get('end_time') or '24:00', measure(rule, line)]
+            line.get('end_time') or '24:00']
+
+
+def _where(rule, line):
+    return [*_where_fields(line), measure(rule, line)]
 
 
 def duplicates(rule):
@@ -2099,13 +2640,12 @@ def _weekly_workload(kind, settings):
     return None
 
 
-def _group(rule, line, k, keys, *, default_partition=None):
+def _group(rule, line, k, keys, *, default_partition=None, shared=None):
     """A number's group key: the line's where, days, hours and what number `k` counts there (the old kind it writes
     beside `keys` and that kind's settings, a quota's block aside). Lines share a number only within one group."""
-    entry = _entry(rule)
+    entry, settings, where = shared or (_entry(rule), _settings(rule, line), _where_fields(line))
     slot = _slot(entry, k, rule, line, keys)
     kind = slot['kind']
-    settings = _settings(rule, line)
     given = resolved_settings(kind, settings.get(kind, {}))
     counts = _measure_settings(entry, kind, given, maximum=k == 'max')
     if kind == 'allocation_overtime':
@@ -2128,8 +2668,7 @@ def _group(rule, line, k, keys, *, default_partition=None):
                 partition = next(iter(partitions))
     if partition is None:
         partition = default_partition
-    return json.dumps([partition, _canonical_tree(line.get('where')), sorted(line.get('weekdays') or range(7)), line.get('start_time') or '00:00',
-                       line.get('end_time') or '24:00', kind, counts], sort_keys=True, default=str)
+    return _json_dumps_sorted([partition, *where, kind, counts])
 
 
 def _by_number(rule):
@@ -2138,8 +2677,11 @@ def _by_number(rule):
     entry, out = _entry(rule), {}
     for n, line in enumerate(rule.get('lines') or []):
         keys = [k for k in (line.get('numbers') or {}) if k in entry['numbers']]
+        if not keys:
+            continue
+        shared = entry, _settings(rule, line), _where_fields(line)
         for k in keys:
-            out.setdefault((k, _group(rule, line, k, keys)), []).append(n)
+            out.setdefault((k, _group(rule, line, k, keys, shared=shared)), []).append(n)
     return out
 
 
@@ -2149,24 +2691,25 @@ def strength_of(number):
     return level if level is None or level in LEVELS else 'mandatory'
 
 
-def _strength_takes_over(policy, entry, by_number=None):
+def _strength_takes_over(policy, entry, by_number=None, *, levels=None):
     """takes_over(number, broad line, narrow line): whether their strengths let the narrower line replace the number.
     A must and advice never replace each other. A strength left blank counts as what the line can take from its broader
     lines (`_levels`), never as equal to any: nothing that can only be advice replaces what can only be a must. In
     Allocation order a person has one place in a session, so there a must does replace a broader advice."""
     rule = policy['definition']['rule']
-    lines, shared, known = rule.get('lines') or [], {}, {}
+    lines, shared, known = rule.get('lines') or [], levels or {}, {}
 
     def strengths(n, k):
         if (n, k) not in known:
             level = strength_of(lines[n]['numbers'][k])
             if level is None:
                 if not shared:
-                    shared.update(broader=_broader_levels(lines, by_number or _by_number(rule)), sources=_source_lines(policy),
+                    shared.update(broader=_broader_levels(lines, by_number or _by_number(rule)),
+                                  sources=_source_lines(policy),
                                   keys=[source_key(policy, line) for line in lines], groups={})
                 slot = _slot(entry, k, rule, lines[n], list(lines[n]['numbers']))
                 known[n, k] = {found for found, _ in _levels(lines, n, k, shared['broader'], entry, slot, shared['sources'],
-                                                             shared['keys'], shared['groups'])}
+                                                             shared['keys'], shared['groups'], record=False)}
             else:
                 known[n, k] = {level}
         return known[n, k]
@@ -2179,15 +2722,19 @@ def _strength_takes_over(policy, entry, by_number=None):
     return takes_over
 
 
+def _quota_maximum(entry, rule, line):
+    return has_value(line, 'max') and _slot(entry, 'max', rule, line, list(line['numbers']))['kind'] == 'block_quota'
+
+
 def _drops_work_elsewhere(rule, broader, line):
     """Whether a line's maximum counts this department's rota only (a quota) where a broader mandatory maximum is a limit,
     which counts work elsewhere too. An explicit None is no quota: it removes the limit on purpose."""
-    limit, own = broader['numbers']['max'], line['numbers']['max']
-    if limit.get('value') is None or own.get('value') is None or strength_of(limit) not in ('mandatory', None):
+    limit = broader['numbers']['max']
+    if limit.get('value') is None or strength_of(limit) not in ('mandatory', None):
         return False
     entry = _entry(rule)
     return (_slot(entry, 'max', rule, broader, list(broader['numbers']))['kind'] in LIMIT_MEASURES
-            and _slot(entry, 'max', rule, line, list(line['numbers']))['kind'] == 'block_quota')
+            and _quota_maximum(entry, rule, line))
 
 
 def _limit_stays(rule, broader, line):
@@ -2201,7 +2748,13 @@ def uncounted_elsewhere(policy, by_number=None):
     """[(line index, broader line index)]: a maximum that replaces a broader limit but no longer counts work elsewhere."""
     rule = policy['definition']['rule']
     lines = rule.get('lines') or []
-    return [(w, n) for (n, key), winners in (outranking_by_number(policy) if by_number is None else by_number).items()
+    if by_number is None:
+        # Only a quota maximum can drop work elsewhere. Avoid resolving precedence for ordinary limits.
+        entry = _entry(rule)
+        if 'max' not in entry['numbers'] or not any(_quota_maximum(entry, rule, line) for line in lines):
+            return []
+        by_number = outranking_by_number(policy)
+    return [(w, n) for (n, key), winners in by_number.items()
             if key == 'max' for w in winners if _drops_work_elsewhere(rule, lines[n], lines[w])]
 
 
@@ -2262,7 +2815,7 @@ def _precedence_pairs(lines, members, tiers, selectors, spans, *, same_tier=True
                         yield (a, b)
 
 
-def outranking_by_number(policy, *, by_number=None):
+def outranking_by_number(policy, *, by_number=None, levels=None):
     """{(line index, number): [winning line indexes]} — blank inherits reviewed: a more specific line
     replaces a broader line's number only when it sets that number itself (a value, or None to remove it), with the same
     where, days, hours and measure on overlapping dates and a strength that lets it (`_strength_takes_over`); a number it
@@ -2281,7 +2834,7 @@ def outranking_by_number(policy, *, by_number=None):
     selectors = [_who_selector(line) for line in lines]
     spans, out = _spans(rule, lines, policy), {}
     by_number = _by_number(rule) if by_number is None else by_number
-    takes_over = _strength_takes_over(policy, entry, by_number)
+    takes_over = _strength_takes_over(policy, entry, by_number, levels=levels)
     for (k, _), group in by_number.items():
         if _slot(entry, k, rule, lines[group[0]], list(lines[group[0]].get('numbers') or {}))['kind'] in NEVER_OVERRIDDEN:
             continue
@@ -2641,18 +3194,21 @@ def default_line_strengths(rule, given, previous_ids=(), would=None, *, today=No
     return lines
 
 
-def both_apply(policy, *, same=None, include_safety=False, by_number=None):
+def both_apply(policy, *, same=None, include_safety=False, by_number=None, winners_by_number=None):
     """[(k, n)]: lines of equal tier that set the same number (with a value) with the same where and measure on
     overlapping dates without either outranking the other — neither is more specific, so both apply to anyone both name
     (a rank and a #tag). The same line twice aside (`duplicates`). Include safety to report matching numbers that bind
-    across tiers too."""
+    across tiers too. `by_number` groups lines by measure, `winners_by_number` is the result of
+    `outranking_by_number` for this same policy and line order."""
     rule = policy['definition']['rule']
     lines = rule.get('lines') or []
     same = set(duplicates(rule) if same is None else same)
     tiers, spans, out = [tier(line) for line in lines], _spans(rule, lines, policy), set()
     entry = _entry(rule)
     by_number = _by_number(rule) if by_number is None else by_number
-    beaten = {key: set(winners) for key, winners in outranking_by_number(policy, by_number=by_number).items()}
+    if winners_by_number is None:
+        winners_by_number = outranking_by_number(policy, by_number=by_number)
+    beaten = {key: set(winners) for key, winners in winners_by_number.items()}
     for (number, _), group in by_number.items():
         first = lines[group[0]]
         if include_safety and _slot(entry, number, rule, first, list(first['numbers']))['kind'] in NEVER_OVERRIDDEN:
@@ -2665,8 +3221,15 @@ def both_apply(policy, *, same=None, include_safety=False, by_number=None):
                     together.setdefault(key, []).append(n)
         out.update(p for members in together.values() for p in _pairs(members, spans)
                    if p not in same and p[1] not in beaten.get((p[0], number), ())
-                   and p[0] not in beaten.get((p[1], number), ()))
+                   and p[0] not in beaten.get((p[1], number), ())
+                   and not all(
+                       _additive_advisory_pair_slot(entry, number, rule, lines[index]) for index in p))
     return sorted(out)
+
+
+def _additive_advisory_pair_slot(entry, number, rule, line):
+    keys = list(line.get('numbers') or {})
+    return additive_advisory_slot(entry, number, rule, line, keys)
 
 
 def weaker_lines(policy, would):
@@ -2832,7 +3395,7 @@ def _everyone_covers(lines, candidates, mine, dates):
                and (not row['ends_on'] or mine['ends_on'] and mine['ends_on'] <= row['ends_on']) for w, row in zip(candidates, dates))
 
 
-def _levels(lines, n, k, broader, entry, slot, sources, keys, groups):
+def _levels(lines, n, k, broader, entry, slot, sources, keys, groups, *, record=True):
     """Fixed-level copies, selected at evaluation time from matching, dated source lines."""
     from .conditions import effective_severity
 
@@ -2866,7 +3429,8 @@ def _levels(lines, n, k, broader, entry, slot, sources, keys, groups):
         levels.add(fallback)
     if len(levels) == 1:
         return [(next(iter(levels)), None)]
-    mine.setdefault('inherit', {})[k] = {'sources': references, 'fallback': fallback, **({'narrower': narrower} if narrower else {})}
+    if record:  # Precedence probes must not attach selectors to an explicit removal.
+        mine.setdefault('inherit', {})[k] = {'sources': references, 'fallback': fallback, **({'narrower': narrower} if narrower else {})}
     return [(level, f'{keys[n]}#{k}#{level}') for level in LEVELS if level in levels]
 
 
@@ -2878,26 +3442,37 @@ def source_lines(policy):
     """Original line applicability, including None-only lines; shared once across all numeric copies."""
     if '_catalogue_sources' in policy:
         return policy['_catalogue_sources']
-    text = json.dumps(policy, sort_keys=True, default=str)
-    copies = _expanded(text)
+    text = _json_dumps_sorted(policy)
+    copies = _expanded(text, True, True)
     return copies[0]['_catalogue_sources'] if copies else _sources(text)
 
 
 @lru_cache(maxsize=64)
 def _sources(text):
     policy = json.loads(text)
-    return _source_lines(policy)
+    return _source_lines(_with_block_dates(policy))
 
 
 def _source_lines(policy):
     rule = policy['definition']['rule']
+    entry = _entry(rule)
     out = {}
     for n, line in enumerate(rule.get('lines') or []):
         a, b = when(rule, line)
+        settings = _settings(rule, line)
+        quota_settings = settings.get('block_quota') or {}
+        numbers = line.get('numbers') or {}
+        number_keys = list(numbers)
+        has_block_quota_slot = any(
+            _slot(entry, key, rule, line, number_keys)['kind'] == 'block_quota'
+            for key in number_keys)
         out[source_key(policy, line)] = {'id': line.get('_source_identity', line['id']), 'policy_id': policy['id'],
             'line': line.get('_source_index', n), 'tier': tier(line),
             'starts_on': _later(policy.get('starts_on'), a), 'ends_on': _earlier(policy.get('ends_on'), b),
-            'definition': {'scope': scope_of(line)}, 'numbers': line.get('numbers') or {},
+            'exclude_fixed_schedule': (
+                bool(quota_settings.get('exclude_fixed_schedule'))
+                and has_block_quota_slot),
+            'definition': {'scope': scope_of(line)}, 'numbers': numbers,
             'whole_person': unconditional_people(line)}
     return out
 
@@ -2906,16 +3481,20 @@ def expand(policy, outrank=True, *, stored_goal=True):
     """The copies a catalogue rule's lines make, in the order checks read them (minimums, maximums, targets, …).
     Each call gets its own copies (definition, scope and rule dicts); equal rules are built once. `outrank=False`:
     each line as it would read alone (what a more specific line takes from it)."""
+    base_exclusions = policy.get('_v2_base_exclusions') or ()
     out = []
-    for c in _expanded(json.dumps(policy, sort_keys=True, default=str), outrank, stored_goal):
+    for c in _expanded(_json_dumps_sorted(policy), outrank, stored_goal):
         d = c['definition']
-        has_template = '_v2_template_line' in c
-        template = c.get('_v2_template_line')
-        item = {k: v for k, v in c.items() if k not in ('_v2_template_line', '_v2_base_exclusions')}
-        scope = and_scope_conditions(d['scope'], policy.get('_v2_base_exclusions') or [])
-        out.append({**item, 'template_line': (deepcopy(template) if template is not None else {}) if has_template else dict(c['template_line']),
-                    **({'_apply_quality': dict(c['_apply_quality'])} if '_apply_quality' in c else {}),
-                    'definition': {**d, 'scope': scope, 'rule': dict(d['rule'])}})
+        item = c.copy()
+        has_template = '_v2_template_line' in item
+        template = item.pop('_v2_template_line', None)
+        item.pop('_v2_base_exclusions', None)
+        scope = and_scope_conditions(d['scope'], base_exclusions)
+        item['template_line'] = (deepcopy(template) if template is not None else {}) if has_template else dict(c['template_line'])
+        if '_apply_quality' in item:
+            item['_apply_quality'] = dict(item['_apply_quality'])
+        item['definition'] = {**d, 'scope': scope, 'rule': dict(d['rule'])}
+        out.append(item)
     return out
 
 
@@ -2923,7 +3502,7 @@ def prepare_catalogue_rule(policy):
     # Cross-tier overlap can be quadratic. Prime its primitive definitions without computing precedence.
     lines = policy['definition']['rule'].get('lines') or []
     outrank = len(lines) <= 1 or all(tier(line) <= 1 for line in lines)
-    _expanded(json.dumps(policy, sort_keys=True, default=str), outrank, True)
+    _expanded(_json_dumps_sorted(policy), outrank, True)
 
 
 @lru_cache(maxsize=64)
@@ -2936,14 +3515,19 @@ def _expand(policy, outrank=True, stored_goal=True):
     rule = d['rule']
     if not rule.get('on', True):
         return []
+    policy = _with_block_dates(policy)
+    d = policy['definition']
+    rule = d['rule']
     entry = _entry(rule)
     lines = rule.get('lines') or []
     sources = _source_lines(policy)
     source_keys = [source_key(policy, line) for line in lines]
     level_groups = {}
-    beaten = outranking_by_number(policy) if outrank else {}
     blank = any(v.get('level', 'mandatory') is None for line in lines for v in (line.get('numbers') or {}).values())
-    broader = _broader_levels(lines, _by_number(rule)) if blank else {}
+    by_number = _by_number(rule) if blank else None
+    broader = _broader_levels(lines, by_number) if blank else {}
+    levels = dict(broader=broader, sources=sources, keys=source_keys, groups=level_groups) if blank else None
+    beaten = outranking_by_number(policy, by_number=by_number, levels=levels) if outrank else {}
     # A must gives way only to a line whose strength, its own or the one it takes at that moment, is a must too.
     keeps_must = {k for _, k in beaten if blank}
     winner_levels = {(w, k): dict(_levels(lines, w, k, broader, entry,
@@ -3256,7 +3840,9 @@ def _copy(policy, line, n, kind, level, numbers, settings, winners, lines, sourc
                   'balance_between_people': d.get('balance_between_people', True),
                   'exception_allowed': bool(d.get('exception_allowed')) and not advisory, 'rule': body,
                   'merged_ids': list(d.get('merged_ids') or []), 'calendar_entry_id': line.get('calendar_entry_id')}
-    valid = _valid(json.dumps(definition, sort_keys=True, default=str), stored_goal)
+    if d.get('role_equivalence_policies'):
+        definition['role_equivalence_policies'] = deepcopy(d['role_equivalence_policies'])
+    valid = _valid(_json_dumps_sorted(definition), stored_goal)
     quota_window = None
     if kind == 'block_quota':
         block = valid['rule']
@@ -3265,7 +3851,8 @@ def _copy(policy, line, n, kind, level, numbers, settings, winners, lines, sourc
         if b is not None and str(a) >= str(b):
             return None  # Valid ranges with no shared day impose no quota; their source records remain available.
         # A nonempty clipped period must still contain its configured complete rolling window.
-        valid = _valid(json.dumps({**valid, 'rule': {**block, 'starts_on': a, 'ends_on': b}}, sort_keys=True, default=str))
+        if a != block['starts_on'] or b != block['ends_on']:
+            valid = _valid(_json_dumps_sorted({**valid, 'rule': {**block, 'starts_on': a, 'ends_on': b}}))
         if selector and b is not None:
             sources[source_key(policy, line)]['inherit'][numbers[0][2]]['block'] = (a, b)
     if line.get('_source_default_only'):
@@ -3283,6 +3870,7 @@ def _copy(policy, line, n, kind, level, numbers, settings, winners, lines, sourc
     outrank_whole_window = False
     if winners:
         direct = {w for w, guard in winners if kind == 'block_quota' and guard is None and unconditional_people(lines[w])
+                  and not bool((_settings(d['rule'], lines[w]).get('block_quota') or {}).get('exclude_fixed_schedule'))
                   and _slot(_entry(d['rule']), numbers[0][2], d['rule'], lines[w], list(lines[w]['numbers']))['kind'] == kind}
         direct, people = _replaced_throughout(direct, lines, sources, policy, line)
         dynamic_winners = [(w, guard) for w, guard in winners if w not in direct]
@@ -3358,6 +3946,14 @@ def overtime_offer_context(data):
     prepared = {key: value for key, value in data.items() if not key.endswith('_cache')}
     prepared.update(_qualification_cache={}, _person_dates_cache={}, _scope_interval_cache={}, _line_index_cache={})
     prepared['policies'] = bound_policies(prepared.get('policies') or [], context=prepared)
+    # Person overtime facts are independent approved offers. They must remain
+    # available even when a materialized catalogue source projection has no
+    # destination entry for the fact itself.
+    present = {policy.get('id') for policy in prepared['policies']}
+    for fact in prepared.get('scheduling_facts') or ():
+        if (fact.get('kind') == 'overtime_offer' and fact.get('status', 'active') == 'active'
+                and fact.get('on', True) and fact.get('id') not in present):
+            prepared['policies'].append(fact_policy(fact))
     prepared['_catalogue_v2_materialized'] = True
     prepared = tagged_rule_inputs(prepared)
     materialized = dict(prepared)
@@ -3553,7 +4149,7 @@ def attention(rows, would, today, findings=(), soon=ENDING_DAYS, planned=None, d
                                  fixes=[_fix('acknowledge', True), _fix('remove', False,
                                      [{'line_id': ids[n], 'remove': True}], line_id=ids[n])]))
         same_lines = duplicates(rule)
-        for k, n in both_apply(row, same=same_lines, by_number=by_number):
+        for k, n in both_apply(row, same=same_lines, by_number=by_number, winners_by_number=beaten):
             met = people[k] & people[n]
             if not met:
                 continue
@@ -3687,7 +4283,62 @@ def _quota_block(rule, line):
 
 
 def _repeats(block):
-    return block.get('window_alignment', 'rolling') in ('fixed', 'calendar_week', 'calendar_month') or bool(block.get('window_days'))
+    return block.get('window_alignment', 'rolling') in ('fixed', 'calendar_week', 'calendar_month', 'date_set_occurrence') or bool(block.get('window_days'))
+
+
+def _line_with_block(rule, line, start, own_block_start):
+    """Apply `with_blocks` to one line; return `line` unchanged when malformed so validation reports it."""
+    from datetime import date, timedelta
+
+    try:
+        if rule.get('catalogue_version', 1) == 2 and line.get('measure') is not None:
+            # A typed Workload line (measure × period) is read as the settings it stands for, as validation reads it.
+            line = RuleLine.model_validate(line).model_dump(mode='json', exclude_unset=True)
+        block = _settings(rule, line).get('block_quota', {})
+        if block.get('repeat') and not (line.get('starts_on') or block.get('starts_on')) and start is not None:
+            line = {**line, 'starts_on': str(start), 'ends_on': line.get('ends_on')}
+        if undated_quota(rule, line):
+            first = line.get('starts_on') or (str(start) if start is not None else None)
+            defaults = _entry(rule)['default_settings'].get('block_quota', {})
+            block = {**defaults, **_settings(rule, line).get('block_quota', {})}
+            repeating = _repeats(block)
+            if repeating and 'repeat' not in block and first is not None:
+                own = {**defaults, **(line.get('settings') or {}).get('block_quota', {}), 'repeat': True}
+                line = {**line, 'starts_on': first, 'ends_on': line.get('ends_on'),
+                        'settings': {**(line.get('settings') or {}), 'block_quota': own}}
+            elif not repeating:
+                origin = own_block_start or start
+                first = line.get('starts_on') or (str(origin) if origin is not None else None)
+                if first is not None:
+                    end = line.get('ends_on') or (date.fromisoformat(str(first)) + timedelta(days=BLOCK_YEAR)).isoformat()
+                    line = {**line, 'starts_on': first, 'ends_on': end}
+    except (KeyError, TypeError, ValueError, AttributeError):
+        return line
+    return line
+
+
+def with_blocks(catalogue_id, settings, lines, start, catalogue_version=1, block_start=None, *, block_starts=None):
+    """New undated repeating quotas follow line validity; explicit finite counting bodies retain their dates. `block_start`:
+    where a line counted over one block begins, when that is not `start`."""
+    rule = {'id': catalogue_id, 'settings': settings or {}, 'catalogue_version': catalogue_version}
+    return [_line_with_block(rule, line, start, block_starts[n] if block_starts is not None else block_start)
+            for n, line in enumerate(lines or [])]
+
+
+def _with_block_dates(policy):
+    """Fill missing counting-block dates from the rule's start without mutating stored rows."""
+    start = policy.get('starts_on')
+    if not start or policy.get('ends_on'):
+        return policy
+    d = policy['definition']
+    rule = d['rule']
+    lines = rule.get('lines')
+    if not isinstance(lines, list) or not lines:
+        return policy
+    dated = with_blocks(rule['id'], rule.get('settings'), lines, start, rule.get('catalogue_version', 1))
+    if dated == lines:
+        return policy
+    return {**policy, 'definition': {**d, 'rule': {**rule, 'lines': dated}}}
 
 
 def one_block(rule, line):
@@ -3739,7 +4390,11 @@ def limits_running_out(row, day, until):
 
 def issues(definition):
     """Why a catalogue rule's lines cannot be checked (each line through the old schemas), as solver issues."""
-    from pydantic import ValidationError
+    return issues_and_copies(definition)[0]
+
+
+def issues_and_copies(definition):
+    """Return line issues and strict copies for precision checks. None means no combined expansion succeeded."""
     found, lines = [], definition['rule'].get('lines') or []
     rule = definition['rule']
     for n, line in enumerate(lines):
@@ -3752,10 +4407,10 @@ def issues(definition):
             found.append({'field': f'definition.rule.lines.{n}.numbers', 'code': 'INVALID_RULE_DEFINITION',
                           'message': f'Line {n + 1}: minimum must not exceed target or maximum of the same measure'})
     if found:
-        return found
+        return found, None
     try:  # usually every line is fine: one expansion; otherwise line by line, to name each
-        expand({'id': '', 'definition': {**definition, 'rule': {**definition['rule'], 'on': True}}}, outrank=False, stored_goal=False)
-        return []
+        policy = {'id': '', 'definition': {**definition, 'rule': {**rule, 'on': True}}}
+        return [], expand(policy, outrank=False, stored_goal=False)
     except (ValidationError, ValueError):
         pass
     for n, line in enumerate(lines):
@@ -3773,4 +4428,4 @@ def issues(definition):
                         field += '.settings.' + '.'.join(map(str, detail['loc'][1:]))
             found.append({'field': field, 'code': 'INVALID_RULE_DEFINITION',
                           'message': f"Line {n + 1}: {message.removeprefix('Value error, ')}"})
-    return found
+    return found, None

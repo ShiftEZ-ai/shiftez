@@ -14,10 +14,10 @@ KINDS = {
     'person', 'request', 'tag', 'rule', 'rule-line', 'session-details', 'session-edit', 'rota-targets', 'fairness-drill',
     'staffing', 'staff-import', 'staff-onboarding', 'other-department-rules', 'pending-rules', 'rule-exceptions',
     'calendar-protection', 'simplify-rules', 'feedback', 'rotation', 'trainee', 'date-set-dates', 'bulk-change',
-    'timeline-item', 'report-duties', 'fix-list', 'close-away', 'draft-config', 'details', 'platform-organisation', 'invoice',
+    'timeline-item', 'report-duties', 'fix-list', 'close-away', 'draft-config', 'details', 'platform-organisation', 'invoice', 'org-governance',
     # lists and drill-downs moved out of modal dialogs (C26)
     'published-versions', 'archived-rotas', 'new-issues', 'fairness-month', 'fairness-goal', 'duty-people', 'publication-changes', 'affected-duties',
-    'left-out', 'matched-automatically', 'self-approved', 'settings-history', 'baseline-review', 'baseline-evidence', 'reconciliation-receipt',
+    'left-out', 'matched-automatically', 'benchmark-history', 'self-approved', 'settings-history', 'baseline-review', 'baseline-evidence', 'reconciliation-receipt',
     # page panels (sidePanel)
     'auto-schedule', 'rules-in-context', 'schedule', 'day-summary', 'merge', 'notifications', 'published-changes',
     'rule-proposal',
@@ -87,7 +87,7 @@ DIALOGS = {
     ('home.ts', "'Calendar file','You"),  # phone personal calendar file download chooser, as on Exports
     ('monitor_connection.ts', "'Monitor token','Cop"),  # the token, shown once: it blocks until it is copied
     ('pwa.ts', "way==='in-app'?'Open"),
-    ('planner_tools.ts', '`Move ${personName}`'),
+    ('planner_tools.ts', "['Move ',bidi(person"),
     ('requests.ts', '`Decline ${plural(op'),
     ('rule_catalogue.ts', '`History · ${e.name}'),
     ('rule_review.ts', "'Review '+(title||po"),

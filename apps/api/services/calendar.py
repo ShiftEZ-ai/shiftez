@@ -2,7 +2,7 @@
 from collections import defaultdict
 from datetime import date, timedelta
 from zoneinfo import ZoneInfo
-from sqlalchemy import select
+from sqlalchemy import func, select
 from apps.api import models as m
 from apps.api.auth import department_person, require_role
 from apps.api.errors import require
@@ -14,29 +14,65 @@ from packages.domain.recurrence import inactive
 from .common import scoped, local_date_span
 from .leave_disclosure import display, leave_wording, with_leave
 from .schedule import running_publications
+from . import schedule as schedule_service
 from .schedule_view import published_shifts, date_markers
 from . import leave_types
 from .catalogue import membership_covers
 from .training import catalogue_scope, led_programmes, span_scope
 
+_CALENDAR_ETAG_VERSION = 'calendar-v2'  # Team lead marks use the attendee's booked overtime mode.
 
-def calendar(db, actor, start, end, workspace_id=None, programme_id=None, category_id=None, person_id=None,
-             service_id=None, location_id=None, mode=None):
-    require_role(actor, "staff", "admin", "coordinator", "approver", "auditor", "programme_lead")
+
+def _calendar_scope(
+        db, actor, start, end, workspace_id, programme_id, category_id, person_id, mode):
+    """Validate the calendar request and resolve the people visible to it.
+
+    This is deliberately shared by the projection and its validator. A conditional
+    read must perform the same access and bounded-read checks before it can return
+    304, while avoiding the session and leave projection that dominates large reads.
+    """
+    require_role(
+        actor, "staff", "admin", "coordinator", "approver", "auditor", "programme_lead")
     require(0 <= (end - start).days <= 31 and start < date.max,
             "CALENDAR_RANGE", "Choose a period of 1–31 days")
     if start == end:
         end += timedelta(days=1)
-    require(mode in {None, 'physical', 'virtual', 'unspecified'}, 'CALENDAR_MODE', 'Choose a supported consultation mode')
+    require(mode in {None, 'physical', 'virtual', 'unspecified'}, 'CALENDAR_MODE',
+            'Choose a supported consultation mode')
     team = actor.permits("admin", "coordinator", "approver", "auditor", "programme_lead")
     restricted = led_programmes(db, actor) is not None
     if not team:
-        require(not workspace_id and (not person_id or person_id == actor.person_id), "FORBIDDEN", "Staff can view only their own published schedule", 403)
-        require(bool(actor.person_id), "PERSON_REQUIRED", "Your account is not linked to a person", 403)
+        require(
+                not workspace_id and (not person_id or person_id == actor.person_id), "FORBIDDEN",
+                "Staff can view only their own published schedule", 403)
+        require(
+            bool(actor.person_id), "PERSON_REQUIRED", "Your account is not linked to a person", 403)
         person_id = actor.person_id
-    timezone, input_revision, availability_revision = db.execute(select(
-        m.Organisation.timezone, m.Organisation.input_revision, m.Organisation.availability_revision
-    ).where(m.Organisation.id == actor.organisation_id)).one()
+
+    (
+        organisation_id,
+        timezone,
+        input_revision,
+        availability_revision,
+        department_revision,
+        catalogue_revision,
+        leave_reason_display,
+    ) = db.execute(
+        select(
+            m.Organisation.id,
+            m.Organisation.timezone,
+            m.Organisation.input_revision,
+            m.Organisation.availability_revision,
+            m.Department.revision,
+            m.Department.catalogue_revision,
+            m.Department.leave_reason_display,
+        )
+        .join(m.Department, m.Department.organisation_id == m.Organisation.id)
+        .where(
+            m.Organisation.id == actor.organisation_id,
+            m.Department.id == actor.department_id,
+        )
+    ).one()
     lo, hi = local_date_span(start, end, timezone)
     memberships = list(db.scalars(select(m.Membership).where(m.Membership.department_id == actor.department_id,
         m.Membership.person_id == person_id if person_id else True,
@@ -59,6 +95,142 @@ def calendar(db, actor, start, end, workspace_id=None, programme_id=None, catego
                                                         department_person(actor.organisation_id, actor.department_id)))):
             ids.add(person_id)
     require(len(ids) <= 2000, "CALENDAR_LIMIT", "Filter the calendar to at most 2,000 people", 409)
+    draft = scoped(db, m.Workspace, workspace_id, actor) if workspace_id else None
+    return {
+        'team': team,
+        'restricted': restricted,
+        'person_id': person_id,
+        'timezone': timezone,
+        'input_revision': input_revision,
+        'availability_revision': availability_revision,
+        'department_revision': department_revision,
+        'catalogue_revision': catalogue_revision,
+        'leave_reason_display': leave_reason_display,
+        'organisation_id': organisation_id,
+        'ids': ids,
+        'programme_members': programme_members,
+        'draft': draft,
+        'end': end,
+        'local_span': (lo, hi),
+    }
+
+
+def _calendar_runtime_stamp(db, actor, context):
+    """Capture currently running archived assignments visible in this calendar.
+
+    A staff reader selects a running shift through their own assignment, then the
+    projection keeps every paired assignment on that shift. Filter by selected
+    shifts after reading the shared running rows so the validator follows that
+    visibility rule exactly.
+    """
+    P, W, S, A = m.Publication, m.Workspace, m.Shift, m.Assignment
+    lo, hi = context['local_span']
+    rows = db.execute(
+        select(P.id, S.id, A.id, A.person_id, A.start, A.end)
+        .select_from(P)
+        .join(W, W.id == P.workspace_id)
+        .join(S, S.workspace_id == W.id).join(A, A.shift_id == S.id)
+        .where(
+            *schedule_service._running_archived(actor.department_id, m.now()),
+            A.end > lo,
+            S.start < hi,
+        )
+    ).all()
+    person_id = context['person_id'] if not context['team'] else None
+    if person_id is not None:
+        selected_shifts = {
+            shift_id
+            for (
+                _publication_id,
+                shift_id,
+                _assignment_id,
+                assigned_person_id,
+                _start,
+                _end,
+            ) in rows
+            if assigned_person_id == person_id
+        }
+        rows = [row for row in rows if row[1] in selected_shifts]
+    publication_aggregate = db.execute(
+        select(
+            func.count(P.id),
+            func.coalesce(func.sum(P.revision), 0),
+            func.max(P.created_at),
+        ).where(P.department_id == actor.department_id, P.current.is_(True))
+    ).one()
+    return (
+        publication_aggregate,
+        schedule_service._counted_archived.get(),
+        tuple(sorted(rows)),
+    )
+
+
+def prepare_calendar(
+        db, actor, start, end, workspace_id=None, programme_id=None, category_id=None, person_id=None,
+        service_id=None, location_id=None, mode=None):
+    """Return the validator and a lazy projection bound to this authorized read snapshot."""
+    context = _calendar_scope(
+        db, actor, start, end, workspace_id, programme_id, category_id, person_id, mode)
+    from .conditional_reads import revision_etag
+    end = context['end']
+    timezone = context['timezone']
+    local_today = m.now().astimezone(ZoneInfo(timezone)).date().isoformat()
+    actor_scope = (
+        actor.identity_id,
+        actor.department_id,
+        actor.organisation_id,
+        actor.person_id,
+        tuple(sorted(actor.roles)),
+        actor.agent_grant_id,
+        actor.support_grant_id,
+        actor.is_test,
+    )
+    draft = context['draft']
+    draft_stamp = ((draft.id, draft.revision, draft.content_revision, draft.status,
+                    draft.starts_on, draft.ends_on) if draft else None)
+    runtime_stamp = _calendar_runtime_stamp(db, actor, context)
+    tag = 'W/' + revision_etag(
+        _CALENDAR_ETAG_VERSION, actor_scope, start, end, workspace_id, programme_id, category_id,
+        context['person_id'], service_id, location_id, mode, context['restricted'],
+        tuple(sorted(context['ids'])), timezone, local_today,
+        (
+            context['input_revision'],
+            context['availability_revision'],
+            context['department_revision'],
+            context['catalogue_revision'],
+            context['leave_reason_display'],
+        ),
+        draft_stamp,
+        runtime_stamp,
+    )
+
+    def project():
+        return _project_calendar(db, actor, context, start, programme_id, category_id,
+                                 service_id, location_id, mode)
+
+    return tag, project
+
+
+def calendar(
+        db, actor, start, end, workspace_id=None, programme_id=None, category_id=None, person_id=None,
+        service_id=None, location_id=None, mode=None):
+    context = _calendar_scope(
+        db, actor, start, end, workspace_id, programme_id, category_id, person_id, mode)
+    return _project_calendar(db, actor, context, start, programme_id, category_id,
+                             service_id, location_id, mode)
+
+
+def _project_calendar(db, actor, context, start, programme_id, category_id, service_id, location_id, mode):
+    team = context['team']
+    restricted = context['restricted']
+    person_id = context['person_id']
+    timezone = context['timezone']
+    end = context['end']
+    input_revision = context['input_revision']
+    availability_revision = context['availability_revision']
+    ids = context['ids']
+    programme_members = context['programme_members']
+    lo, hi = context['local_span']
     people = [{"id": person_id, "display_name": display_name} for person_id, display_name in db.execute(
         select(m.Person.id, m.Person.display_name).where(
             m.Person.organisation_id == actor.organisation_id, m.Person.id.in_(ids)
@@ -75,7 +247,7 @@ def calendar(db, actor, start, end, workspace_id=None, programme_id=None, catego
             events.append(event)
             require(len(events) <= 10000, "CALENDAR_LIMIT", "Narrow the calendar period or people filter", 409)
 
-    draft = scoped(db, m.Workspace, workspace_id, actor) if workspace_id else None
+    draft = context['draft']
     # Each rota on the days it is in force, read for this window only (Shift rows, not snapshots: design §9); one being
     # replaced from the shown draft's first day ends there. A duty that began in an earlier or archived one and still runs is
     # included.
@@ -175,13 +347,17 @@ def calendar(db, actor, start, end, workspace_id=None, programme_id=None, catego
     rotations = list(db.scalars(select(m.Rotation).where(m.Rotation.department_id == actor.department_id,
         m.Rotation.person_id.in_(ids), m.Rotation.starts_on < end, m.Rotation.ends_on > start,
         catalogue_scope(db, actor, "rotations", m.Rotation))))
-    services = dict(db.execute(select(m.Service.id, m.Service.name).where(m.Service.id.in_(
-        {r.service_id for r in rotations if r.service_id}))).all()) if rotations else {}
+    service_ids = {service_id for r in rotations
+                   for service_id in (r.include_service_ids or ([r.service_id] if r.service_id else []))  # noqa: E501
+                   if service_id not in set(r.exclude_service_ids or ())}
+    services = dict(db.execute(select(m.Service.id, m.Service.name).where(
+        m.Service.department_id == actor.department_id, m.Service.id.in_(service_ids))).all()) if service_ids else {}
     rotation_types = dict(db.execute(select(m.RotationType.id, m.RotationType.name).where(m.RotationType.id.in_(
         {r.rotation_type_id for r in rotations if r.rotation_type_id}))).all()) if rotations else {}
     for r in rotations:
         rotation_start, rotation_end = local_date_span(r.starts_on, r.ends_on, timezone)
-        append({"id": r.id, "person_id": r.person_id, "kind": "rotation", "label": rotation_types.get(r.rotation_type_id) or services.get(r.service_id) or "Rotation",
+        labels = [services.get(service_id) for service_id in (r.include_service_ids or ([r.service_id] if r.service_id else [])) if service_id in services]  # noqa: E501
+        append({"id": r.id, "person_id": r.person_id, "kind": "rotation", "label": rotation_types.get(r.rotation_type_id) or ", ".join(labels) or "Rotation",
             "start": rotation_start.isoformat(), "end": rotation_end.isoformat(),
             "state": "Assignable" if r.department_available else "Away · unavailable"})
     unavailable = list(db.scalars(select(m.Availability).where(m.Availability.department_id == actor.department_id,
@@ -216,17 +392,19 @@ def calendar(db, actor, start, end, workspace_id=None, programme_id=None, catego
         catalogue_scope(db, actor, "programme_calendar_entries", m.ProgrammeCalendarEntry))
     if programme_id:
         entry_query = entry_query.where(m.ProgrammeCalendarEntry.programme_id == programme_id)
-    if not team or person_id or category_id:
+    needs_membership = not team or bool(person_id or category_id)
+    if needs_membership:
         entry_query = entry_query.where(m.ProgrammeCalendarEntry.programme_id.in_(
             {r.programme_id for r in programme_members if r.person_id in ids}))
     entries = list(db.scalars(entry_query.order_by(m.ProgrammeCalendarEntry.starts_on, m.ProgrammeCalendarEntry.id).limit(501)))
     require(len(entries) <= 500, 'CALENDAR_LIMIT', 'Narrow the programme calendar period', 409)
     programmes = dict(db.execute(select(m.Programme.id, m.Programme.name).where(m.Programme.id.in_(
         {entry.programme_id for entry in entries}))).all()) if entries else {}
-    members_by_programme = defaultdict(list)
-    for member in programme_members:
-        if member.person_id in ids:
-            members_by_programme[member.programme_id].append(member)
+    if needs_membership and entries:
+        members_by_programme = defaultdict(list)
+        for member in programme_members:
+            if member.person_id in ids:
+                members_by_programme[member.programme_id].append(member)
     full_members = defaultdict(lambda: defaultdict(list))
     if team and entries:
         # A narrow calendar window must still assess membership over each whole academic entry.
@@ -237,18 +415,23 @@ def calendar(db, actor, start, end, workspace_id=None, programme_id=None, catego
                 m.ProgrammeMembership.ends_on > min(e.starts_on for e in entries),
                 catalogue_scope(db, actor, "programme_memberships", m.ProgrammeMembership))):
             full_members[member.programme_id][member.person_id].append((member.starts_on, member.ends_on))
+    confirmed = {}
     for entry in entries:
-        if programme_id and entry.programme_id != programme_id:
+        programme, first, last = entry.programme_id, entry.starts_on, entry.ends_on
+        if programme_id and programme != programme_id:
             continue
-        members = [r for r in members_by_programme[entry.programme_id]
-                   if r.starts_on < min(end, entry.ends_on) and r.ends_on > max(start, entry.starts_on)]
-        if (not team or person_id or category_id) and not members:
-            continue
+        if needs_membership:
+            visible_start, visible_end = max(start, first), min(end, last)
+            if not any(r.starts_on < visible_end and r.ends_on > visible_start for r in members_by_programme[programme]):
+                continue
         item = record(entry)
-        item['programme_name'] = programmes[entry.programme_id]
+        item['programme_name'] = programmes[programme]
         if team:
-            item['confirmed_members'] = sum(membership_covers(intervals, entry.starts_on, entry.ends_on)
-                for intervals in full_members[entry.programme_id].values())
+            key = programme, first, last
+            if key not in confirmed:
+                confirmed[key] = sum(membership_covers(intervals, first, last)
+                                     for intervals in full_members[programme].values())
+            item['confirmed_members'] = confirmed[key]
         academic.append(item)
         require(len(academic) <= 500, 'CALENDAR_LIMIT', 'Narrow the programme calendar period', 409)
     # Names of the people paired with a shown duty (supervisor or trainees), also for staff: only their own pairs.

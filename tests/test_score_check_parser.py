@@ -1,5 +1,7 @@
 import io
 import zipfile
+from datetime import date
+from unittest.mock import Mock
 from uuid import uuid4
 from xml.etree import ElementTree as ET
 
@@ -236,6 +238,111 @@ def test_duplicate_near_tied_and_inactive_matches_never_choose_an_arbitrary_reco
     assert parser.match_score_check_label('Alex Example', candidates)['confidence'] < .9
 
 
+@pytest.mark.parametrize('length,other,ambiguous', [
+    (19, 'a' * 18 + 'b', False), (20, 'a' * 19 + 'b', True),
+    (9, 'a' * 10, False), (10, 'a' * 11, True),
+    (10, 'a' * 9, False), (11, 'a' * 10, True),
+])
+def test_exact_match_keeps_competitors_at_the_ambiguity_boundary(length, other, ambiguous):
+    label = 'a' * length
+    candidates = [{'id': 'other', 'aliases': [other]}, {'id': 'exact', 'name': label}]
+    match = parser.match_score_check_label(label, candidates)
+    if ambiguous:
+        assert match == {'suggested_id': None, 'confidence': .89,
+                         'reason': 'Several existing records match; choose one explicitly'}
+    else:
+        assert match == {'suggested_id': 'exact', 'confidence': 1.0,
+                         'reason': 'Unique normalized name, code or alias match'}
+
+
+def test_dated_aliases_use_the_latest_valid_day_per_label_in_file_order():
+    people = [
+        {'id': 'former', 'active': False, 'inactive_from': date(2026, 11, 2),
+         'rota_aliases': ['René', 'Jess', 'Alex']},
+        {'id': 'former', 'name': 'Other'},
+        {'id': 'current', 'name': 'Jess', 'staff_number': 'ABC'},
+        {'id': 'current', 'short_code': 'abc', 'aliases': ['Jess', 'Alexa']},
+        {'id': 'inactive', 'active': False, 'name': 'ABC'},
+    ]
+    result = extract('Person,Date,Code\nAlex,2026-11-01,AM\nRENE,2026-11-01,AM\n'
+                     'Jess,2026-11-01,AM\nABC,2026-11-02,AM\nAlex,2026-11-02,PM\n'
+                     'Jess,2026-11-03,AM;PM\nRENE,invalid,AM\n,2026-11-03,AM\n', people=people)
+    assert len(result['unparsed']) == 3
+    assert [(p['as_written'], p['suggested_person_id'], p['confidence']) for p in result['people']] == [
+        ('Alex', 'current', .889), ('RENE', 'former', 1.0), ('Jess', None, .89), ('ABC', 'current', 1.0)]
+    assert result['people'][0]['cell_refs'] == ['CSV!A2', 'CSV!A6']
+
+
+def test_exact_short_names_do_not_scan_the_roster_for_each_person_or_day(monkeypatch):
+    people = [{'id': str(i), 'display_name': f'Member {i:02}', 'short_code': f'P{i:02}'} for i in range(24)]
+    rows = [f"{p['display_name']},2026-11-{i:02},AM" for i, p in enumerate(people, 1)]
+    text = '\n'.join(['Person,Date,Code', *rows])
+    expected = extract(text)
+    for item, person in zip(expected['people'], people, strict=True):
+        item.update(suggested_person_id=person['id'], confidence=1.0, reason='Unique normalized name, code or alias match')
+
+    comparisons = Mock(wraps=parser.SequenceMatcher)
+    eligibility = Mock(wraps=parser.person_active_on)
+    monkeypatch.setattr(parser, 'SequenceMatcher', comparisons)
+    monkeypatch.setattr(parser, 'person_active_on', eligibility)
+    assert extract(text, people=people) == expected
+    comparisons.assert_not_called()
+    assert eligibility.call_count == len(people)
+
+
+def test_session_catalogs_are_indexed_once_across_sheets_and_seats(monkeypatch):
+    headers = {'A1': 'session_id', 'B1': 'date', 'C1': 'person', 'D1': 'code',
+               'E1': 'location', 'F1': 'services'}
+    first = {**headers, 'A2': 'S1', 'B2': '2026-11-01', 'C2': 'Alex', 'D2': 'AM',
+             'E2': 'North', 'F2': 'North; East'}
+    second = {**headers, 'A2': 'S2', 'B2': '2026-11-02', 'C2': 'Bea', 'D2': 'PM',
+              'E2': 'South', 'F2': 'South'}
+    # An unmarked Reference sheet is still a schedule sheet.
+    data = workbook({'One': first, 'Reference': {**first, 'C2': 'Bea'}, 'Two': second})
+    duties = [{'id': 'am', 'code': 'Old', 'kind': 'leave', 'active': False},
+              {'id': 'am', 'code': 'AM', 'kind': 'duty'}, {'id': 'pm', 'code': 'PM', 'active': False}]
+    clinics = [{'id': 'n', 'name': 'North', 'kind': 'location'},
+               {'id': 's', 'name': 'South', 'kind': 'location'},
+               {'id': 'service', 'aliases': ['North', 'East']}, {'id': 'tie', 'name': 'East'}]
+    builds = Mock(wraps=parser._alias_index)
+    monkeypatch.setattr(parser, '_alias_index', builds)
+    result = parser.parse_score_check_file(data, 'rota.xlsx', duty_types=duties, clinics=clinics)
+    assert result['coverage_basis'] == 'complete_sessions'
+    assert not result['unparsed']
+    assert [a['session_id'] for a in result['assignments']] == ['S1', 'S1', 'S2']
+    assert [s['session_id'] for s in result['sessions']] == ['S1', 'S2']
+    # Active rows supply aliases, but the first row for the ID still supplies metadata.
+    assert [(d['suggested_type_id'], d['kind']) for d in result['duty_codes']] == [('am', 'leave'), (None, 'other')]
+    assert [loc['suggested_location_id'] for loc in result['locations']] == ['n', 's']
+    assert [(c['as_written'], c['suggested_service_id'], c['confidence']) for c in result['clinics']] == [
+        ('North', 'service', 1.0), ('East', None, .89), ('South', 'service', .6)]
+    assert result['clinics'][0]['cell_refs'] == ['One!F2', 'Reference!F2']
+    assert builds.call_count == 4  # Duties, locations, services and people.
+
+
+def test_assignment_catalogs_match_one_off_suggestions_and_skip_unused_indexes(monkeypatch):
+    clinics = [{'id': 'r', 'name': 'Old', 'kind': 'location', 'active': False},
+               {'id': 'r', 'name': 'Room'}, {'id': 's', 'name': 'Clinic'},
+               {'id': 'w', 'name': 'Ward', 'kind': 'location'},
+               {'id': 'off', 'name': 'Closed', 'active': False}]
+    labels = ['Room', 'Clini', 'Closed', 'Ward']
+    expected = [parser.match_score_check_label(label, clinics) for label in labels]
+    builds = Mock(wraps=parser._alias_index)
+    monkeypatch.setattr(parser, '_alias_index', builds)
+    result = extract('Person,Date,Code,Clinic\n' + '\n'.join(
+        f'Alex,2026-11-01,AM,{label}' for label in labels), clinics=clinics)
+    assert result['coverage_basis'] == 'assignments_only'
+    assert [(c['suggested_location_id'], c['suggested_service_id']) for c in result['clinics']] == [
+        ('r', None), (None, 's'), (None, None), ('w', None)]
+    assert [(c['confidence'], c['reason']) for c in result['clinics']] == [
+        (m['confidence'], m['reason']) for m in expected]
+    assert builds.call_count == 3  # No separate location lookup.
+    builds.reset_mock()
+    invalid = extract('Person,Date,Code,Clinic\nAlex,2026-11-01,AM;PM,Room', clinics=clinics)
+    assert invalid['unparsed'][0]['cell_ref'] == 'CSV!C2'
+    builds.assert_not_called()
+
+
 @pytest.mark.parametrize('data,name', [(b'', 'a.csv'), (b'\xff', 'a.csv'), (b'Name\x00', 'a.csv'),
     (b'garbage', 'a.xlsx'), (b'abc', 'a.xls'), (b'Person,Date,Code\n"unterminated', 'a.csv')])
 def test_invalid_uploads_raise_actionable_parse_error(data, name):
@@ -263,6 +370,20 @@ def test_archive_relationship_traversal_and_shared_string_index_are_rejected():
                  workbook({'One': {'A1': {'t': 's', 'value': -1}}}, shared=['Name'])):
         with pytest.raises(parser.ScoreCheckParseError):
             parser.prepare_score_check_file(data, 'a.xlsx')
+
+
+def test_only_explicit_xlsx_text_can_begin_with_equals_and_formulas_override_cached_strings():
+    data = workbook({'One': {
+        'A1': '=_x005F_x0041_', 'A2': {'t': 's', 'value': 0},
+        'A3': {'t': 's', 'formula': '1', 'value': 0}, 'A4': {'t': 'inlineStr', 'formula': '2'},
+        'A5': {'t': 'str', 'value': '=Ada'}, 'A6': {'value': '=Ada'},
+    }}, shared=['=_x005f_x0041_'])
+    prepared = parser.prepare_score_check_file(data, 'names.xlsx', flat_table=True)
+    assert prepared.cell_values['One!A1'] == prepared.cell_values['One!A2'] == '=_x0041_'
+    assert [(p['cell_ref'], p['value']) for p in prepared.unparsed] == [
+        ('One!A3', '=1'), ('One!A4', '=2'), ('One!A5', '=Ada'), ('One!A6', '=Ada')]
+    csv = parser.prepare_score_check_file(b'Name\n=_x005F_x0041_\n', 'names.csv')
+    assert [p['value'] for p in csv.unparsed] == ['=_x005F_x0041_']
 
 
 def test_csv_formula_and_long_cell_stay_unparsed():

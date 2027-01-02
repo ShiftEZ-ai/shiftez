@@ -5,9 +5,9 @@
 import {el,button,badge,plural,keepFocus,popover,formatDate,type Child} from './dom.js';
 import {lastIncludedDate} from './date_picker.js';
 import {markOpen,rowMark,type PanelPosition} from './side_panel.js';
-import {tier,setsSafety,lineFacts,validText,numbersText,appliesWord,unitText,hasRunOut,endsIn,type Entry,type Issue,type LinesView,type RuleLines} from './rule_catalogue.js';
+import {countsWhole,datesTip,tier,setsSafety,lineFacts,validText,numbersText,appliesWord,unitText,hasRunOut,endsIn,type Entry,type Issue,type LinesView,type RuleLines} from './rule_catalogue.js';
 import {RULE_ENDING_DAYS} from './terms.js';
-import {wbIcon,type WbIcon} from './wb_icons.js';
+import {wbIcon,type WbIcon} from './icons.js';
 import {whenShort,placeKey,sayKey,only,placeIcon,placeName,isEnded,bigNumber,replacedBy,lockOf,whoPills,wherePills,reachMark,linkButton,cellOf,daysOf,wholeDay,lineState,ownClashes,numberShown,numberSaid,type RulesDesk} from './wb_rules_model.js';
 import {staffingTable,preferenceTable,orderCell,SHEET_FROM} from './wb_rules_sheet.js';
 import type {Condition,Conditions,RuleLine} from './generated.js';
@@ -116,21 +116,21 @@ export function ruleLines(desk:RulesDesk,r:RuleLines,table:()=>LinesView):OpenLi
     const asked=desk.asked(),fares=asked&&g.map(x=>asked.lines.get(x.id)).find(Boolean),safe=e.safety&&!e.mixed_safety,instead=show.replaces?replacedBy(r,l):'';
     const bad=g.some(troubled),faulty=g.find(x=>r.issues(x.id).length);
     const reached=g.map(x=>r.reach(x)),reach=reached.some(x=>x==null)?null:g.length===1?reached[0]:Math.max(...reached as number[]);
-    const when=show.when?[whenShort(e,l,r.draft.settings),validText(l)==='Always'?'':validText(l)].filter(Boolean).join(' · '):'';
+    const when=show.when?[whenShort(e,l,r.draft.settings),validText(l)==='Always'?'':datesTip(validText(l),countsWhole(e,l,r.draft.lines,r.draft.settings))].filter(Boolean):[];
     const facts=lineFacts(r.ctx,e,l,r.names,r.draft.settings,big.number.classList.contains('is-words')),said=[...facts.slice(0,4),...(facts.length>4?[`+${facts.length-4}`]:[]),...(show.note&&l.note?[l.note]:[])].join(' · ');
     const all=numbersText(l,r.inherited(l.id),appliesWord(e),unitText(e,l,r.draft.settings),r.applied(l.id)),shown=numberSaid(big);
     const label=`${proposed?'Proposed line':`Line ${n+1}`}: ${all.includes(shown)?all:[shown,...big.levels.map(b=>b.textContent)].join(' · ')}`;
     const press=el('button',{type:'button',class:'wr-num','data-key':'line:'+l.id,'aria-label':label,'data-focus-key':'wr-line:'+l.id},...numberShown(big));
     const box=el('div',{class:'wr-card'+(fares&&!(safe&&fares==='replaced')?` is-${fares}`:'')+(bad?' is-bad':'')+(r.draft.on?'':' is-off')+(proposed?' is-proposed':'')+(g.some(x=>x.id===r.pointed())?' is-pointed':''),'data-line':l.id,'data-row':l.id},
       press,el('div',{class:'wr-says'},el('div',{class:'wr-who'},lockOf(e,l),whoPills(r,l),where&&show.where&&(l.where?.conditions?.length||g.length>1)?g.length>1?clinicsMark(g.length):wherePills(r,l):''),
-        when?el('small',{class:'muted'},when):''),
+        when.length?el('small',{class:'muted'},...when.flatMap((x,i)=>i?[' · ',x]:[x])):''),
       el('div',{class:'wr-marks'},instead?el('s',{class:'muted','data-tip':`Instead of ${instead}`,'aria-label':`instead of ${instead}`},shortNumber(instead)):'',
         show.strength?el('span',{class:'wr-levels'},...big.levels):'',
         proposed?badge('Proposed','info','',{icon:'clock'}):r.changedLine(l)?badge(e.rule&&(e.rule.definition?.rule?.lines||[]).some((x:RuleLine)=>x.id===l.id)?'Changed':'New','info'):'',
         l.ends_on&&hasRunOut(l)?badge(`Ended ${formatDate(lastIncludedDate(l.ends_on))}`,'warn'):'',
         ending(l),
         faulty?r.check(faulty):'',
-        fares==='wins'&&asked?el('span',{class:'wr-wins','data-tip':`This number holds for ${asked.name}`},wbIcon('check',12),asked.name):'',
+        fares==='wins'&&asked?el('span',{class:'wr-wins','data-tip':`This number holds for ${asked.name}`},wbIcon('check',12),el('bdi',{},asked.name)):'',
         lineState(l,r.day)||(show.reach?reachMark(reach,g.length===1?r.holdsAgain?.(l.id):g.every(x=>r.holdsAgain?.(x.id)!==undefined)?(g.every(x=>r.holdsAgain?.(x.id)===r.holdsAgain?.(l.id))?r.holdsAgain?.(l.id):null):undefined):'')),
       proposed||g.length>1?'':el('small',{class:'wr-no','data-tip':`Line ${n+1}, as in messages and links`,'aria-hidden':'true'},String(n+1)),
       said?el('small',{class:'wr-said muted',...(facts.length>4?{'data-tip':facts.join(' · ')}:{})},said):'');

@@ -25,7 +25,8 @@ from .staffing_combinations import CODE as STAFFING_COMBINATION_TARGET
 
 # v10: bind weighted score parity, Fair share adjustments and scoped preference changes.
 # v15: weight overtime shares by locally observable, eligible offer hours that a live offer still holds (v14 is retired).
-VERSION = 'score-v15'
+# v16: count trainee places using the booked modes of both participants (#6254).
+VERSION = 'score-v16'
 CAP = 59
 COMPONENTS = ('coverage', 'rules', 'fairness', 'preferences', 'stability')
 SESSION_KINDS = {'minimum_cover', 'maximum_participants', 'staffing_combinations'}
@@ -58,7 +59,6 @@ def compiled_progress_score(program, solution, options=None):
     fail closed. The footer includes recorded publication stability, never a temporary optimizer baseline.
     """
     try:
-        deadline = time.thread_time() + .1
         prefix = program['prefix_size']
         if not isinstance(prefix, int) or not 0 <= prefix <= len(solution) or program['scale'] != SCORE_SCALE:
             return None
@@ -66,95 +66,99 @@ def compiled_progress_score(program, solution, options=None):
             return None
         if not program.get('has_sessions', True):
             return None
-        values = {}
-        remaining_terms = 256
+        settings = settings_of(options)
+        from .solver_resume import paused_cycle_collection
+        with paused_cycle_collection():
+            deadline = time.thread_time() + .1
+            values = {}
+            remaining_terms = 256
 
-        def expression(value):
-            nonlocal remaining_terms
-            if isinstance(value, int):
-                return value
-            result = value['offset']
-            for index, coefficient in value['terms']:
-                remaining_terms -= 1
-                if not remaining_terms:
-                    remaining_terms = 256
-                    if time.thread_time() >= deadline:
-                        raise ValueError('Live score CPU allowance exhausted')
-                if index in values:
-                    term = values[index]
-                elif 0 <= index < prefix:
-                    term = solution[index]
-                else:
-                    raise ValueError('Unrecorded score dependency')
-                if not isinstance(term, int) or not isinstance(coefficient, int):
+            def expression(value):
+                nonlocal remaining_terms
+                if isinstance(value, int):
+                    return value
+                result = value['offset']
+                for index, coefficient in value['terms']:
+                    remaining_terms -= 1
+                    if not remaining_terms:
+                        remaining_terms = 256
+                        if time.thread_time() >= deadline:
+                            raise ValueError('Live score CPU allowance exhausted')
+                    if index in values:
+                        term = values[index]
+                    elif 0 <= index < prefix:
+                        term = solution[index]
+                    else:
+                        raise ValueError('Unrecorded score dependency')
+                    if not isinstance(term, int) or not isinstance(coefficient, int):
+                        raise ValueError('Noninteger score arithmetic')
+                    result += coefficient * term
+                if not isinstance(result, int):
                     raise ValueError('Noninteger score arithmetic')
-                result += coefficient * term
-            if not isinstance(result, int):
-                raise ValueError('Noninteger score arithmetic')
-            return result
+                return result
 
-        for position, (index, operation, operands) in enumerate(program['ops']):
-            if position % 64 == 0 and time.thread_time() >= deadline:
+            for position, (index, operation, operands) in enumerate(program['ops']):
+                if position % 64 == 0 and time.thread_time() >= deadline:
+                    return None
+                if not isinstance(index, int) or 0 <= index < prefix or index in values:
+                    return None
+                args = [expression(operand) for operand in operands]
+                if operation == 'linear' and len(args) == 1:
+                    result = args[0]
+                elif operation == 'positive' and len(args) == 1:
+                    result = int(args[0] > 0)
+                elif operation == 'max' and args:
+                    result = max(args)
+                elif operation == 'min' and args:
+                    result = min(args)
+                elif operation == 'mul' and len(args) == 2:
+                    result = args[0] * args[1]
+                elif operation in {'div', 'mod'} and len(args) == 2 and args[1]:
+                    quotient = abs(args[0]) // abs(args[1])
+                    quotient = -quotient if (args[0] < 0) != (args[1] < 0) else quotient
+                    result = quotient if operation == 'div' else args[0] - quotient * args[1]
+                else:
+                    return None
+                if not -(1 << 63) <= result < 1 << 63:
+                    return None
+                values[index] = result
+            for position, row in enumerate(program['goal_cost_checks']):
+                if position % 64 == 0 and time.thread_time() >= deadline:
+                    return None
+                numerator, denominator, cost = [expression(item) for item in row]
+                if goal_cost(min(1.0, numerator / max(1, denominator))) != cost / SCORE_SCALE:
+                    return None
+            components = {}
+            for name in COMPONENTS:
+                root = program['components'].get(name)
+                publication_stability = name == 'stability' and program.get('publication_stability') is True
+                if publication_stability and root is None:
+                    return None
+                if root is None or name == 'stability' and not publication_stability:
+                    components[name] = None
+                    continue
+                loss, present = [expression(item) for item in root]
+                if (present not in (0, 1) or not 0 <= loss <= SCORE_SCALE
+                        or publication_stability and present != 1):
+                    return None
+                components[name] = 1 - loss / SCORE_SCALE if present else None
+                # shortcut: five-tick guard covers coverage truncation; other components lack a global error bound.
+                # Keep ambiguous samples unknown; an exact interval compiler is needed for a universal parity guarantee.
+                if present and abs((SCORE_SCALE - loss) % 100 - 50) <= 5:
+                    return None
+            assigned = expression(program['assigned'])
+            if assigned not in (0, 1):
                 return None
-            if not isinstance(index, int) or 0 <= index < prefix or index in values:
+            _, _, _, raw, _ = _component_totals(components, settings, assigned)
+            if time.thread_time() >= deadline:
                 return None
-            args = [expression(operand) for operand in operands]
-            if operation == 'linear' and len(args) == 1:
-                result = args[0]
-            elif operation == 'positive' and len(args) == 1:
-                result = int(args[0] > 0)
-            elif operation == 'max' and args:
-                result = max(args)
-            elif operation == 'min' and args:
-                result = min(args)
-            elif operation == 'mul' and len(args) == 2:
-                result = args[0] * args[1]
-            elif operation in {'div', 'mod'} and len(args) == 2 and args[1]:
-                quotient = abs(args[0]) // abs(args[1])
-                quotient = -quotient if (args[0] < 0) != (args[1] < 0) else quotient
-                result = quotient if operation == 'div' else args[0] - quotient * args[1]
-            else:
+            # Million-tick formulas approximate canonical floats; this defensive window is not an exact error bound.
+            rounding_boundary = (floor(raw * 10) + .5) / 10
+            if abs(raw - rounding_boundary) <= .01:
                 return None
-            if not -(1 << 63) <= result < 1 << 63:
-                return None
-            values[index] = result
-        for position, row in enumerate(program['goal_cost_checks']):
-            if position % 64 == 0 and time.thread_time() >= deadline:
-                return None
-            numerator, denominator, cost = [expression(item) for item in row]
-            if goal_cost(min(1.0, numerator / max(1, denominator))) != cost / SCORE_SCALE:
-                return None
-        components = {}
-        for name in COMPONENTS:
-            root = program['components'].get(name)
-            publication_stability = name == 'stability' and program.get('publication_stability') is True
-            if publication_stability and root is None:
-                return None
-            if root is None or name == 'stability' and not publication_stability:
-                components[name] = None
-                continue
-            loss, present = [expression(item) for item in root]
-            if (present not in (0, 1) or not 0 <= loss <= SCORE_SCALE
-                    or publication_stability and present != 1):
-                return None
-            components[name] = 1 - loss / SCORE_SCALE if present else None
-            # shortcut: five-tick guard covers coverage truncation; other components lack a global error bound.
-            # Keep ambiguous samples unknown; an exact interval compiler is needed for a universal parity guarantee.
-            if present and abs((SCORE_SCALE - loss) % 100 - 50) <= 5:
-                return None
-        assigned = expression(program['assigned'])
-        if assigned not in (0, 1):
-            return None
-        _, _, _, raw, _ = _component_totals(components, settings_of(options), assigned)
-        if time.thread_time() >= deadline:
-            return None
-        # Million-tick formulas approximate canonical floats; this defensive window is not an exact error bound.
-        rounding_boundary = (floor(raw * 10) + .5) / 10
-        if abs(raw - rounding_boundary) <= .01:
-            return None
-        return {'total': round(raw, 1),
-                'components': {name: round(value, 4) if value is not None else None
-                               for name, value in components.items()}}
+            return {'total': round(raw, 1),
+                    'components': {name: round(value, 4) if value is not None else None
+                                   for name, value in components.items()}}
     except (KeyError, IndexError, TypeError, ValueError, OverflowError):
         return None
 
@@ -259,7 +263,7 @@ def saved_rota_score(data, validation, options, *, applied=True):
 
 
 def schedule_score(data, validation, options=None, baseline=None, limit=12, *, allocation_round_source=None,
-                   _wish_outcomes=None):
+                   _wish_outcomes=None, _placement_weights=None):
     """`options`: generation options (scoring settings, balance measure). `baseline`: the assignments before a
     change, {(shift, person): flags(participant)} (or bare pairs); stability is scored only when there is one.
     Run objectives use launch reservations. A standalone saved rota supplies its own bookings."""
@@ -416,7 +420,8 @@ def schedule_score(data, validation, options=None, baseline=None, limit=12, *, a
                 items[key][1:3] = [cost, f"{f['message']} · {when(shifts[f['shift_id']])}"]
             continue
         breaches[key] += 1
-        items[key][1] = 1.0  # a broken rule instance is fully violated (worst plausible value 1)
+        # A broken rule instance is fully violated (worst plausible value 1); a stepped rule names the share it has reached.
+        items[key][1] = max(items[key][1], (f['detail'] or {}).get('penalty_percent', 100) / 100)
     for key, n in breaches.items():
         if n > 1:
             items[key][2] += f' ({n}×)'
@@ -435,7 +440,7 @@ def schedule_score(data, validation, options=None, baseline=None, limit=12, *, a
                 f"{who(row['person_id'])} · {row['policy_name']}: {row['actual']:g} vs {row['comparison']} {amount} {row['metric'].replace('_', ' ')}",
                 row['person_id'], None, row['policy_id'],
                 provenance({**row, 'strength': row.get('strength', policy['definition'].get('strength', 'medium'))})]
-    total = rule_normalization(data, settings['strengths'], [quota_weight])
+    total = rule_normalization(data, settings['strengths'], [quota_weight], placement_weights=_placement_weights)
     if total:
         violated = sum(item[0] * item[1] for item in items.values())
         loss = rule_loss(violated, total)
@@ -809,29 +814,46 @@ def placement_effects(data, validation, shift_id, person_ids, options=None, *, b
     rules, shapes and goals depend on the assignment. One baseline plus one shared scoring pass per candidate;
     the caller bounds the work. No stability baseline is invented for saved rotas.
     `trial_cache`: the caller's own, when it scores several sessions of the same rota (see `evaluate`)."""
+    from .allocation_score import _PlacementSessions
+    from .conditions import EvaluationSnapshot
+    from .date_sets import prepare_date_sets
+    from .fairness import rota_dates
+    from .generation import allocation_index
     from .validation import evaluate, prepare_assignment_trials, supervision_commitments
     from .validation_scope import edit_scope
     # Retained assignments keep their times/segments throughout these add/remove trials.
-    data = {**prepare_assignment_trials(data), '_participation_cache': {}, '_assignment_presence_cache': {},
-            '_categories_cache': {}, '_capabilities_cache': {}, '_scope_matches_cache': {},
-            '_restriction_interval_cache': {}}
+    data = EvaluationSnapshot(prepare_assignment_trials(data))
+    data.update(_placement_sessions=_PlacementSessions(), _participation_cache={}, _assignment_presence_cache={},
+                _categories_cache={}, _capabilities_cache={}, _scope_matches_cache={}, _restriction_interval_cache={})
     shift_idx, shift = next((i, s) for i, s in enumerate(data['shifts']) if s['id'] == shift_id)
+    if data.get('_date_set_cache') is None:
+        data['_date_set_cache'] = prepare_date_sets(data)
+    # Index the same approved overtime inputs once. Each seat still checks its own dates and permissions.
+    if data.get('workspace') and any(p['definition']['rule']['kind'] == 'allocation_overtime' for p in data['policies']):
+        allocation_index(data, *rota_dates(data))
     base_commitments = (data['_supervision_commitments'] if '_supervision_commitments' in data
                         else supervision_commitments(data))
+    # Only the seats change here. Never carry weights into a later batch with different facts or settings.
+    placement_weights = {}
     granted_out = {}
     if base_score is None:
-        base = schedule_score(data, validation, options, baseline=baseline, limit=0, _wish_outcomes=granted_out)
+        base = schedule_score(data, validation, options, baseline=baseline, limit=0, _wish_outcomes=granted_out,
+                              _placement_weights=placement_weights)
         granted = granted_out if granted_out or not data.get('wishes') else wish_outcomes(data)
     else:
         base = base_score
-        granted = wish_outcomes(data)
+        granted = wish_outcomes(data) if data.get('wishes') else {}
     wishes = defaultdict(list)
     for wish in data.get('wishes') or []:
         wishes[wish['person_id']].append(wish)
     has_wishes = bool(wishes)
     out = {}
     session_cache, trial_cache = {}, {} if trial_cache is None else trial_cache
-    for pid in dict.fromkeys(person_ids):
+    candidates = dict.fromkeys(person_ids)
+    # Unlike trial_cache, these groups belong to just this check and its fixed rule tiers.
+    # In single-line batches, key verification paid off from the fifth distinct trial.
+    gap_keys = {} if len(candidates) >= 5 and (data.get('_partial') or {}).get('complete') else None
+    for pid in candidates:
         on = any(p['person_id'] == pid for p in shift['participants'])
         added = None if on else {
             'id': 'why-' + pid, 'shift_id': shift_id, 'person_id': pid, 'start': shift['start'], 'end': shift['end'],
@@ -840,15 +862,16 @@ def placement_effects(data, validation, shift_id, person_ids, options=None, *, b
                   else shift['participants'] + [added])
         trial_shifts = list(data['shifts'])
         trial_shifts[shift_idx] = {**shift, 'participants': people}
-        trial = {**data, 'shifts': trial_shifts,
-                 '_supervision_commitments': _trial_supervision_commitments(base_commitments, shift, pid, on, added),
-                 '_reuse_supervision_commitments': True}
+        # The dated facts stay fixed. Each view owns just its changed seats and commitments.
+        commitments = _trial_supervision_commitments(base_commitments, shift, pid, on, added)
+        trial = data.view(shifts=trial_shifts, _supervision_commitments=commitments, _reuse_supervision_commitments=True)
         if (data.get('_partial') or {}).get('assignment_only'):
             trial['_partial'] = {**data['_partial'], **edit_scope(data, [shift], [trial_shifts[shift_idx]], {pid})}
         moved_out = {}
         after = schedule_score(trial, evaluate(trial, session_cache=session_cache, trial_cache=trial_cache,
-                                               explain_findings=False), options, baseline=baseline, limit=0,
-                               _wish_outcomes=moved_out if has_wishes else None)
+                                               explain_findings=False, _placement_gap_keys=gap_keys),
+                               options, baseline=baseline, limit=0,
+                               _wish_outcomes=moved_out if has_wishes else None, _placement_weights=placement_weights)
         moved = moved_out if not has_wishes or moved_out else wish_outcomes(trial)
         out[pid] = {**(score_effect(base, after) if on else score_effect(after, base)),
                     'wishes': [{'text': wish_words(w, data), 'granted': (moved[w['id']][0] < granted[w['id']][0]) == on}

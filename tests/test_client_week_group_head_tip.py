@@ -334,3 +334,45 @@ console.log(JSON.stringify(seen));
 process.exit(0);
 """)
     assert got == {'pressed': [], 'rests': [], 'moves': ['F. Quinn']}
+
+
+def test_global_status_strip_visibility_change_suppresses_resting_hover(client_modules):
+    """When the shell status strip appears or hides and shifts the workspace under a resting pointer, a different row
+    sliding under the same coordinates must not open its hovercard until the pointer actually moves."""
+    strip_url = json.dumps((client_modules / 'status_strip.js').as_uri())
+    got = run_node(client_modules, f"""
+globalThis.window = Object.assign(new EventTarget(), {{setTimeout: (fn, ms) => setTimeout(fn, Math.min(ms ?? 0, 5)), clearTimeout,
+  innerHeight: 900, innerWidth: 1440, scrollY: 0, scrollX: 0, matchMedia: () => ({{matches: false, addEventListener() {{}}}})}});
+const dom = await import(DOM_URL);
+const {{globalStatusStrip}} = await import({strip_url});
+dom.enhanceTooltips();
+const strip = globalStatusStrip({{organisation: {{name: 'Org'}}, department: {{name: 'Dept'}}}}, 'UTC', () => {{}});
+const target = dom.el('strong', {{}}, 'Maria');
+const adjacent = dom.el('div', {{class: 'pg-name'}}, 'Staff 03');
+document.body.append(strip, target, adjacent);
+dom.hoverCard(target, () => [dom.el('strong', {{class: 'who-name'}}, 'Maria')], 0, {{cls: 'who-card'}});
+dom.hoverCard(adjacent, () => [dom.el('strong', {{}}, 'Staff 03')], 0);
+const send = (type, n, x, y, rel = null) => n.dispatchEvent(Object.assign(new Event(type, {{bubbles: true}}), {{pointerType: 'mouse', clientX: x, clientY: y, relatedTarget: rel}}));
+const wait = () => new Promise(r => setTimeout(r, 40)), cards = () => document.body.querySelectorAll('.hovercard').map(n => n.textContent);
+send('pointerover', target, 184, 369); send('pointermove', target, 184, 369); await wait();
+const beforeShift = cards();
+window.dispatchEvent(new CustomEvent('api-status', {{detail: {{status: 0, ux: 'network'}}}}));
+send('pointerout', target, 184, 369, adjacent); send('pointerover', adjacent, 184, 369, target); await wait();
+const afterShowShift = cards();
+send('pointerover', target, 184, 369); send('pointermove', target, 184, 336); await wait();
+const afterMoveToTarget = cards();
+window.dispatchEvent(new CustomEvent('api-status-clear'));
+send('pointerout', target, 184, 336, adjacent); send('pointerover', adjacent, 184, 336, target); await wait();
+const afterHideShift = cards();
+send('pointermove', target, 184, 300); await wait();
+const afterRealMove = cards();
+console.log(JSON.stringify({{beforeShift, afterShowShift, afterMoveToTarget, afterHideShift, afterRealMove}}));
+process.exit(0);
+""")
+    assert got == {
+        'beforeShift': ['Maria'],
+        'afterShowShift': [],
+        'afterMoveToTarget': ['Maria'],
+        'afterHideShift': [],
+        'afterRealMove': ['Maria'],
+    }

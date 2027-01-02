@@ -1,18 +1,18 @@
 import {relationshipForm,shiftForm} from './openers.js';
-import {LEGEND_ORDER,legendMark,markOrder,markTag,type Legend,phoneQuery,el,legend,icon,iconButton,withIcon,badge,popover,field,area,select,button,note,empty,sectionHead,table,formDialog,formInto,showDialog,confirmAction,notify,labelOf,formatDate,formatDay,formatTime,toLocal,plural,routineReason,bidi,type Choice,type Tone,hostLegend,PAGE_WHY} from './dom.js';
+import {LEGEND_ORDER,legendMark,markOrder,markTag,type Legend,phoneQuery,el,legend,icon,iconButton,withIcon,badge,popover,field,area,select,distinct,button,note,empty,sectionHead,table,formDialog,formInto,showDialog,confirmAction,notify,labelOf,formatDate,formatDay,formatTime,toLocal,plural,routineReason,bidi,type Choice,type Tone,hostLegend,PAGE_WHY} from './dom.js';
 import {LEVEL_WORDS} from './issue_marker.js';
 import {fullNameOf} from './person_label.js';
 import {get} from './api.js';
-import {calendarPeriod,filterShifts,touchesAnyDay,isWeekend,isClosed,absentFrom,awayOn,usualAbsenceWords,coverageProjection,coverageText,ownDutyCoverage,staffingTally,staffingWords,type StaffingTally,type PlanRange,findingsNow,coverageNow,coverageIndex,outOfDate,checkWords,waitsForCheck,coverageRowsOf,hasCheck,paperCounts} from './planner_logic.js';
+import {calendarPeriod,filterShifts,touchesAnyDay,isWeekend,isClosed,absentFrom,awayOn,usualAbsenceWords,coverageProjection,coverageText,ownDutyCoverage,staffingTally,staffingWords,waitingWords,type StaffingTally,type PlanRange,findingsNow,coverageNow,coverageIndex,outOfDate,checkWords,waitsForCheck,coverageRowsOf,hasCheck,paperCounts} from './planner_logic.js';
 import {scheduleFacts,type Trouble} from './schedule_facts.js';
 import {checkNow,checkShown,draftImpact} from './draft_impact.js';
 import {type Context} from './forms.js';
 import {supervisorChoice,supervisorReads,unsupervised,type MatchesSeat} from './supervisor_options.js';
 import {selectSearch} from './picker.js';
 import type {Row,WorkspaceData} from './types.js';
-import {ABSENT_WORD,type Command,type PlannerViewDefinition} from './generated.js';
+import {ABSENT_WORD,SESSION_STATE_LABELS,type Command,type PlannerViewDefinition} from './generated.js';
 import {personPill} from './person_pill.js';
-import {plannerPanels,weekGrid,patchWeekGrid,dayAgenda,sessionItems,showPairs,teamLayout,drawnPeople,periodNav,periodTitle,coverOf,openPlaces,type WeekHooks,markWeekend,uncountedNote,waitMark} from './planner_week.js';
+import {plannerPanels,weekGrid,patchWeekGrid,dayAgenda,sessionItems,showPairs,teamLayout,drawnPeople,periodNav,periodTitle,coverOf,openPlaces,type WeekHooks,markWeekend,uncountedNote,lockMark,waitMark} from './planner_week.js';
 import {dataTable,type Column} from './table_view.js';
 import {workbenchOn} from './wb_switch.js';
 import {weekLayoutNow,weekView,dutyColour} from './week_state.js';
@@ -94,16 +94,25 @@ export function moveTargetOptions(ctx:Context,data:WorkspaceData,assignmentId:st
   if(source.locked||isClosed(source))return {source,seat,choices:[]};
   const cover=coverOf(data),zone=ctx.me.organisation.timezone;
   const locations=new Map((ctx.catalogues.locations||[]).map(l=>[l.id,l]));
+  const dayByIso=new Map<string,string>(),timeByIso=new Map<string,string>();
+  const dayOf=(iso:string)=>{let d=dayByIso.get(iso);if(d===undefined){d=formatDay(iso,zone);dayByIso.set(iso,d);}return d;};
+  const timeOf=(iso:string)=>{let t=timeByIso.get(iso);if(t===undefined){t=formatTime(iso,zone);timeByIso.set(iso,t);}return t;};
   const choices=data.shifts
     .filter(s=>isMoveTargetEligible(data,cover,source,seat,s))
-    .sort((a,b)=>String(a.start).localeCompare(String(b.start))||String(a.id).localeCompare(String(b.id)))
+    .sort((a,b)=>{
+      const as=String(a.start),bs=String(b.start);
+      if(as!==bs)return as<bs?-1:1;
+      const ai=String(a.id),bi=String(b.id);
+      return ai<bi?-1:ai>bi?1:0;
+    })
     .map(s=>{
       const place=labelOf(locations.get(s.location_id));
       const open=openForMove(data,cover,s);
+      const day=dayOf(s.start);
       return {
         value:String(s.id),
-        label:`${formatDay(s.start,zone)} · ${formatTime(s.start,zone)}–${formatTime(s.end,zone)} · ${s.type_snapshot.name}${place?' · '+place:''}`,
-        group:formatDay(s.start,zone),
+        label:`${day} · ${timeOf(s.start)}–${timeOf(s.end)} · ${s.type_snapshot.name}${place?' · '+place:''}`,
+        group:day,
         hint:open>0?plural(open,'open place'):undefined,
       };
     });
@@ -124,10 +133,45 @@ export function moveAssignmentDialog(ctx:Context,data:WorkspaceData,assignmentId
   if(targetShiftId&&!choices.some(c=>c.value===targetShiftId)){
     notify('This session no longer has an available place.','warning');return;
   }
-  showDialog(`Move ${personName}`,'',(body,close,tryClose,onClose)=>formInto(body,close,tryClose,form=>{
+  showDialog(['Move ',bidi(personName)],'',(body,close,tryClose,onClose)=>formInto(body,close,tryClose,form=>{
     const from=el('div',{class:'field span-2'},el('span',{class:'field-label'},'From'),el('strong',{},...fromLine));
-    const target=select('Move to session',choices,targetShiftId);
+    const deferTargets=choices.length>80&&typeof window!=='undefined'&&typeof requestAnimationFrame==='function';
+    const distinctChoices=deferTargets?distinct(choices):choices;
+    const initialChoices=deferTargets?(targetShiftId?distinctChoices.filter(c=>c.value===targetShiftId):[]):choices;
+    const target=select('Move to session',initialChoices,targetShiftId,true,'Not specified',!deferTargets);
     target.wrap.classList.add('span-2');
+    if(deferTargets){
+      let populated=false,frame=0,timer=0;
+      const events=['mousedown','touchstart','click','keydown'] as const;
+      const detach=()=>{
+        if(frame){cancelAnimationFrame(frame);frame=0;}
+        if(timer){clearTimeout(timer);timer=0;}
+        for(const type of events)window.removeEventListener(type,beforeOpen,true);
+      };
+      const populate=()=>{
+        if(populated)return;
+        populated=true;
+        detach();
+        if(!target.input.isConnected)return;
+        const current=target.input.value,nodes:Node[]=[];
+        if(!current&&!distinctChoices.some(c=>c.value===''))nodes.push(el('option',{value:'',disabled:true,hidden:true,selected:true},'Choose…'));
+        const groups=new Map<string,HTMLElement>();
+        for(const c of distinctChoices){
+          const placed=c.group&&c.groupOrder!==undefined;
+          const option=el('option',{value:c.value,selected:c.value===current,disabled:!!c.disabled,...(c.hint?{'data-hint':c.hint}:{}),...(c.divider?{'data-divider':''}:{}),
+            ...(placed?{'data-group':c.group!,'data-group-order':String(c.groupOrder)}:{})},c.label);
+          if(!c.group||placed){nodes.push(option);continue;}
+          let g=groups.get(c.group);if(!g){g=el('optgroup',{label:c.group});groups.set(c.group,g);nodes.push(g);}
+          g.append(option);
+        }
+        target.input.replaceChildren(...nodes);
+        target.input.value=current;
+      };
+      const beforeOpen=(e:Event)=>{const n=e.target;if(n===target.input||(n instanceof Node&&target.wrap.contains(n)))populate();};
+      for(const type of events)window.addEventListener(type,beforeOpen,true);
+      frame=requestAnimationFrame(()=>{frame=0;timer=window.setTimeout(populate,0);});
+      onClose(()=>{populated=true;detach();});
+    }
     const reason=area('Change reason','',2);reason.input.maxLength=500;
     const named=select('Named supervisor',[],'',true,'Choose…',false);
     let destination=target.input.value;
@@ -357,18 +401,26 @@ export function scheduleView(ctx:Context,target:HTMLElement,data:WorkspaceData,f
     const absentOf=(s:Row)=>absentFrom(s,data.workspace.status,findingsOf.get(s.id)||[]);
     // An error counts for every session it names, also for those it only shares (a handover, a quota): none of them is "Covered".
     const failed=(s:Row)=>(findingsOf.get(s.id)||[]).some(f=>f.severity==='error');
-    const facts=scheduleFacts(data,zone);
+    const facts=week.checks===false?null:scheduleFacts(data,zone);
     const current=!!v&&week.fresh!==false&&!(old.size&&weekView.forPrint),coverRows=(s:Row)=>coverageRowsOf(data.workspace,s.id);
     const coverage=(s:Row)=>coverageProjection(coverRows(s),findingsOf.get(s.id)||[],current&&!old.has(String(s.id)));
     const found=(s:Row)=>s.cancelled?'Closed':sessionNow(s,absentOf(s))||(week.checks===false?ownDutyCoverage(coverRows(s),current):!v?'Unknown':(c=>old.has(String(s.id))&&!failed(s)?c.headcount?coverageText(c):'':failed(s)&&!c.headcount&&!c.qualification?LEVEL_WORDS.must:coverageText(c))(coverage(s)));
     // Changed since the check: said beside whatever is known without it, so the row never looks fine.
     const waits=(s:Row)=>old.has(String(s.id))&&!s.cancelled&&week.checks!==false?checkWords(data.workspace):'',status=(s:Row)=>[found(s),waits(s)].filter(Boolean).join(WAITS);
     // One state is named, the worst; what else is wrong with the session is counted after it. A gap counts once: the open
-    // place an absence leaves is that absence, named or counted, and one a missing skill leaves is that gap; places open
-    // beyond who is away are one more.
-    const tells=(said:string,t:Trouble,away:number)=>t.kind==='away'?said.startsWith('Absent'):t.kind==='clash'?said==='Double-booked':t.kind==='open'?t.count<=away||said.includes('gap'):t.kind==='rule'?t.gap===true&&said.includes('gap'):said.includes('qualification gap')&&!(t.kind==='supervisor'&&t.pairing);
-    const state=(s:Row)=>{const said=found(s),n=week.checks===false?0:facts.of(s).troubles.filter(t=>!tells(said,t,facts.of(s).away.size)).length-Number(said===LEVEL_WORDS.must);return [said,n>0?`${n} more`:'',waits(s)].filter(Boolean).join(WAITS);};
-    const toneOf=(said:string):Tone|''=>{const [state]=said.split(WAITS);return state==='Closed'||state==='Unknown'?'':state==='Double-booked'||state.startsWith('Mandatory qualification')||state===LEVEL_WORDS.must?'err':state==='Covered'?'ok':state.startsWith('Mandatory headcount')||state.startsWith('Advisory')||state.startsWith('Absent')||/^\d+ places? open$/.test(state)?'warn':'';};
+    // place an absence leaves is that absence, named or counted, and one a missing skill or supervisor leaves is that gap;
+    // places open beyond those are one more. Two people away or double-booked carry their count in the lead word.
+    const tells=(said:string,t:Trouble,away:number,qualOpen:number)=>t.kind==='away'?said.startsWith('Absent'):t.kind==='clash'?said==='Double-booked':t.kind==='open'?t.count<=away+qualOpen||said.includes('gap'):t.kind==='rule'?t.gap===true&&said.includes('gap'):said.includes('qualification gap')&&!(t.kind==='supervisor'&&t.pairing);
+    const state=(s:Row)=>{
+      const f=facts?.of(s);
+      if(!f?.troubles.length)return status(s);
+      const said=found(s),tr=f.troubles,away=f.away.size;
+      const hasQual=tr.some(t=>t.kind==='lead'||t.kind==='supervisor'||t.kind==='rule'&&t.gap===true),qualOpen=hasQual?coverage(s).qualification:0;
+      const clashes=tr.filter(t=>t.kind==='clash').length;
+      const lead=said===SESSION_STATE_LABELS.double_booked&&clashes>1?`${clashes} double-booked`:said===SESSION_STATE_LABELS.absent&&away>1?`${away} absent · needs cover`:said;
+      const n=tr.filter(t=>!tells(said,t,away,qualOpen)).length-Number(said===LEVEL_WORDS.must);
+      return [lead,n>0?`${n} more`:'',waits(s)].filter(Boolean).join(WAITS);};
+    const toneOf=(said:string):Tone|''=>{const [state]=said.split(WAITS);return state==='Closed'||state==='Unknown'?'':state==='Double-booked'||/^\d+ double-booked$/.test(state)||state.startsWith('Mandatory qualification')||state===LEVEL_WORDS.must?'err':state==='Covered'?'ok':state.startsWith('Mandatory headcount')||state.startsWith('Advisory')||state.startsWith('Absent')||/^\d+ absent\b/.test(state)||/^\d+ places? open$/.test(state)?'warn':'';};
     // People, places and clinics by id, once per draw: every row's columns (text, facet, sort, cell) name them.
     const byId=(list:Row[]|undefined)=>new Map((list||[]).map(r=>[r.id,r]));
     const placesById=byId(ctx.catalogues.locations),servicesById=byId(ctx.catalogues.services),peopleById=byId(ctx.catalogues.people);
@@ -406,9 +458,9 @@ export function scheduleView(ctx:Context,target:HTMLElement,data:WorkspaceData,f
     const listFiltered=!!(filtered||filters.search||filters.location_id||filters.assignment_type_id||(filters.person_id&&!week?.mine)||weekView.onlyOpen||weekView.onlyIssues);
     const columns:Column<Row>[]=[
       {key:'when',label:'When',sort:s=>String(s.start),facet:s=>formatDate(s.start,zone),text:s=>formatDate(s.start,zone),cell:s=>el('div',{class:'swap-duty'},el('strong',{},formatDate(s.start,zone)),el('small',{class:'muted mono'},`${formatTime(s.start,zone)}–${formatTime(s.end,zone)}`))},
-      {key:'duty',label:'Duty',text:s=>s.type_snapshot.name,facet:s=>s.type_snapshot.name,cell:s=>el('span',{class:'lane-name'},hue(el('span',{class:`lane-dot duty-${dutyColour(s)}`,'aria-hidden':'true'}),s),el('span',{class:'truncate'},s.type_snapshot.name))},
-      {key:'place',label:'Place',text:place,facet:place,cell:place},
-      {key:'service',label:'Service',text:s=>services(s).join(' '),facet:services,cell:s=>services(s).join(', ')},
+      {key:'duty',label:'Duty',text:s=>s.type_snapshot.name,facet:s=>s.type_snapshot.name,cell:s=>el('span',{class:'lane-name'},hue(el('span',{class:`lane-dot duty-${dutyColour(s)}`,'aria-hidden':'true'}),s),el('span',{class:'truncate'},bidi(s.type_snapshot.name)))},
+      {key:'place',label:'Place',text:place,facet:place,cell:s=>place(s)?bidi(place(s)):''},
+      {key:'service',label:'Service',text:s=>services(s).join(' '),facet:services,cell:s=>{const list=services(s);return list.length?el('span',{},...list.flatMap((name,i)=>[i?', ':'',bidi(name)])):'';}},
       {key:'people',label:'People',text:s=>who(s).filter(Boolean).join(' '),sort:s=>s.participants.length,cell:s=>el('div',{},s.participants.length?pillList(pills(s),{label:['person','people'],shown:3,rest:{count:drawnPeople(s).hidden.length,open:()=>week?.details(s)},counts:pillCounts(s)}):el('span',{class:'muted'},'No one yet'),usualAbsenceWords(s)?el('small',{class:'muted'},usualAbsenceWords(s)):'',s.uncounted_people?uncountedNote(key,s.uncounted_people):'')},
       {key:'status',label:'Status',text:state,facet:status,cell:s=>s.locked?el('span',{class:'tag-row'},badge(state(s),toneOf(state(s))),badge('Locked')):badge(state(s),toneOf(state(s)))},
       ...(workbenchOn('schedule')?listNumbers(data,week.fresh):[]),
@@ -454,10 +506,13 @@ function coverageMatrix(ctx:Context,data:WorkspaceData,visible:Row[],period:Retu
   const rows=[...types.values()].sort((a,b)=>a.name.localeCompare(b.name)||a.sub.localeCompare(b.sub));
   const weekShifts=rows.flatMap(r=>r.shifts.filter(s=>period.days.includes(toLocal(s.start,zone).slice(0,10))));
   weekView.kept=weekShifts.map(s=>String(s.id));  // after its last filter: a cancelled session has no place in it
-  const totalCell=(items:Row[])=>{const t=count(items),gaps=items.filter(s=>gapIds.has(s.id)).length;
+  const totalCell=(items:Row[])=>{
+    if(!items.length)return el('td',{class:'cov-total'},'—');
+    const t=count(items),gaps=items.filter(s=>gapIds.has(s.id)).length,mark=t.old&&hooks.checks!==false?waitMark(data.workspace,key,t.old):null;
     // A short day or duty says its gap in words too, so it reads at a glance.
-    if(checked&&t.need&&(t.short||gaps))return el('td',{class:'cov-total'},el('span',{class:'short'},`${t.have}/${t.need}`),el('small',{class:'short'},t.open?`${t.open} open`:'Role gap'));
-    return el('td',{class:'cov-total'},!items.length?'—':checked&&t.need?el('span',{class:t.short||gaps?'short':t.over?'over':'ok'},staffed(items,t,gaps)):staffed(items,t,gaps));};
+    if(checked&&t.need&&(t.short||gaps))return el('td',{class:'cov-total'},el('span',{class:'short'},`${t.have}/${t.need}`),mark,el('small',{class:'short'},t.open?`${t.open} open`:'Role gap'));
+    const label=checked&&t.need?el('span',{class:t.short||gaps?'short':t.over?'over':t.old?'':'ok'},staffed(items,t,gaps)):staffed(items,t,gaps);
+    return el('td',{class:'cov-total'},label,mark);};
   const dayLabel=(day:string)=>new Intl.DateTimeFormat('en-GB',{weekday:'short',day:'numeric',timeZone:'UTC'}).format(new Date(day+'T12:00:00Z'));
   const strip=periodNav(periodTitle(period,zone),period.unit,period,onPage,
     checked?'People assigned against people required, per duty and day. Select a short cell to see who can fill it.':'Sessions per duty and day. Run a rota check to see places filled against places needed.');
@@ -469,7 +524,7 @@ function coverageMatrix(ctx:Context,data:WorkspaceData,visible:Row[],period:Retu
   rows.forEach((row,i)=>{
     // The duty's name once, on its first row; the rows after it read only their time and place (still named to a reader).
     const again=i>0&&rows[i-1].name===row.name;
-    const tr=el('tr',{class:again?'cov-again':''},tag(el('th',{scope:'row',title:`${row.name} · ${row.sub}`},el('span',{class:again?'cov-name sr-only':'cov-name'},key.mark(el('span',{class:`lane-dot duty-${row.colour}`,'aria-hidden':'true'}),'t:'+row.shifts[0].assignment_type_id,'duty-'+row.colour,row.name,LEGEND_ORDER.day+(i+1)/1000),el('span',{class:'clamp-2'},row.name)),el('small',{class:'cov-sub clamp-2'},row.sub)),{kind:'row',type:row.shifts[0].assignment_type_id,location:row.shifts[0].location_id,label:row.name,sub:row.sub,shifts:row.shifts.map(s=>s.id)},{pin:true}));
+    const tr=el('tr',{class:again?'cov-again':''},tag(el('th',{scope:'row',title:`${row.name} · ${row.sub}`},el('span',{class:again?'cov-name sr-only':'cov-name'},key.mark(el('span',{class:`lane-dot duty-${row.colour}`,'aria-hidden':'true'}),'t:'+row.shifts[0].assignment_type_id,'duty-'+row.colour,row.name,LEGEND_ORDER.day+(i+1)/1000),el('span',{class:'clamp-2'},bidi(row.name))),el('small',{class:'cov-sub clamp-2'},bidi(row.sub))),{kind:'row',type:row.shifts[0].assignment_type_id,location:row.shifts[0].location_id,label:row.name,sub:row.sub,shifts:row.shifts.map(s=>s.id)},{pin:true}));
     for(const day of period.days){
       const items=row.shifts.filter(s=>toLocal(s.start,zone).slice(0,10)===day),gaps=items.filter(s=>gapIds.has(s.id)).length,t=count(items);
       // Every place filled but still short: a missing team lead, skill or supervisor, never counted as an open place (TL-02).
@@ -485,7 +540,8 @@ function coverageMatrix(ctx:Context,data:WorkspaceData,visible:Row[],period:Retu
       // Somebody away or in two places comes before the gap, and never drops it.
       const lead=[gone.length?`${gone.reduce((n,x)=>n+x.count,0)} away`:'',booked?'Double-booked':'',says.lead].filter(Boolean).join(' · ');
       const shown=[lead,[filled,says.note,...awayWords].filter(Boolean).join(' · ')].filter(Boolean).join(' ');
-      const what=(checked&&t.need?staffingWords(t):checked&&!t.old?`${items.length-gaps} of ${items.length} sessions staffed`:plural(items.length,'session'))+(stateWords?` · ${stateWords}`:'')+(roleOnly?' · a team lead, skill or supervisor is missing':'');
+      const what=(checked&&t.need?staffingWords(t):checked&&!t.old?`${items.length-gaps} of ${items.length} sessions staffed`:`${plural(items.length,'session')}${t.old&&hooks.checks!==false?' · '+waitingWords(t.old,t.ended):''}`)+(stateWords?` · ${stateWords}`:'')+(roleOnly?' · a team lead, skill or supervisor is missing':'');
+      const locked=weekView.forPrint?0:items.filter(s=>s.locked&&!s.context).length,lockedWords=locked?locked>1?`${locked} locked`:'locked':'';
       const td=(n=>isWeekend(day)?markWeekend(key,n):n)(el('td',{class:isWeekend(day)?'weekend':''})),issue=items.some(s=>broken.has(s.id));
       // The cell is the drawn mark of its state and its issue (dom.ts legend `mark`).
       // A must fix in the cell (a broken rule or a double booking): the shared issue mark (D78) and its key entry.
@@ -497,8 +553,8 @@ function coverageMatrix(ctx:Context,data:WorkspaceData,visible:Row[],period:Retu
         return key.mark(n,says.kind==='role'?'short-role':says.kind,el('span',{class:'cov-key '+kind,'aria-hidden':'true'}),({role:'Role gap: needs a team lead, skill or supervisor',short:'Open: needs people',advisory:'Advisory gap',over:'Overfilled'})[says.kind]);};
       if(!items.length){td.append(state(el('span',{class:'cov-cell none','aria-label':`${row.name}, ${formatDate(day,zone)}: no sessions`},'—')));}
       else{
-        const cell=state(tag(el('button',{type:'button',class:'cov-cell '+kind+(issue?' issue':''),'data-session':items.map(s=>s.id).join(' '),'data-person':items.flatMap(s=>(s.participants as Row[]).map(p=>p.person_id)).join(' '),'aria-label':`${row.name}, ${formatDate(day,zone)}: ${shown}, ${what}${issue?', must fix':''}${gaps&&fill?'. Select to fill.':''}`,'data-tip':what},
-          ...(lead?[el('strong',{},lead),' ']:says.kind==='covered'?[icon('check')]:[]),el('span',{},[filled,says.note,...awayWords].filter(Boolean).join(' · ')),issue?issueGlyph('error'):'',t.old?waitMark(data.workspace,key,t.old):''),{kind:'row',type:items[0].assignment_type_id,location:items[0].location_id,label:row.name,shifts:items.map(s=>s.id)},{own:true}));
+        const cell=state(tag(el('button',{type:'button',class:'cov-cell '+kind+(issue?' issue':''),'data-session':items.map(s=>s.id).join(' '),'data-person':items.flatMap(s=>(s.participants as Row[]).map(p=>p.person_id)).join(' '),'aria-label':`${row.name}, ${formatDate(day,zone)}: ${shown}, ${what}${lockedWords?`, ${lockedWords}`:''}${issue?', must fix':''}${gaps&&fill?'. Select to fill.':''}`,'data-tip':[what,lockedWords].filter(Boolean).join(' · ')},
+          ...(lead?[el('strong',{},lead),' ']:says.kind==='covered'?[icon('check')]:[]),el('span',{},[filled,says.note,...awayWords].filter(Boolean).join(' · ')),issue?issueGlyph('error'):'',locked?lockMark(key,locked):'',t.old?waitMark(data.workspace,key,t.old):''),{kind:'row',type:items[0].assignment_type_id,location:items[0].location_id,label:row.name,shifts:items.map(s=>s.id)},{own:true}));
         const open=items.filter(s=>gapIds.has(s.id));
         cell.addEventListener('click',()=>{if(open.length===1&&fill){fill(open[0]);return;}popover(cell,(panel,close)=>{panel.classList.add('cov-popover');panel.append(el('div',{class:'popover-head'},el('strong',{},row.name),el('small',{},formatDate(day,zone)+' · '+what)),
           ...(fill&&open.length?[el('div',{class:'cov-fill'},...open.map(s=>button(`Fill ${formatTime(s.start,zone)}–${formatTime(s.end,zone)} · ${labelOf(ctx.catalogues.locations.find(l=>l.id===s.location_id))}`,()=>{close();fill(s);},'primary small')))]:[]),

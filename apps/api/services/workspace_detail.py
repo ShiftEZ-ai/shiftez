@@ -9,6 +9,7 @@ from apps.api.snapshots import (fingerprints, full_shifts, project_draft_type_la
                                 shift_records, shift_select_columns)
 from packages.domain.time import aware
 from .common import local_date_span, neutral_rota_name, visible_rota_name
+from .duty_types import visible_shifts
 from .former_staff import published_check
 from . import approved_rules, reviews
 from .planning import allowed_actions, edit_availability
@@ -85,11 +86,13 @@ def approval_reply(db, actor, result, *, current_fingerprint=None):
 def compact(db, actor, workspace, *, current=None, review_progress=None, etag_meta=None):
     from apps.api.snapshots import _baseline_hint
     from apps.api.workspace_baselines import attach as attach_baseline, baseline_rows, latest as latest_baseline
-    from .published_changes import older_problems_stop
+    from .published_changes import published_change_settings_for
     from .rota_summary import current_check_from_stored, live_amendment, summary_check
     if live_amendment(workspace):
         current, validation, _, _ = summary_check(db, workspace, include_shifts=False, current_fingerprint=current)
-        check = check_projection(workspace, validation, stops=older_problems_stop(workspace))
+        pc_settings = published_change_settings_for(workspace, db)
+        check = check_projection(workspace, validation, stops=pc_settings['older_problems_stop'],
+                                 absence_uncovered=pc_settings['absence_can_publish_uncovered'])
     else:
         check = stored_checks(db, [workspace])[workspace.id]
     if review_progress is None:
@@ -97,7 +100,8 @@ def compact(db, actor, workspace, *, current=None, review_progress=None, etag_me
         if current is None:
             current = review_inputs.get(workspace.id) or fingerprints(
                 db, [workspace], checks={workspace.id: check}, reload=False)[workspace.id]
-        review_progress = reviews.viewer_progress(db, actor, workspace, stale_inputs=workspace.id in outdated)
+        review_progress = reviews.viewer_progress(db, actor, workspace, stale_inputs=workspace.id in outdated,
+                                                  include_warning=True)
     elif current is None:
         current = fingerprints(db, [workspace], checks={workspace.id: check}, reload=False)[workspace.id]
     org = db.get(m.Organisation, actor.organisation_id)
@@ -165,7 +169,7 @@ def compact(db, actor, workspace, *, current=None, review_progress=None, etag_me
         from packages.domain.coverage import counted_sessions
         validation = {**validation, 'counted_shift_ids': counted_sessions(check, org.input_revision, org.availability_revision)}
     rota_name = (visible_rota_name(db, actor, workspace.id, workspace.name)
-                 if has_swaps else neutral_rota_name(workspace.name))
+                 if has_swaps else neutral_rota_name(db, workspace))
     delete_refused = ((workspace.archived_at is not None)
                       if baseline is not None and baseline.department_id == workspace.department_id else None)
     metadata.update(name=rota_name,
@@ -242,6 +246,7 @@ def _labelled(db, actor, workspace, rows, query, timezone):
         planner_effects({'workspace': {'starts_on': workspace.starts_on, 'ends_on': workspace.ends_on},
                          'wishes': rota_wishes, 'shifts': items}, timezone, outcomes=False)
     start, end = query.start.isoformat(), query.end.isoformat()
+    items = visible_shifts(actor, items)
     return items, [{k: v for k, v in row.items() if k != 'outcome_reasons'} for row in rota_wishes
                    if row['first_day'] < end and row['last_day'] >= start]
 

@@ -42,7 +42,7 @@ from .date_sets import data as date_set_data
 from .people import attach_rotation_mentors, period_records, period_sources
 from .schedule import (any_archived, as_worked, counted_publications, current_publications, in_force_snapshot, know_archived,
                        worked_days, zone_of)
-from apps.api.services.common import neutral_rota_name, rota_names
+from apps.api.services.common import neutral_rota_name, neutral_rota_names, rota_names
 
 ALL_ROLES = ("coordinator", "approver", "admin")
 READERS = s.PERMISSIONS["fairness.read_team"]  # read-only: programme leads are department-wide, as on the planner
@@ -142,11 +142,15 @@ def _dashboard_inputs(db, actor, workspace_id, *, with_publications=False, with_
         # Automatic checks replace the score without advancing either revision.
         # Published rotas cannot be rechecked and share the unnamed planner body.
         if planner_goals and workspace.status in UNPUBLISHED_ROTA_STATES:
-            from apps.api.snapshots import context_draft_hint, remember_baseline_hint
+            from apps.api.snapshots import checked_context_hint, context_draft_hint, remember_baseline_hint
             baseline = remember_baseline_hint(db, workspace, revisions.baseline_id, revisions.payload_hash)
-            # The earlier draft this rota is planned from decides, with its own duties, whether the check is current.
-            target = (*target, revisions.validation_stamp or check_stamp(db, workspace), *baseline,
-                      *context_draft_hint(db, workspace).values())
+            hint = context_draft_hint(db, workspace)
+            context = hint.get('context_draft', {})
+            if context.get('history') or context.get('unresolved_before'):
+                # Balance shows the saved score. An edit outside its quota windows leaves that score current.
+                dirty = db.scalar(select(W.validation['input_manifest']['dirty_hint']).where(W.id == workspace.id))
+                hint = checked_context_hint(hint, dirty)
+            target = (*target, revisions.validation_stamp or check_stamp(db, workspace), *baseline, *hint.values())
     else:
         workspace = None
         revisions = db.execute(query).one()
@@ -505,12 +509,20 @@ def publication_facts(db, department_id, keys, start, end, people, snapshots=Non
     for publication_id, snapshot in (snapshots if snapshots is not None else published_snapshots(db, department_id, start, end)):
         zone = snapshot.get('timezone') or data['organisation']['timezone']
         # Match old duties against their publication's frozen place ancestry, with publication-local caches.
-        context = (prepared_context if prepared_context is not None else
-                   {**data, **published_places(data, issued_places(snapshot)),
-                    '_policy_applies_cache': {}, '_scope_interval_cache': {}, '_bucket_keys_cache': {}}) if policy is not None else data
-        closure_policies = active_absence_closure_policies(context if context is not None else snapshot)
+        if policy is not None:
+            context = (prepared_context if prepared_context is not None else
+                       {**data, **published_places(data, issued_places(snapshot)),
+                        '_policy_applies_cache': {}, '_scope_interval_cache': {}, '_bucket_keys_cache': {}})
+        elif data is not None:
+            context = data
+        elif db is not None and any(inactive(shift) for shift in snapshot.get('shifts') or ()):
+            from apps.api.snapshots import publication_closure_context
+            context = publication_closure_context(db, db.get(m.Publication, publication_id), snapshot)
+        else:
+            context = snapshot
+        closure_policies = active_absence_closure_policies(context)
         counted = [shift for shift in snapshot['shifts'] if counts_in_workload_targets(
-            context if context is not None else snapshot, shift, policies=closure_policies)]
+            context, shift, policies=closure_policies)]
         shared_leads = lead_turn_pairs(snapshot, counted) if metric == 'lead_turns' else None
         for shift in counted:
             if (policy is None or not policy.get('_balance_sources')) and not f.counts(rule, shift):
@@ -631,7 +643,7 @@ def history(db, data, policies, alternations=None):
 
     prepare_history_window(db, data)
     data = {**data, '_line_index_cache': {}, '_person_dates_cache': {}, '_person_rows': index_person_rows(data),
-            '_fair_share_eligibility': {}}
+            '_fair_share_eligibility': {}, '_eligibility_rule_cache': {}}
     department = data['workspace']['department_id']
     groups = f.goal_groups(data, policies, ranked=None)
     goals = {f.goal_identity(p): p for group in groups for p in group}
@@ -681,7 +693,7 @@ def history(db, data, policies, alternations=None):
             **published_places(data, issued_places(snapshot)),
             'organisation': {**data['organisation'], 'timezone': snapshot.get('timezone') or data['organisation']['timezone']},
             '_line_index_cache': {}, '_person_dates_cache': {}, '_policy_applies_cache': {},
-            '_scope_interval_cache': {}, '_bucket_keys_cache': {}, '_fair_share_eligibility': {},
+            '_scope_interval_cache': {}, '_bucket_keys_cache': {}, '_fair_share_eligibility': {}, '_eligibility_rule_cache': {},
             '_policy_applies_people': True}
         context['_person_rows'] = index_person_rows(context)
         context['_fair_share_history_shifts'] = snapshot['shifts']
@@ -1197,7 +1209,7 @@ def _goals_uncached(db, actor, workspace, who, first, last):
     # from the facts already loaded. The number only: never why a day is missing.
     here = {pid: len(f.member_days(data, pid, *f.rota_dates(data)))
             for pid in {r['person_id'] for report in result for r in report['people']}} if planner else {}
-    return {'workspace': {'id': workspace.id, 'name': neutral_rota_name(workspace.name), 'status': workspace.status,
+    return {'workspace': {'id': workspace.id, 'name': neutral_rota_name(db, workspace), 'status': workspace.status,
                           'starts_on': workspace.starts_on.isoformat(), 'ends_on': workspace.ends_on.isoformat()},
             'goals': result if planner else personal_goals(result, actor.person_id),
             'rota_days_available': here,
@@ -1322,13 +1334,14 @@ def score_trend(db, department_id, first, last):
     P, W = m.Publication, m.Workspace
     rows = db.execute(current_publications(db, [department_id], as_query=True)
                       .with_only_columns(P.id, P.workspace_id, W.name, P.sequence, P.starts_on, P.ends_on, P.validation)
-                      .where(P.starts_on >= first, P.starts_on < last))
+                      .where(P.starts_on >= first, P.starts_on < last)).all()
+    labels = neutral_rota_names(db, {wid: name for _, wid, name, *_ in rows})
     result = []
     for pid, wid, name, seq, a, b, validation in rows:
         score = (normalized_check(validation) or {}).get('score') or {}
         value = score.get('score')
         result.append({
-            'publication_id': pid, 'workspace_id': wid, 'name': neutral_rota_name(name), 'sequence': seq,
+            'publication_id': pid, 'workspace_id': wid, 'name': labels[wid], 'sequence': seq,
             'starts_on': a.isoformat(), 'ends_on': b.isoformat(), 'score': value,
             'publishable': score['publishable'] if value is not None else None,
             'components': {key: item['value'] for key, item in score['components'].items()} if value is not None else {},
@@ -1764,9 +1777,14 @@ def sessions(db, actor, person_id, other_person_id=None, metric='duties', pairin
                                              'outcome_reasons': outcome_reasons(actor, w.outcome_reasons)})
     elif goal is not None:
         from .schedule import in_force_snapshot
-        snapshots = [(pub.id, in_force_snapshot(db, pub))
-                     for pub in current_publications(db, [actor.department_id], workspace_ids=[workspace_id],
-                                                     defer_validation=True)]
+        archived_for_ws = worked_days(db, actor.department_id)
+        snapshots = [
+            (pub.id, in_force_snapshot(
+                db, as_worked(pub, date.fromisoformat(archived_for_ws[pub.id]['until']))
+                if pub.id in archived_for_ws else pub))
+            for pub in current_publications(db, [actor.department_id], workspace_ids=[workspace_id],
+                                            also=archived_for_ws, defer_validation=True)
+        ]
         for publication_id, _, _, day, amount in publication_facts(db, actor.department_id, f.keys_for(rule),
                 first, last, [person_id], snapshots=snapshots, policy=goal, data=goal_data):
             value[publication_id] += amount
@@ -1800,7 +1818,8 @@ def sessions(db, actor, person_id, other_person_id=None, metric='duties', pairin
     base = f.LEDGER_KEY.get(metric)
     publications, total, truncated = [], 0, False
     from .schedule import in_force_snapshot
-    archived = {} if metric in f.WISH_METRICS or goal is not None else worked_days(db, actor.department_id)
+    from apps.api.snapshots import publication_closure_context
+    archived = {} if metric in f.WISH_METRICS else worked_days(db, actor.department_id)
     counted = db.execute(select(P, WS.name).options(defer(P.validation))
                          .join(WS, WS.id == P.workspace_id).where(P.id.in_(list(value)))
                          .order_by(P.starts_on, P.sequence)).all()
@@ -1810,16 +1829,22 @@ def sessions(db, actor, person_id, other_person_id=None, metric='duties', pairin
         worked = as_worked(pub, date.fromisoformat(archived[pub.id]['until'])) if pub.id in archived else pub
         snap, rows = in_force_snapshot(db, worked), []
         zone = snap['timezone']
-        context = {**goal_data, **published_places(goal_data, issued_places(snap)),
-                   '_policy_applies_cache': {}, '_scope_interval_cache': {}, '_bucket_keys_cache': {}} if goal is not None else None
-        closure_policies = active_absence_closure_policies(context if context is not None else goal_data)
+        # The drill-down must use the same closure policy as the value ledger.
+        # For ordinary fairness metrics there is no goal context, so enrich
+        # the publication snapshot with its stored rules + organisation context.
+        fact_data = (
+            {**goal_data, **published_places(goal_data, issued_places(snap)),
+             '_policy_applies_cache': {}, '_scope_interval_cache': {}, '_bucket_keys_cache': {}}
+            if goal is not None else publication_closure_context(db, worked, snap)
+        )
+        closure_policies = active_absence_closure_policies(fact_data)
         for shift in snap['shifts'] if days[pub.id] else []:
-            if not counts_in_workload_targets(context if context is not None else goal_data, shift, policies=closure_policies) or not f.counts(rule, shift):
+            if not counts_in_workload_targets(fact_data, shift, policies=closure_policies) or not f.counts(rule, shift):
                 continue
             for p in f.metric_participants(metric, shift):
                 if p.get('person_id') != person_id or f.local_day(p['start'], zone) not in days[pub.id]:
                     continue
-                if goal is not None and not f.goal_applies(context, goal, person_id, shift, aware(p['start']), aware(p['end'])):
+                if goal is not None and not f.goal_applies(fact_data, goal, person_id, shift, aware(p['start']), aware(p['end'])):
                     continue
                 if metric == 'pair_exposure':
                     partners = ({q['person_id'] for q in shift['participants']} - {person_id} if pairing == 'present'

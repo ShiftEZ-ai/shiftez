@@ -2,12 +2,15 @@
 import base64
 import binascii
 from collections import Counter
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 import hmac
 import re
 from copy import deepcopy
 import json
 from datetime import date, datetime, timedelta, timezone
+from types import SimpleNamespace
 from typing import Literal
 from uuid import UUID
 from zoneinfo import ZoneInfo
@@ -18,6 +21,7 @@ from sqlalchemy.orm import aliased
 
 from apps.api import models as m
 from apps.api.auth import SESSION_EVENT_REASONS, can_read_rules, department_person
+from apps.api.request_context import get_request_context
 from apps.api.data_crypto import configured_data_key
 from apps.api.errors import require
 from apps.api.serialization import bulk_result_rows, json_array_rows, json_value, record, records_many
@@ -29,6 +33,7 @@ from packages.domain.time import aware
 AUDIT_CURSOR_OVERLAP_SECONDS = 60
 AUDIT_INPUT_CHANGES_PAGE_LIMIT = 100
 AUDIT_SIEM_LINE_MAX_BYTES = 64 * 1024
+_server_only_transport = ContextVar("server_only_audit_transport", default=False)
 _AUDIT_EXPORT_CURSOR_VERSION = "v1"
 _AUDIT_EXPORT_CURSOR_PURPOSE = b"audit-export-cursor:v1"
 FORMER_STAFF_MEMBER = "Former staff member"
@@ -213,8 +218,30 @@ SHARED_DECISION_STATES = {'approved', 'rejected', 'withdrawn'}
 _OVERTIME_WITHDRAWAL_FIELDS = {'withdrawn_from', 'withdrawn_facts', 'previous_decision_reason', 'previous_decided_at'}
 
 
+def _owns_revoked_session(identity_id):
+    """Legacy commands can lack an owner and sessions can be pruned. Every known owner must agree."""
+    event = m.AuditEvent
+    paired = aliased(m.AuditEvent)
+    owners = union_all(
+        select(event.detail['identity_id'].as_string().label('owner')).correlate(event),
+        select(m.Session.identity_id).where(
+            m.Session.department_id == event.department_id,
+            m.Session.id == event.target_id,
+        ).correlate(event),
+        select(paired.detail['identity_id'].as_string()).where(
+            paired.department_id == event.department_id,
+            paired.action == 'auth.session_revoke',
+            paired.correlation_id == event.correlation_id,
+            paired.target_id == event.target_id,
+        ).correlate(event),
+    ).subquery()
+    # MIN and MAX ignore absent IDs and both return NULL when no owner is known.
+    return select(and_(func.min(owners.c.owner) == identity_id,
+                       func.max(owners.c.owner) == identity_id)).scalar_subquery()
+
+
 def authentication_read_scope(actor):
-    """An operator without an admin or auditor role reads only its own sign-in activity. Support access reads no billing:
+    """An operator without an admin or auditor role reads only its own account activity. Support access reads no billing:
     not which plan was chosen or ended, no billing details, not that a payment arrived, and not that a plan's limit refused a change."""
     if actor.support_grant_id is not None:
         e = m.AuditEvent
@@ -227,7 +254,17 @@ def authentication_read_scope(actor):
         e = m.AuditEvent
         # Session events name their session's owner; a first sign-in's actor is the person signing in.
         owner = func.coalesce(e.detail['identity_id'].as_string(), e.actor_id)
-        return or_(e.action.not_in((*SESSION_EVENT_REASONS, 'account.first_sign_in')), owner == actor.identity_id)
+        auth_actions = (*SESSION_EVENT_REASONS, 'account.first_sign_in')
+        session_scope = or_(
+            ~e.action.in_((*auth_actions, 'session.revoke')),
+            and_(e.action == 'session.revoke', _owns_revoked_session(actor.identity_id)),
+            and_(e.action.in_(auth_actions), owner == actor.identity_id),
+        )
+        account_scope = or_(~e.action.in_(('account.invite_accepted', 'account.password_reset',
+                                           'account.password_change', 'account.reset_link',
+                                           'account.end_other_sessions', 'account.end_sessions')),
+                          e.actor_id == actor.identity_id)
+        return and_(session_scope, account_scope)
     return true()
 
 
@@ -396,7 +433,7 @@ def _linked_decision(event, receipt, target):
         event.c.detail['receipt_id'].as_string() == receipt.c.id)
 
 
-def _next_decision_revision(db, request, approved):
+def _next_decision_revision(db, request, approved, request_source):
     """Find the next executed decision, across ordinary receipts and bulk result aliases."""
     receipt = m.CommandReceipt.__table__.alias('later_decision_receipt')
     event = m.AuditEvent.__table__.alias('later_decision_event')
@@ -416,7 +453,18 @@ def _next_decision_revision(db, request, approved):
         or_(and_(bulk, aliases.c.value != 'single'), and_(receipt.c.command_kind.in_(('request.decide', 'request.decide_many')),
                                                         aliases.c.value == 'single')),
         executed, _request_state_matches(state, request), state['status'].as_string().in_(('approved', 'rejected')),
-        after > approved['revision'].as_integer()).correlate(request, approved.table).scalar_subquery()
+        after > approved['revision'].as_integer()).correlate(request_source, approved.table).scalar_subquery()
+
+
+def erasure_departments(person):
+    """Scope the already authorised leaver's records across their organisation."""
+    return select(m.Department.id).where(m.Department.organisation_id == person.organisation_id)
+
+
+def _decision_request(erased_subject):
+    # Only erasure follows copied wording into another planner's draft. Normal
+    # projections must still use the mapped request and its visibility criteria.
+    return m.RequestRecord if erased_subject is None else m.RequestRecord.__table__.c
 
 
 def shared_decision_evidence(db, *, lifecycle=False, erased_subject=None):
@@ -426,7 +474,8 @@ def shared_decision_evidence(db, *, lifecycle=False, erased_subject=None):
     approving = m.AuditEvent.__table__.alias('shared_approval_event')
     withdrawing = m.AuditEvent.__table__.alias('shared_withdrawal_event')
     subject = m.RequestRecord.__table__.alias('shared_withdrawal_subject')
-    request = m.RequestRecord
+    request = _decision_request(erased_subject)
+    request_source = m.RequestRecord if erased_subject is None else m.RequestRecord.__table__
     aliases, items = _bulk_arrays(db, receipt.c.result, 'shared_approval_items')
     replies = json_array_rows(db, items.c.value['results'], 'shared_approval_replies')
     source, approved, executed = _decision_states(db, receipt.join(aliases, true()).join(items, true()).join(replies, true()),
@@ -439,27 +488,28 @@ def shared_decision_evidence(db, *, lifecycle=False, erased_subject=None):
     aliases, items = _bulk_arrays(db, receipt.c.result, 'shared_withdrawal_items')
     replies = json_array_rows(db, items.c.value['results'], 'shared_withdrawal_replies')
     withdrawn = replies.c.value['record']
-    subject_scope = (true() if erased_subject is None else
-                     or_(request.person_id == erased_subject, subject.c.person_id == erased_subject))
+    subject_scope = (true() if erased_subject is None else and_(
+        request.department_id.in_(erasure_departments(erased_subject)),
+        or_(request.person_id == erased_subject.id, subject.c.person_id == erased_subject.id)))
     withdrawal = select(withdrawing.c.id).select_from(aliases.join(items, true()).join(replies, true())
         .join(subject, and_(subject.c.id == withdrawn['id'].as_string(), subject.c.department_id == receipt.c.department_id))
         .join(withdrawing, _linked_decision(withdrawing, receipt, subject.c.id))).where(
             _request_state_matches(withdrawn, subject.c), _withdrawal_transition(items.c.value, replies.c.value, true()),
             withdrawing.c.reason == outer.c.reason, withdrawing.c.id != approving.c.id, subject_scope,
             or_(subject.c.id != approved['id'].as_string(), withdrawn['revision'].as_integer() > revision)
-        ).correlate(receipt, outer, approving, approved.table, request).exists()
+        ).correlate(receipt, outer, approving, approved.table, request_source).exists()
     status = approved['status'].as_string()
     columns = [request.id.label('target_id'), revision.label('decision_revision'), outer.c.reason,
                receipt.c.id.label('receipt_id'), status.label('decision_status')]
     if lifecycle:
-        columns.append(_next_decision_revision(db, request, approved).label('next_decision_revision'))
-    return select(*columns).select_from(source, request).where(
+        columns.append(_next_decision_revision(db, request, approved, request_source).label('next_decision_revision'))
+    return select(*columns).select_from(source, request_source).where(
         receipt.c.command_kind == 'bulk.apply', receipt.c.department_id == request.department_id,
         executed, _request_state_matches(approved, request), status.in_(('approved', 'rejected')),
         approved['decision_reason'].as_string() == outer.c.reason, approving.c.reason == outer.c.reason,
         outer.c.reason.not_in((ABSENCE_WITHDRAWAL_REASON, REQUEST_WITHDRAWAL_REASON,
                               BULK_WITHDRAWAL_REASON, BULK_MIXED_WITHDRAWAL_REASON)),
-        withdrawal).correlate(request)
+        withdrawal).correlate(request_source)
 
 
 def shared_overtime_fact(db, fact, *, erased_subject=None):
@@ -475,7 +525,7 @@ def shared_overtime_fact(db, fact, *, erased_subject=None):
         origin.c.snapshot['request_id'].as_string() == fact.request_id,
         origin.c.snapshot['person_id'].as_string() == fact.person_id
     ).correlate(fact, receipt_id.element.table).exists()
-    request = m.RequestRecord
+    request = _decision_request(erased_subject)
     return and_(fact.kind == 'overtime_offer', fact.request_id.is_not(None),
         evidence.with_only_columns(literal(1), maintain_column_froms=True).where(
             request.id == fact.request_id, request.person_id == fact.person_id, request.department_id == fact.department_id,
@@ -488,7 +538,7 @@ def shared_decision_narratives(db, targets=None, *, erased_subject=None):
         return {}
     query = shared_decision_evidence(db, lifecycle=True, erased_subject=erased_subject)
     if targets is not None:
-        query = query.where(m.RequestRecord.id.in_(targets))
+        query = query.where(_decision_request(erased_subject).id.in_(targets))
     proof = {}
     for target, revision, wording, _, status, end in db.execute(query.distinct()):
         proof.setdefault(target, set()).add((revision, wording, end, status))
@@ -889,6 +939,12 @@ def bound_input_changes(events, *, limit=AUDIT_INPUT_CHANGES_PAGE_LIMIT):
     return events
 
 
+def public_event(event):
+    """Only non-sensitive envelope fields belong on the audit page and its detail view."""
+    return {**record(event), 'target_type': event.target_type, 'outcome': event.outcome,
+            'schema_version': event.schema_version}
+
+
 def folded(db, query, zone, limit, cursor=None, *, reason=None, actor=None):
     """Find consecutive islands in SQL, then hydrate only one representative per returned run."""
     e = m.AuditEvent
@@ -931,7 +987,7 @@ def folded(db, query, zone, limit, cursor=None, *, reason=None, actor=None):
     rows = list(db.execute(page.limit(limit + 1)))
     events = []
     for event, name, person_id, count, first, last, oldest_id, visible_reason in rows[:limit]:
-        events.append({**record(event), 'reason': visible_reason,
+        events.append({**public_event(event), 'reason': visible_reason,
             'kind': event.action.split('.', 1)[0], 'actor_display_name': name, 'actor_person_id': person_id,
             'count': count, 'first_at': aware(first).isoformat(), 'last_at': aware(last).isoformat(),
             'first_id': oldest_id, 'last_id': event.id,
@@ -1542,22 +1598,78 @@ def note_changes(db, changes):
     db.info['audit_changes'] = change_list(changes)
 
 
-def record_event(db, actor, action, *, reason, target_id=None, target_label=None, changes=None, detail=None,
-                 correlation_id=None):
-    """Record one audit event for a change made outside the command bus, in the caller's transaction.
+def _redacted_change_summary(rows):
+    """Return only changed field names for the durable envelope, never before/after values."""
+    return {"fields": [row["field"] for row in rows]} if rows else None
 
-    Register the action in packages/contracts/audit.py first: its wording, filter group and reach come from there.
-    `changes` is `{field: (before, after)}`; unchanged fields are left out. An event can never be edited or erased, so
-    `changes`, `target_label` and `detail` hold settings and record names, never a secret or private request text; name
-    a person by id (`target_id`, or `person_id` in `detail`) so that removing their details also hides them here.
+
+@contextmanager
+def server_only_audit():
+    """Exclude client metadata from all events in a credential change, including nested revocations."""
+    token = _server_only_transport.set(True)
+    try:
+        yield
+    finally:
+        _server_only_transport.reset(token)
+
+
+def support_attribution(actor):
+    """Authentication binds the support grant's requesting operator to the session identity."""
+    grant = getattr(actor, "support_grant_id", None)
+    return {"support_grant_id": grant, "impersonator_id": actor.identity_id if grant is not None else None}
+
+
+def _new_record_event(db, actor, action, *, reason, detail, target_id=None,
+                      correlation_id=None, target_type=None, outcome="success"):
+    """Build one audit event without adding it to the session.
+
+    The request context is the sole source for transport metadata. Envelope summaries intentionally contain field
+    names only. Legacy ``reason``, ``detail`` and ``correlation_id`` remain populated during expand/contract.
     """
     if action not in AUDIT_ACTION_CATALOGUE:
         raise ValueError(f"Register {action!r} in packages/contracts/audit.py before recording it")
+    if outcome not in {"success", "denied", "failure"}:
+        raise ValueError("Audit outcome must be success, denied, or failure")
+    context = get_request_context()
+    request_id = (context.request_id if context else None) or db.info.get("request_id")
+    if _server_only_transport.get():
+        # A valid trace header can itself be a credential. Only the server assigns the request ID.
+        trace_id = request_id
+        ip_address = user_agent = None
+    else:
+        trace_id = (context.trace_id if context else None) or db.info.get("trace_id")
+        ip_address = context.ip_address if context else db.info.get("ip_address")
+        user_agent = context.user_agent if context else db.info.get("user_agent")
+    legacy_correlation = correlation_id or db.info.get('correlation_id') or request_id or m.uid()
+    department_id = getattr(actor, "department_id", None)
+    organisation_id = getattr(actor, "organisation_id", None)
+    if organisation_id is None and department_id is not None:
+        # Audit enrichment must not flush an in-progress legacy writer just to recover its tenant id. The
+        # command transaction owns the eventual flush and may still be assembling related rows.
+        with db.no_autoflush:
+            department = db.get(m.Department, department_id)
+        organisation_id = department.organisation_id if department is not None else None
+    # Both direct changes and command details (including closures) use validated change_list rows.
+    change_rows = detail.get('changes')
+    return m.AuditEvent(
+        organisation_id=organisation_id, department_id=department_id,
+        actor_id=actor.identity_id, **support_attribution(actor), action=action,
+        target_type=target_type or (action.split(".", 1)[0] if target_id else None), target_id=target_id,
+        outcome=outcome, ip_address=ip_address, user_agent=user_agent,
+        request_id=request_id or legacy_correlation, trace_id=trace_id or legacy_correlation,
+        schema_version=1, before_summary=_redacted_change_summary(change_rows),
+        after_summary=_redacted_change_summary(change_rows), reason=reason, correlation_id=legacy_correlation,
+        detail=detail)
+
+
+def record_event(db, actor, action, *, reason, target_id=None, target_label=None, changes=None, detail=None,
+                 correlation_id=None, target_type=None, outcome="success"):
+    """Record one audit event for a change made outside the command bus, in the caller's transaction."""
     rows = change_list(changes or {})
-    event = m.AuditEvent(department_id=actor.department_id, actor_id=actor.identity_id, action=action,
-        target_id=target_id, reason=reason, correlation_id=correlation_id or db.info.get('correlation_id') or m.uid(),
-        detail={**(detail or {}), **({'target_label': target_label} if target_label else {}),
-                **({'changes': rows} if rows else {})})
+    evidence = {**(detail or {}), **({'target_label': target_label} if target_label else {}),
+                **({'changes': rows} if rows else {})}
+    event = _new_record_event(db, actor, action, reason=reason, target_id=target_id, detail=evidence,
+                              correlation_id=correlation_id, target_type=target_type, outcome=outcome)
     db.add(event)
     return event
 
@@ -1584,9 +1696,11 @@ def name_departments(db, actor, events):
 
 
 def command_event(db, kind, result, *, department_id, actor_id, target_id, reason, correlation_id, detail):
-    return m.AuditEvent(department_id=department_id, actor_id=actor_id, action=event_action(kind, result),
-        target_id=target_id, reason=reason, correlation_id=correlation_id,
-        detail={**subject_detail(db, kind, result, department_id=department_id), **detail})
+    actor = SimpleNamespace(department_id=department_id, identity_id=actor_id)
+    return _new_record_event(
+        db, actor, event_action(kind, result), reason=reason, target_id=target_id,
+        correlation_id=correlation_id, detail={**subject_detail(db, kind, result, department_id=department_id), **detail},
+    )
 
 
 def summary_match(db, actor, q):

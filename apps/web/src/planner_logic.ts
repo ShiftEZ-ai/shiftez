@@ -1,7 +1,8 @@
 /** Pure planner projection functions. Server records remain the only authority. */
 import {labelOf,toLocal,WEEKEND_DAYS} from './dom.js';
 import type {Row,Catalogues,PlannerSession,WorkspaceData} from './types.js';
-import {PLANNER_LAYER_DEFAULTS,type PlannerViewDefinition,type PlannerLayers,type WhyLeave} from './generated.js';
+import {ABSENT_WORD,PLANNER_LAYER_DEFAULTS,type PlannerViewDefinition,type PlannerLayers,type WhyLeave} from './generated.js';
+import {NC,OVER_KEY,UNCOUNTED,UNCOUNTED_KEY} from './marks.js';
 import {lastIncludedDate} from './date_picker.js';
 import {ABSENCE_CODES,assignedOn} from './terms.js';
 
@@ -119,7 +120,13 @@ export function filterShifts(shifts:PlannerSession[],catalogues:Catalogues,filte
 
 /** A session nobody works: closed by a coordinator (cancelled), or closed because every usual assignee of its recurring
  *  session is away for all of it (`closed`, derived by the server: packages/domain/recurrence.py series_state). */
-export const isClosed=(s:Row)=>!!(s.cancelled||s.closed);
+export const isClosed=(s:Row)=>!!(s.cancelled||s.closed||((s.capacity_absence as Row|undefined)?.closed_session));
+export type CapacityAbsenceState='closed_session'|'unavailable_staff'|'closed_person_capacity'|'unfilled_capacity';
+/** Server-computed capacity-slot state. The browser only projects the canonical result. */
+export const capacityAbsenceProjection=(s:Row):{state:CapacityAbsenceState;session_state:string;slots:Row[]}|null=>{
+  const p=s.capacity_absence as Row|undefined;
+  return p&&typeof p.state==='string'&&Array.isArray(p.slots)?p as unknown as {state:CapacityAbsenceState;session_state:string;slots:Row[]}:null;
+};
 export {ABSENCE_CODES,assignedOn};
 /** Live blocking conflicts belong to the duty. A supplemental leave read can confirm more about the viewer.
  *  When participants are present, ignore unassigned usual-team absence entries (those are shown separately via usualAbsenceWords). */
@@ -146,10 +153,7 @@ export function awayOn(s:Row,status:string,findings:readonly Row[],name:(id:stri
  *  beside the absences absentFrom reads; and how paper says it, without the reason: beside their name on a draft, as a number
  *  beside the count on published paper, which may hang on a wall. */
 export const NO_PLACE_CODES:ReadonlySet<string>=new Set(['NOT_ELIGIBLE','RESTRICTION']);
-/** Assigned and not there, beside a name on paper. */
-export const ABSENT_WORD='absent';
-export const UNCOUNTED='not counted',OVER_KEY='More people than needed: 5 for 2 places',
-  UNCOUNTED_KEY='On duty without filling a place',NC={kind:'mark',key:'nc',short:'NC',label:'Not counted: does not fill a place',colour:'slate',on:true,order:5} as const;
+export {ABSENT_WORD,NC,OVER_KEY,UNCOUNTED,UNCOUNTED_KEY};
 export type AwayPerson={person_id:string;code?:string;codes?:string[];fully_unavailable?:boolean;leave?:Pick<WhyLeave,'type'>|null};
 /** Why a usual person is away, as this reader may see it: "On rotation", the leave type the server disclosed
  *  (`leave`, as the department's leave display allows), or "Away". One wording for the rota and Close sessions.
@@ -244,7 +248,16 @@ function heldCheck(w:Checked):Held{
     const left=shared.filter(id=>!waits(id));return left.length||f.shift_id?[{...f,detail:{...f.detail,affected_shift_ids:left}}]:[];};
   const all=(v.findings||[]) as Row[],rows=(v.coverage||[]) as Row[];
   const is:Held={ended,old,findings:old.size&&!ended?all.flatMap(without):all,
-    coverage:old.size?rows.filter(r=>!waits(r.shift_id)||(ended?r.status==='gap'||placesOpen(r)>0:counted.has(String(r.shift_id))&&placesOpen(r)>0)):rows};
+    coverage:old.size?rows.flatMap(r=>{
+      if(!waits(r.shift_id))return [r];
+      if(ended){
+        if(placesOpen(r)>0)return [r];
+        // Keep the gap so a missing role still shows, without its old filled count (e.g. 3/3) in totals.
+        if(r.status==='gap')return [{...r,required:0,places_needed:0,places_filled:0,places_open:0,available_eligible:0}];
+        return [];
+      }
+      return counted.has(String(r.shift_id))&&placesOpen(r)>0?[r]:[];
+    }):rows};
   heldChecks.set(v,is);return is;}
 /** The sessions changed since the rota's last check, whose new check has not answered: they never look checked. Every
  *  layout, count, panel and file reads a check through this, `findingsNow` and `coverageNow` (or planner_week.ts coverOf),

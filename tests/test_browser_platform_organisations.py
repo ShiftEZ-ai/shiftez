@@ -1,9 +1,12 @@
 """Console › Organisations: the platform operator sets up, pauses and reactivates an organisation in the browser."""
 import re
+from uuid import uuid4
 
 import pytest
 from playwright.sync_api import expect
 
+from apps.api import models as m
+from apps.api.db import transaction
 from .test_accounts import PASSWORD
 from .test_browser import browser, expect_loaded, live_server, navigate, new_context, sign_in  # noqa: F401
 from .test_browser_accounts import users_file  # noqa: F401
@@ -19,12 +22,18 @@ def reason(page, text):
 
 
 def test_the_operator_sets_up_pauses_and_reactivates_an_organisation(users_file, browser, live_server, h):  # noqa: F811
+    with transaction(h.app.state.engine, write=True) as db:
+        assert db.get(m.Organisation, h.seed["organisation_id"]).timezone == "Etc/GMT-2"
+        db.add(m.InstallationSetting(setting_key="default_timezone", value="Pacific/Kiritimati", state="locked"))
     context, page = sign_in(browser, live_server, "operator")
     invited, visitor = new_context(browser), None
     try:
         navigate(page, ROUTE)
         page.get_by_role("button", name="New organisation", exact=True).click()
         form = page.get_by_role("dialog")
+        zone = form.get_by_label("Time zone", exact=True)
+        expect(zone).to_have_value("Pacific/Kiritimati")
+        expect(zone).to_be_disabled()
         form.get_by_label("Organisation name", exact=True).fill("Harbour Logistics (test)")
         form.get_by_label("First department", exact=True).fill("Night warehouse (test)")
         form.get_by_label("Administrator’s name", exact=True).fill("Avery Quill (test)")
@@ -55,13 +64,17 @@ def test_the_operator_sets_up_pauses_and_reactivates_an_organisation(users_file,
         expect(row).to_contain_text("Active")
         row.get_by_role("button", name="Harbour Logistics (test)", exact=True).click()
         panel = page.get_by_role("region", name=re.compile("Harbour Logistics"))
+        expect(panel.locator(".request-facts")).to_contain_text("Pacific/Kiritimati")
         expect(panel.get_by_role("button", name="Pause", exact=True)).to_be_visible()
         expect(panel.get_by_role("button", name="New invitation link")).to_have_count(0)  # the link was used
         panel.get_by_role("button", name="Pause", exact=True).click()
         reason(page, "Synthetic agreement ended")
         page.get_by_role("dialog").get_by_role("button", name="Pause", exact=True).click()
         expect(row).to_contain_text("Paused")
-        expect(panel.locator(".request-facts")).to_contain_text("Synthetic agreement ended")
+        facts = panel.locator(".request-facts")
+        expect(facts.get_by_text("Paused days", exact=True)).to_be_visible()
+        expect(facts.get_by_text("Reason", exact=True)).to_have_count(0)
+        expect(panel).not_to_contain_text("Synthetic agreement ended")
         shot(page, "platform-organisation-paused")
         visitor.reload()
         expect(visitor.get_by_text(re.compile("Access for your organisation is paused"))).to_be_visible()
@@ -71,11 +84,29 @@ def test_the_operator_sets_up_pauses_and_reactivates_an_organisation(users_file,
         page.get_by_role("dialog").get_by_role("button", name="Reactivate", exact=True).click()
         expect(row).to_contain_text("Active")
         expect(panel.locator(".history-list li")).to_have_count(3)
+        expect(panel).not_to_contain_text(re.compile("Synthetic agreement (ended|renewed)"))
         shot(page, "platform-organisation-panel")
         visitor.reload()
         expect(visitor.get_by_role("button", name=re.compile("^Account menu, .*Avery Quill"))).to_be_visible()
     finally:
         invited.close()
+        context.close()
+
+
+def test_new_organisation_form_allows_an_explicit_zone_with_no_installation_default(browser, live_server, monkeypatch):
+    monkeypatch.delenv("ROTA_DEFAULT_TIMEZONE", raising=False)
+    context, page = sign_in(browser, live_server, "operator")
+    try:
+        navigate(page, ROUTE)
+        page.get_by_role("button", name="New organisation", exact=True).click()
+        zone = page.get_by_role("dialog").get_by_label("Time zone", exact=True)
+        expect(zone).to_have_value("UTC")
+        zone.click()
+        picker = page.locator(".picker")
+        picker.get_by_role("combobox").fill("tokyo")
+        picker.get_by_role("option", name="Asia/Tokyo").click()
+        expect(zone).to_have_value("Asia/Tokyo")
+    finally:
         context.close()
 
 
@@ -91,6 +122,7 @@ def test_the_operator_adds_a_test_department_to_their_own_organisation(browser, 
         expect(panel.get_by_role("button", name="Pause", exact=True)).to_have_count(0)
         panel.get_by_role("button", name="New department", exact=True).click()
         form = page.get_by_role("dialog")
+        expect(form.get_by_label("Time zone", exact=True)).to_have_count(0)
         form.get_by_label("Department name", exact=True).fill("Second ward (test)")
         form.get_by_role("combobox", name="First administrator", exact=True).select_option(value=h.seed["identities"]["admin"])
         reason(page, "Synthetic second department")
@@ -108,5 +140,30 @@ def test_an_administrator_has_no_console(browser, live_server):  # noqa: F811
         expect(page.get_by_role("link", name="Console", exact=True)).to_have_count(0)
         page.evaluate("location.hash='console'")
         expect(page.get_by_text("Restricted page")).to_be_visible()
+    finally:
+        context.close()
+
+
+def test_the_organisation_console_follows_cursor_pages(browser, live_server):
+    context, page = sign_in(browser, live_server, "operator")
+    requests = []
+    try:
+        def organisations(route):
+            query = route.request.url.split("?", 1)[1] if "?" in route.request.url else ""
+            requests.append(query)
+            start = 50 if "cursor=next" in query else 0
+            rows = [{"id": str(uuid4()), "name": f"Synthetic organisation {n}", "timezone": "UTC", "week_start": 0,
+                     "created_at": "2026-01-01T00:00:00Z", "paused_at": None, "paused_reason": None,
+                     "departments": 1, "sign_ins": 1, "last_sign_in_at": None, "own": False, "first_admin": None}
+                    for n in range(start + 1, min(start + 50, 51) + 1)]
+            route.fulfill(json={"organisations": rows, "total": 51, "next_cursor": "next" if start == 0 else None})
+
+        page.route(re.compile(r"/api/platform/organisations(?:\?.*)?$"), organisations)
+        navigate(page, ROUTE)
+        assert len(requests) == 2 and "cursor=next" in requests[1]
+        # During a rolling upgrade the old list is still readable, but cannot supply creation defaults.
+        expect(page.get_by_role("button", name="New organisation", exact=True)).to_be_disabled()
+        page.get_by_role("button", name="Next page", exact=True).click()
+        expect(page.get_by_role("row").filter(has_text="Synthetic organisation 51")).to_be_visible()
     finally:
         context.close()

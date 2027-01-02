@@ -122,6 +122,7 @@ const windowWords=(rule:Row)=>rule.window==='rolling'?runWords(Number(rule.windo
 /** A quota's period: "each week", "each month", "every 14 days", "in any 7 calendar days", "over the whole period". */
 export function quotaPeriod(rule:Row):string{
   const days=Number(rule.window_days);
+  if(rule.window_alignment==='date_set_occurrence')return 'per date-set occurrence';
   if(rule.window_alignment==='calendar_week')return 'each week';
   if(rule.window_alignment==='calendar_month')return 'each month';
   if(!rule.window_days)return 'over the whole period';
@@ -316,11 +317,15 @@ export function ruleSentence(rule:Row,definition:Row|undefined,name:Name,short=f
       return `Team lead requirement${at}${scope}.`;}
     case 'spread_evenly':{
       const weekly=RULE_CATALOGUE_V2.find(entry=>entry.id==='spread_evenly')?.setting_option_labels?.within?.calendar_week;
-      const period=rule.within==='calendar_week'&&weekly?weekly.toLowerCase():'per session';
-      return `${rule.mode==='maximum_gap'?`Keep holder loads within ${rule.maximum_gap}`:'Level holder loads'} across ${rule.holder||'the supported holders'} ${period}.`;}
+      const period=rule.within==='calendar_week'&&weekly?weekly.toLowerCase():rule.within==='week'?'per calendar week':rule.within==='rota'?'across the whole rota':'per session';
+      const aim=rule.mode==='round_robin'?'Assign one trainee to each eligible holder before repeating':rule.mode==='maximum_gap'?`Keep holder loads within ${rule.maximum_gap}`:'Level holder loads';
+      return `${aim} across ${rule.holder||'the supported holders'} ${period}.`;}
     case 'supervision_continuity':{
       const who=rule.same_supervisor===false?'an eligible supervisor':'the same eligible supervisor';
-      return `At least ${plural(rule.minimum_pairings,'pairing')} with ${who} every ${plural(rule.period_days,'day')}.`;}
+      return `At least ${plural(rule.minimum_pairings,'pairing')} with ${who} every ${plural(rule.period_days,'day')}${rule.fallback_period_days?`, or at least ${rule.fallback_minimum_pairings||1} every ${plural(rule.fallback_period_days,'day')}`:''}.`;}
+    case 'weekday_rotation':return 'A different weekday than the week before.';
+    case 'slot_fairness':return `${rule.avoid_consecutive_weeks===false?'Taken':'Taken in turn, not two weeks in a row, and'} about equally often.`;
+    case 'day_pairing_limit':return `${isZero(rule.maximum)?'No day':`At most ${plural(rule.maximum,'day')}`} with both duties in ${rule.window_weeks===1?'a week':`any ${rule.window_weeks??2} weeks in a row`}.`;
     case 'handover_overlap':return `At least ${plural(rule.minutes,'minute')} together for handover at ${name('services',rule.service_id)} from ${types([rule.from_type_id])} ${rule.from_start}${rule.from_days_before?` (${plural(rule.from_days_before,'day')} earlier)`:''} to ${types([rule.to_type_id])} ${rule.to_start}.`;
     case 'forbidden_transition':return `No ${types(rule.to_type_ids)} the day after ${types(rule.from_type_ids)}.`;
     case 'restriction':{const days=daysWords(rule.weekdays);return `No duties${at} ${days==='every day'?days:'on '+days}, ${rule.start_time}–${rule.end_time}.`;}

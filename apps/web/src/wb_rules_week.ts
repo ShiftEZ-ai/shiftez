@@ -18,6 +18,8 @@ import type {Conditions,RuleLine} from './generated.js';
 const week={lens:'clinic' as 'clinic'|'person',clinic:'',person:''};
 export const forgetWeek=()=>{week.lens='clinic';week.clinic='';week.person='';};
 type Block={duty:string;days:number;from:number;to:number;timed:boolean;asks:{e:Entry;l:RuleLine;text:string}[]};
+type WeekRow={e:Entry;lines:RuleLine[]};
+type Untimed={e:Entry;l:RuleLine;duty:string};
 const minutes=(t:string)=>{const [h,m]=t.split(':').map(Number);return h*60+(m||0);},clock=(m:number)=>`${String(Math.floor(m/60)%24).padStart(2,'0')}:${String(m%60).padStart(2,'0')}`;
 /** Whether a where can hold at a clinic and duty type. A condition on something else (a date, a place) does not rule it out. */
 export function holdsAt(t:Conditions|null|undefined,at:{service_ids:string;assignment_type_ids?:string;location_ids?:string}):boolean{
@@ -34,38 +36,59 @@ export function weekMap(ctx:Context,desk:RulesDesk,shown:readonly ShownRule[]):H
   const root=el('div',{class:'wr-week'});
   const clinics=(ctx.catalogues.services||[]).filter(s=>s.active!==false).sort((a,b)=>labelOf(a).localeCompare(labelOf(b),undefined,{numeric:true})),people=(ctx.catalogues.people||[]).filter(p=>p.active!==false);
   const draw=()=>root.replaceChildren(...build());
-  function build():Node[]{if(week.lens==='person')ask();return [main(),beside()];}
-  const rows=()=>shown.filter(x=>desk.list().on(x.e)).map(x=>({e:x.e,lines:linesOf(x.e).filter(l=>x.lines.some(y=>y.line.id===l.id)).filter(l=>effectiveOf(l,desk.list().data.day)==='active')}));
+  function build():Node[]{
+    if(week.lens==='person')ask();
+    const list=desk.list();
+    const active=shown.filter(x=>list.on(x.e)).map(x=>{
+      // A search can reorder lines or show drafts. Keep the stored lines in their original order.
+      const ids=new Set(x.lines.map(y=>y.line.id));
+      return {e:x.e,lines:linesOf(x.e).filter(l=>ids.has(l.id)&&effectiveOf(l,list.data.day)==='active')};
+    });
+    const reached=reaching(active),view=main();
+    // holdsAt treats unknown fields as true. In an All/Any tree, adding duty and place can only narrow clinic matches.
+    view.append(week.lens==='clinic'?grid(reached,untimedAt(active)):grid(active,[]));
+    return [view,beside(reached)];
+  }
+  /** Any time uses the clinic named in the line, independently of whether the full predicate holds there. */
+  function untimedAt(active:WeekRow[]):Untimed[]{
+    const out:Untimed[]=[];
+    for(const {e,lines} of active)if(e.id==='people_per_session')for(const l of lines){
+      const v=valuesOf(l.where),duties=v.filter(x=>x.field==='assignment_type_ids'&&x.op==='any');
+      if(duties.length===1&&v.some(x=>x.field==='service_ids'&&x.value===week.clinic))out.push({e,l,duty:duties[0].value});
+    }
+    return out;
+  }
   /** The usual sessions of a week (recurring sessions): their duty, days, hours and clinic. */
   const sessions=(ctx.catalogues.recurring_series||[]).filter(s=>s.active!==false).flatMap((s:Row)=>((s.definition?.days||[]) as {weekday:number;start_time:string;end_time:string}[]).map(d=>({series:s,duty:String(s.assignment_type_id),place:String(s.location_id||''),clinics:(s.definition?.service_ids||[]) as string[],usual:(s.definition?.default_person_ids||[]) as string[],day:d.weekday,from:minutes(d.start_time),to:minutes(d.end_time)<=minutes(d.start_time)?minutes(d.end_time)+1440:minutes(d.end_time)})));
   // Opens on the first clinic whose usual sessions there are to show.
   if(!clinics.some(c=>c.id===week.clinic))week.clinic=(clinics.find(c=>sessions.some(s=>s.clinics.includes(c.id)))||clinics[0])?.id||'';
   if(!people.some(p=>p.id===week.person))week.person=(people.find(p=>sessions.some(s=>s.usual.includes(p.id)))||people[0])?.id||'';
   /** The weekdays on which each line holds for the person in the week shown, by the server's own answer for each day. */
-  let holding:ReadonlyMap<string,ReadonlySet<number>>|null=null,asked='',unsettled='';
+  let holding:ReadonlyMap<string,ReadonlySet<number>>|null=null,olderHolding:ReadonlyMap<string,ReadonlySet<number>>|null=null,asked='',unsettled='';
   const today=desk.list().data.day,weekday=(day:string)=>(new Date(day+'T00:00:00Z').getUTCDay()+6)%7,first=shiftDay(today,-((weekday(today)-weekOrder()[0]+7)%7));
-  function ask(){const person=week.person;if(asked===person)return;asked=person;holding=null;unsettled='';
-    void get<{days:{day:string;lines:{line_id:string|null;state:string;lifted?:boolean}[];incomplete:{name:string}[]}[]}>(`/api/policies/applies?person_id=${encodeURIComponent(person)}&day=${first}&days=7`).then(r=>{if(week.person!==person)return;
+  function ask(){const person=week.person;if(asked===person)return;asked=person;holding=null;olderHolding=null;unsettled='';
+    void get<{days:{day:string;lines:{line_id:string|null;policy_id?:string;state:string;lifted?:boolean}[];incomplete:{name:string}[]}[]}>(`/api/policies/applies?person_id=${encodeURIComponent(person)}&day=${first}&days=7`).then(r=>{if(week.person!==person)return;
       // A line that an approved exception lifts does not hold for them on that day.
-      const held=new Map<string,Set<number>>();for(const d of r.days)for(const l of d.lines)if(l.line_id&&l.state!=='replaced'&&!l.lifted)(held.get(l.line_id)||held.set(l.line_id,new Set()).get(l.line_id)!).add(weekday(d.day));
-      holding=held;unsettled=openRulesWords([...new Set(r.days.flatMap(d=>d.incomplete.map(x=>x.name)))]);draw();}).catch(err=>{if(!sessionChanged(err)&&week.person===person)root.querySelector('.wr-week-side')?.replaceChildren(readFailed('the rules',err,()=>{asked='';ask();}));});}
+      const held=new Map<string,Set<number>>(),older=new Map<string,Set<number>>();for(const d of r.days)for(const l of d.lines)if(l.state!=='replaced'&&!l.lifted){const id=l.line_id||l.policy_id;if(id){const map=l.line_id?held:older;let days=map.get(id);if(!days)map.set(id,days=new Set());days.add(weekday(d.day));}}
+      holding=held;olderHolding=older;unsettled=openRulesWords([...new Set(r.days.flatMap(d=>d.incomplete.map(x=>x.name)))]);draw();}).catch(err=>{if(!sessionChanged(err)&&week.person===person)root.querySelector('.wr-week-side')?.replaceChildren(readFailed('the rules',err,()=>{asked='';ask();}));});}
   /** The lines that reach the clinic, or that hold for the person on a day of the week: one that begins or ends in it too. */
-  const reaching=():{e:Entry;lines:RuleLine[]}[]=>week.lens==='clinic'?rows().map(x=>({e:x.e,lines:x.lines.filter(l=>holdsAt(l.where,{service_ids:week.clinic}))}))
-    :shown.filter(x=>desk.list().on(x.e)).map(x=>({e:x.e,lines:linesOf(x.e).filter(l=>holding?.has(l.id)&&(!x.hit||x.lines.some(y=>y.line.id===l.id)))}));
+  const reaching=(active:WeekRow[]):WeekRow[]=>week.lens==='clinic'?active.map(x=>({e:x.e,lines:x.lines.filter(l=>holdsAt(l.where,{service_ids:week.clinic}))})).filter(x=>x.lines.length)
+    :desk.list().all.map(e=>{const matched=desk.matched(e),lines=linesOf(e).filter(l=>holding?.has(l.id)&&(!matched||matched.has(l.id)));return {e,lines};}).filter(x=>x.lines.length);
   /** The days on which any of these lines holds for the person, when it is not every day. */
   const onDays=(lines:RuleLine[])=>{const days=new Set(lines.flatMap(l=>[...(holding?.get(l.id)||[])]));return week.lens==='person'&&days.size<7?weekdayNames([...days],true):'';};
+  const olderDays=(id:string)=>olderHolding?.get(id)||new Set<number>();
+  const daysLabel=(days:ReadonlySet<number>)=>week.lens==='person'&&days.size<7?weekdayNames([...days],true):'';
 
   function main():HTMLElement{
     const lens=segmented<'clinic'|'person'>('Read the week of',[['clinic','A clinic'],['person','A person']],week.lens,v=>{week.lens=v;draw();});
     let choose:Child;
     if(week.lens==='clinic')choose=el('div',{class:'wr-places',role:'group','aria-label':'Clinic'},...clinics.map(c=>{const b=el('button',{type:'button',class:'wr-place','aria-pressed':String(c.id===week.clinic),'data-key':'clinic:'+c.id},labelOf(c));b.addEventListener('click',()=>{week.clinic=c.id;draw();});return b;}));
     else{const s=select('Person',peopleChoices(ctx),week.person);s.wrap.dataset.lookup='';s.input.addEventListener('change',()=>{week.person=s.input.value;draw();});choose=s.wrap;}
-    return el('div',{class:'wr-week-main'},el('div',{class:'wr-week-ask'},lens,choose),grid());
+    return el('div',{class:'wr-week-main'},el('div',{class:'wr-week-ask'},lens,choose));
   }
   /** "1–2 Resident" for people, "Team leads 1" for another rule. */
   const asks=(e:Entry,l:RuleLine,n:ReturnType<typeof storedNumber>)=>{const number=(n.number.textContent||'').replace(/ – /g,'–');return e.id==='people_per_session'?`${number} ${l.who?.conditions?.length?treeText(l.who,desk.list().names,'',2):n.unit}`:`${e.name} ${number}`;};
-  function blocksOn(day:number):Block[]{
-    const staffing=rows().filter(x=>['people_per_session','team_leads','supervision','companion_cover','spread_evenly'].includes(x.e.id));
+  function blocksOn(day:number,staffing:WeekRow[],untimed:Untimed[]):Block[]{
     const seen=new Map<string,Block>();
     for(const s of sessions){if(s.day!==day)continue;if(week.lens==='clinic'?!s.clinics.includes(week.clinic):!s.usual.includes(week.person))continue;const k=`${s.duty}|${s.from}|${s.to}`;if(!seen.has(k))seen.set(k,{duty:s.duty,days:day,from:s.from,to:s.to,timed:true,asks:[]});
       const clinic=week.lens==='clinic'?week.clinic:s.clinics[0];
@@ -73,12 +96,14 @@ export function weekMap(ctx:Context,desk:RulesDesk,shown:readonly ShownRule[]):H
         if(!wholeDay(l)){const a=minutes(l.start_time||'00:00'),z=minutes(l.end_time||'24:00');if((z<=a?z+1440:z)<=s.from||a>=s.to)continue;}
         const b=seen.get(k)!;if(b.asks.some(a=>a.l===l))continue;const n=storedNumber(desk.list(),e,l);b.asks.push({e,l,text:asks(e,l,n)});}}
     // A duty with a number here but no usual session still shows, with no hours.
-    if(week.lens==='clinic')for(const {e,lines} of staffing.filter(x=>x.e.id==='people_per_session'))for(const l of lines){const v=valuesOf(l.where),duty=v.filter(x=>x.field==='assignment_type_ids'&&x.op==='any').map(x=>x.value);
-      if(duty.length!==1||!v.some(x=>x.field==='service_ids'&&x.value===week.clinic)||!daysOf(l).includes(day)||[...seen.values()].some(b=>b.duty===duty[0]))continue;const n=storedNumber(desk.list(),e,l);seen.set('any'+duty[0],{duty:duty[0],days:day,from:0,to:0,timed:false,asks:[{e,l,text:asks(e,l,n)}]});}
+    for(const {e,l,duty} of untimed){
+      if(!daysOf(l).includes(day)||[...seen.values()].some(b=>b.duty===duty))continue;
+      const n=storedNumber(desk.list(),e,l);seen.set('any'+duty,{duty,days:day,from:0,to:0,timed:false,asks:[{e,l,text:asks(e,l,n)}]});}
     return [...seen.values()];
   }
-  function grid():HTMLElement{
-    const order=weekOrder(),byDay=new Map(order.map(d=>[d,blocksOn(d)])),timed=[...byDay.values()].flat().filter(b=>b.timed);
+  function grid(rows:WeekRow[],untimed:Untimed[]):HTMLElement{
+    const staffing=rows.filter(x=>['people_per_session','team_leads','supervision','companion_cover','spread_evenly'].includes(x.e.id));
+    const order=weekOrder(),byDay=new Map(order.map(d=>[d,blocksOn(d,staffing,untimed)])),timed=[...byDay.values()].flat().filter(b=>b.timed);
     if(![...byDay.values()].some(b=>b.length))return el('div',{class:'wr-empty'},el('p',{},week.lens==='clinic'?'No rule sets people for this clinic’s duties, and it has no usual sessions.':'This person has no usual sessions. The rules that reach them are on the right.'));
     const from=Math.max(0,Math.floor(Math.min(480,...timed.map(b=>b.from))/60)-1),to=Math.min(24,Math.ceil(Math.max(960,...timed.map(b=>b.to))/60)+1),hours=to-from,any=[...byDay.values()].some(b=>b.some(x=>!x.timed));
     const forAll=(b:Block)=>b.asks.filter(a=>a.e.id==='people_per_session'&&tier(a.l)===1);
@@ -98,10 +123,12 @@ export function weekMap(ctx:Context,desk:RulesDesk,shown:readonly ShownRule[]):H
         ...order.map(d=>el('div',{class:'wr-week-day','aria-label':WEEKDAYS[d],role:'group'},...lanes(byDay.get(d)!.filter(b=>b.timed)).map(x=>block(x.b,x.lane,x.of))))));
     box.style.setProperty('--hours',String(hours));if([...byDay.values()].some(b=>b.some(x=>forAll(x).length>1)))box.append(el('p',{class:'wr-hint'},'Where a duty shows more than one number, the rota check decides which one holds.'));return box;
   }
-  function beside():HTMLElement{
-    const list=desk.list(),live=new Map(reaching().map(x=>[x.e.id,x.lines])),name=week.lens==='clinic'?labelOf(clinics.find(c=>c.id===week.clinic)):personName(week.person);
-    const groups=list.groups(shown.filter(x=>live.get(x.e.id)?.length));
-    return el('section',{class:'wr-week-side','aria-label':`Rules that reach ${name}`},el('h2',{},`Rules that reach ${name}`),list.totalChanges()?el('p',{class:'wr-hint'},'As in force, without changes not proposed yet.'):'',week.lens==='person'?el('p',{class:'wr-hint'},`Week of ${formatDate(first)}`):'',week.lens==='person'&&unsettled?el('p',{class:'notice warning',role:'note'},unsettled):'',...(groups.length?groups.map(g=>el('section',{},g.name?el('h3',{},g.name):'',...g.rows.map(x=>{const n=live.get(x.e.id)!.length,on=onDays(live.get(x.e.id)!),b=el('button',{type:'button',class:'wr-item','aria-label':[x.e.name,on,plural(n,'line')].filter(Boolean).join(', ')},ruleIcon(x.e.id),el('span',{class:'wr-item-name'},x.e.name,on?el('small',{class:'wr-week-on'},on):''),el('span',{class:'wr-item-count'},String(n)));b.addEventListener('click',()=>{const rule={kind:'rule' as const,id:x.e.id};if(canOpenDetails(rule))openDetails(rule,{siblings:groups.flatMap(g=>g.rows.map(r=>r.e.id))});else desk.open(x.e.id);});return b;}))):[emptyLine(week.lens==='person'&&!holding?'Finding the rules…':'No rule shown reaches here')]));
+  function beside(reached:WeekRow[]):HTMLElement{
+    const list=desk.list(),live=new Map(reached.map(x=>[x.e.id,x.lines])),name=week.lens==='clinic'?labelOf(clinics.find(c=>c.id===week.clinic)):personName(week.person);
+    const groups=list.groups(reached.map(x=>({e:x.e,lines:x.lines.map((line,n)=>({line,n})),hit:false})));
+    const older=week.lens==='person'?(list.kept?.()||[]).filter(p=>olderDays(p.id).size):[];
+    const oldSection=older.length?el('section',{},el('h3',{},'Older rules'),...older.map(p=>{const days=olderDays(p.id),on=daysLabel(days),title=String(p.name||p.definition?.name||'Older rule'),b=el('button',{type:'button',class:'wr-item','aria-label':[title,on,plural(days.size,'day')].filter(Boolean).join(', ')},ruleIcon(String(p.id)),el('span',{class:'wr-item-name'},el('bdi',{},title),on?el('small',{class:'wr-week-on'},on):''),el('span',{class:'wr-item-count'},String(days.size)));b.addEventListener('click',()=>list.openKept(p));return b;})):'';
+    return el('section',{class:'wr-week-side','aria-label':`Rules that reach ${name}`},el('h2',{},'Rules that reach ',el('bdi',{},name)),list.totalChanges()?el('p',{class:'wr-hint'},'As in force, without changes not proposed yet.'):'',week.lens==='person'?el('p',{class:'wr-hint'},`Week of ${formatDate(first)}`):'',week.lens==='person'&&unsettled?el('p',{class:'notice warning',role:'note'},unsettled):'',...(groups.length?groups.map(g=>el('section',{},g.name?el('h3',{},g.name):'',...g.rows.map(x=>{const n=live.get(x.e.id)!.length,on=onDays(live.get(x.e.id)!),b=el('button',{type:'button',class:'wr-item','aria-label':[x.e.name,on,plural(n,'line')].filter(Boolean).join(', ')},ruleIcon(x.e.id),el('span',{class:'wr-item-name'},el('bdi',{},x.e.name),on?el('small',{class:'wr-week-on'},on):''),el('span',{class:'wr-item-count'},String(n)));b.addEventListener('click',()=>{const rule={kind:'rule' as const,id:x.e.id};if(canOpenDetails(rule))openDetails(rule,{siblings:groups.flatMap(g=>g.rows.map(r=>r.e.id))});else desk.open(x.e.id);});return b;}))):older.length?[]:[emptyLine(week.lens==='person'&&!holding?'Finding the rules…':'No rule shown reaches here')]),oldSection);
   }
   draw();return root;
 }

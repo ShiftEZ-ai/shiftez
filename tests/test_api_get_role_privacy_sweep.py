@@ -20,6 +20,7 @@ from packages.contracts import schemas as s
 from .api_reviewed_roles import (ADMIN, ALL, APPROVER, AUDIT_READ, AUDITOR, BILLING, CAT_READ, COORD, INST_ADMIN, OPERATOR, PLAN_READ,
                                  PUB_TEAM, RULE_READ, SCHEDULE, TEAM, roles)
 from .api_security_support import (
+    CLOSURE_REASON,
     COMPETING_WISH_REASON,
     END,
     LOCAL_AGENT_NAME,
@@ -56,7 +57,10 @@ MARKER_READERS = {
     PEER_LEAVE_REASON: TEAM,
     COMPETING_WISH_REASON: TEAM,
     PEER_PRIVATE_CONTACT: ADMIN,
+    CLOSURE_REASON: COORD,
 }
+# The one route that may answer with the written reason of a closed place, whoever asks.
+CLOSURES_ROUTE = "/api/workspaces/{workspace_id}/capacity-slot-absence-closures"
 
 NUM_GET_GROUPS = 6
 
@@ -142,10 +146,14 @@ GET_EXPECTATIONS: dict[str, GetSpec] = {
     "/api/benchmarks": GetSpec(TEAM),
     "/api/benchmarks/{result_id}": GetSpec(TEAM, object_scoped=True),
     "/api/billing": GetSpec(BILLING),
+    "/api/billing/usage": GetSpec(BILLING),
     "/api/billing/account": GetSpec(BILLING),
     "/api/billing/plans": GetSpec(OPERATOR, installation_scoped=True),
     "/api/billing/settings": GetSpec(OPERATOR, installation_scoped=True),
     "/api/bulk/collections": GetSpec(ALL),
+    "/api/bulk/jobs": GetSpec(ALL - {"billing"}),
+    "/api/bulk/jobs/{job_id}": GetSpec(roles("admin", "coordinator"), denied_status=404,
+                                      path_id_map={"job_id": "bulk_job_id"}, object_scoped=True),
     "/api/bulk/rows": GetSpec(roles("admin", "coordinator", "approver", "credentialer", "auditor", "programme_lead")),
     "/api/bulk/settings": GetSpec(ALL),
     "/api/bulk/staged": GetSpec(ALL),
@@ -209,6 +217,7 @@ GET_EXPECTATIONS: dict[str, GetSpec] = {
     "/api/notifications": GetSpec(ALL),
     "/api/notifications/{notification_id}/destination": GetSpec(frozenset({"staff"}), denied_status=404, object_scoped=True),
     "/api/openapi.json": GetSpec(ALL, installation_scoped=True),
+    "/api/console/overview": GetSpec(OPERATOR, installation_scoped=True, cross_organisation_ids=True),
     "/api/operations": GetSpec(OPERATOR | AUDITOR),
     "/api/operator/pwa": GetSpec(OPERATOR, installation_scoped=True),
     "/api/operator/pwa/history": GetSpec(OPERATOR, installation_scoped=True),
@@ -222,7 +231,8 @@ GET_EXPECTATIONS: dict[str, GetSpec] = {
     "/api/organisation/feature-flags": GetSpec(ADMIN | {"installation_admin"}),
     "/api/people-picker": GetSpec(ADMIN),
     "/api/platform/organisations": GetSpec(OPERATOR, installation_scoped=True, cross_organisation_ids=True),
-    **dict.fromkeys(("/api/platform/organisations/{organisation_id}", "/api/platform/organisations/{organisation_id}/billing"),
+    **dict.fromkeys(("/api/platform/organisations/{organisation_id}", "/api/platform/organisations/{organisation_id}/billing",
+                     "/api/platform/organisations/{organisation_id}/entitlements"),
                     GetSpec(OPERATOR, installation_scoped=True, cross_organisation_ids=True)),
     "/api/platform/organisations/{organisation_id}/support": GetSpec(OPERATOR, installation_scoped=True, cross_organisation_ids=True),
     "/api/support-access": GetSpec(ADMIN | {"installation_admin"}),
@@ -296,6 +306,7 @@ GET_EXPECTATIONS: dict[str, GetSpec] = {
     "/api/score-checks/{batch_id}": GetSpec(COORD, path_id_map={"batch_id": "score_import_id"}, object_scoped=True),
     "/api/score-extraction-jobs/{job_id}": GetSpec(COORD | OPERATOR, path_id_map={"job_id": "extraction_job_id"}, object_scoped=True),
     "/api/score-imports/providers": GetSpec(COORD),
+    "/api/score-imports/template.xlsx": GetSpec(COORD, params={"starts_on": START, "ends_on": END}),
     "/api/score-imports/{import_id}": GetSpec(COORD, path_id_map={"import_id": "score_import_id"}, object_scoped=True),
     "/api/score-imports/{import_id}/check": GetSpec(COORD, path_id_map={"import_id": "score_import_id"}, object_scoped=True),
     "/api/score-imports/{import_id}/matches": GetSpec(COORD, path_id_map={"import_id": "score_import_id"}, object_scoped=True),
@@ -325,6 +336,7 @@ GET_EXPECTATIONS: dict[str, GetSpec] = {
     "/api/workspaces/{workspace_id}/baseline": GetSpec(TEAM, object_scoped=True),
     "/api/workspaces/{workspace_id}/baseline/dependencies": GetSpec(TEAM, params={"limit": "500"}, object_scoped=True),
     "/api/workspaces/{workspace_id}/baseline/refresh-preview": GetSpec(COORD, path_id_map={"workspace_id": "other_workspace_id"}, object_scoped=True),
+    CLOSURES_ROUTE: GetSpec(COORD, object_scoped=True),
     "/api/workspaces/{workspace_id}/closure-proposal": GetSpec(COORD, path_id_map={"workspace_id": "other_workspace_id"}, object_scoped=True),
     "/api/workspaces/{workspace_id}/compare": GetSpec(TEAM, object_scoped=True),
     "/api/workspaces/{workspace_id}/fix-list": GetSpec(TEAM, object_scoped=True),
@@ -372,6 +384,7 @@ def test_private_and_tenant_markers_have_positive_controls(tenants):
         (world.org2_coordinator, f"/api/requests/all?id={world.org2_ids['leave_id']}", ORG2_LEAVE_REASON),
         ("coordinator", "/api/wishes", COMPETING_WISH_REASON),
         ("admin", "/api/directory", PEER_PRIVATE_CONTACT),
+        ("coordinator", CLOSURES_ROUTE.format_map(world.ids), CLOSURE_REASON),
         (world.org2_admin, "/api/directory", ORG2_CONTACT),
         (world.sibling_coordinator, "/api/content", SIBLING_NOTICE_TEXT),
         (world.org2_coordinator, "/api/content", ORG2_NOTICE_TEXT),
@@ -471,6 +484,7 @@ def test_every_get_route_enforces_roles_privacy_and_tenant_boundaries(tenants, g
         PEER_LEAVE_REASON,
         PEER_PRIVATE_CONTACT,
         COMPETING_WISH_REASON,
+        CLOSURE_REASON,
     )
     local_object_markers = (
         world.ids["workspace_id"],
@@ -514,6 +528,8 @@ def test_every_get_route_enforces_roles_privacy_and_tenant_boundaries(tenants, g
                 for marker, readers in MARKER_READERS.items():
                     if marker in body and role not in readers:
                         failures.append(f"PRIVACY_LEAK {role} GET {template}: leaked {marker}")
+                if CLOSURE_REASON in body and template != CLOSURES_ROUTE:
+                    failures.append(f"PRIVACY_LEAK {role} GET {template}: only {CLOSURES_ROUTE} may tell {CLOSURE_REASON}")
 
             # 2. Non-member (revoked binding) must be refused with 403 FORBIDDEN.
             nm_resp = nm_client.get(path, params=params)

@@ -8,7 +8,7 @@ from typing import Any
 from pydantic import Field
 from sqlalchemy import JSON, Text, cast, event, inspect, literal, or_, select, union_all
 from packages.contracts import schemas as s
-from packages.domain.recurrence import MAX_PREVIEW_DAYS, series_edit_defaults
+from packages.domain.recurrence import MAX_PREVIEW_DAYS, SERIES_DATE_FIELDS, series_date_sets, series_edit_defaults
 from packages.domain.whereabouts import short_label
 from apps.api import models as m
 from apps.api.auth import _local_today, department_person, require_permission, require_role, person_access
@@ -276,6 +276,10 @@ def validate_references(db, actor, kind, value, existing_id=None, *, rotation_co
         definition = value.definition
         require(definition.session_unit_basis == 'fixed', 'FIXED_SESSION_UNITS_REQUIRED',
                 'Session units count per complete assignment; configure a separate weight for shorter duties')
+        if contract := definition.mandatory_compensation:
+            dates = scoped(db, m.DateSet, contract.date_set_id, actor)
+            require(dates.active and dates.entries, 'COMPENSATION_DATES_REQUIRED',
+                    'Choose an active date set with at least one entry for mandatory compensation')
         for demand in definition.resources:
             scoped(db, m.ResourcePool, demand.resource_pool_id, actor)
         for category_id in definition.allowed_category_ids:
@@ -322,8 +326,8 @@ def validate_references(db, actor, kind, value, existing_id=None, *, rotation_co
         if value.mentor_id:
             person_access(db, actor, value.mentor_id, department_people=department_people)
         cohort = scoped(db, m.Cohort, value.cohort_id, actor)
-        if value.service_id:
-            scoped(db, m.Service, value.service_id, actor)
+        for service_id in set(value.include_service_ids) | set(value.exclude_service_ids) | ({value.service_id} if value.service_id else set()):  # noqa: E501
+            scoped(db, m.Service, service_id, actor)
         require(cohort.starts_on <= value.starts_on and value.ends_on <= cohort.ends_on,
                 "ROTATION_WINDOW", "Rotation must lie within its cohort window")
         rotation_membership(db, actor, value.person_id, cohort.programme_id, value.starts_on, value.ends_on, rotation_context)
@@ -344,11 +348,14 @@ def validate_references(db, actor, kind, value, existing_id=None, *, rotation_co
         if value.programme_id:
             scoped(db, m.Programme, value.programme_id, actor)
         for cls, ids in ((m.RotationType, {b.rotation_type_id for b in value.blocks} - {None}),
-                         (m.Service, {b.service_id for b in value.blocks} - {None})):
+                         (m.Service, {service_id for b in value.blocks for service_id in
+                                      (b.include_service_ids + b.exclude_service_ids + ([b.service_id] if b.service_id else []))})):  # noqa: E501
             known = set(db.scalars(select(cls.id).where(cls.department_id == actor.department_id, cls.id.in_(ids)))) if ids else set()
             known -= {row.id for row in db.deleted if isinstance(row, cls)}
             require(known == ids, "NOT_FOUND", "Record not found", 404)
     if kind == "recurring_series":
+        from .date_sets import references
+        references(db, actor, series_date_sets(vars(value.definition)), [], active=value.active)
         people = set(value.definition.default_person_ids)
         known_people = (people & series_context['people'] if series_context is not None else
             set(db.scalars(select(m.Person.id).where(department_person(actor.organisation_id, actor.department_id),
@@ -414,15 +421,27 @@ def _check_active_short_code(db, actor, kind, value, row):
     require(not clash, error, f"{label} short code {code} is already used by an active {noun} in this department", 422)
 
 
-# Who may work a duty type. Its form has no field for these, so a save there leaves them out: that never lifts them.
-PROGRAMME_LIMITS_OFF = {'programme_required': False, 'required_programme_ids': []}
+# Older forms omit these settings. Only an explicit clear (including Undo) may remove them.
+TYPE_DEFAULTS = {'programme_required': False, 'required_programme_ids': [], 'mandatory_compensation': None}
 
 
-def with_programme_limits(definition, limits, supervised):
-    """A duty type's definition; the programme limits it leaves out are taken from `limits` and `supervised`."""
+def with_type_defaults(definition, limits, supervised):
+    """A duty type's definition; the settings it leaves out are taken from `limits` and `supervised`."""
     supervision = definition.get('supervision')
     return {**limits, **definition, **({'supervision': {'programme_required': supervised, **supervision}}
                                        if isinstance(supervision, dict) else {})}
+
+
+def _staffing_value(value, current):
+    """Keep explicit clears across proposal replay, including defaults omitted by schema serialization."""
+    proposed = value.model_dump(mode='json')
+    definition = proposed['definition']
+    for key, off in TYPE_DEFAULTS.items():
+        if key in current:
+            definition.setdefault(key, off)
+    if definition.get('supervision') and (current.get('supervision') or {}).get('programme_required'):
+        definition['supervision'].setdefault('programme_required', False)
+    return proposed
 
 
 def write_catalogue(db, actor, command, update=False, *, preview_only=False, resolved_occurrence=None,
@@ -452,14 +471,41 @@ def write_catalogue(db, actor, command, update=False, *, preview_only=False, res
         require(kind == "programmes" and update, "OWNER_CLEAR_UPDATE_ONLY", "Only an existing programme's owner can be cleared")
         require_role(actor, "admin", "coordinator")
     row = scoped(db, CATALOGUES[kind], command.target_id, actor) if update else None
+    if row is not None and kind in PROGRAMME_CATALOGUES:
+        # Validation errors can reveal stored values inherited by an older editor.
+        programme_write_access(db, actor, kind, row)
     if kind == 'recurring_series' and row and isinstance(payload.value.get('definition'), dict):
         definition = payload.value['definition']
         payload.value = {**payload.value, 'definition': {**series_edit_defaults(row.definition), **definition}}
     if kind == 'assignment_types' and row and isinstance(payload.value.get('definition'), dict):
-        payload.value = {**payload.value, 'definition': with_programme_limits(
-            payload.value['definition'], {key: row.definition.get(key, off) for key, off in PROGRAMME_LIMITS_OFF.items()},
+        payload.value = {**payload.value, 'definition': with_type_defaults(
+            payload.value['definition'], {key: row.definition.get(key, off) for key, off in TYPE_DEFAULTS.items()},
             (row.definition.get('supervision') or {}).get('programme_required', False))}
-    value = s.CATALOGUE_SCHEMAS[kind].model_validate(payload.value)
+    raw_value = dict(payload.value)
+    if kind == "programme_memberships" and row is not None:
+        # Editors predating training years must neither erase them nor move them to another trainee.
+        raw_value.setdefault("training_years", row.training_years)
+    if kind == 'date_sets' and row:
+        from .date_sets import with_entry_ids
+        raw_value = with_entry_ids(row, raw_value)
+    if kind == 'rotations' and row is not None:
+        if {'service_id', 'include_service_ids'} <= raw_value.keys():
+            stored_include = list(row.include_service_ids or ([row.service_id] if row.service_id else []))
+            # A persisted single-service row carries the legacy service_id and its derived
+            # one-item include list. Full-row editors submit both fields, so keep those
+            # mirrors aligned when only service_id was changed. A changed include list,
+            # including any multi-service scope, still goes through strict validation.
+            if (len(stored_include) == 1 and raw_value['include_service_ids'] == stored_include
+                    and raw_value['service_id'] != row.service_id):
+                raw_value['include_service_ids'] = ([raw_value['service_id']]
+                                                    if raw_value['service_id'] else [])
+        if 'include_service_ids' not in raw_value and 'service_id' not in raw_value:
+            raw_value['include_service_ids'] = list(row.include_service_ids or ([row.service_id] if row.service_id else []))  # noqa: E501
+        if 'exclude_service_ids' not in raw_value:
+            raw_value['exclude_service_ids'] = list(row.exclude_service_ids or [])
+    value = s.CATALOGUE_SCHEMAS[kind].model_validate(raw_value)
+    if kind == 'rotations':
+        value = s.RotationInput.model_validate(value.model_dump(mode='python'))
     if kind == 'recurring_series':
         from .series_conflicts import complete_series_timezone
         value = complete_series_timezone(db, actor, value, row)
@@ -468,13 +514,22 @@ def write_catalogue(db, actor, command, update=False, *, preview_only=False, res
     if kind == 'event_types':
         from . import events
         events.check_type(db, actor, value)
-    if kind in PROGRAMME_CATALOGUES:
-        if row:
-            programme_write_access(db, actor, kind, row)
-        if kind != "programmes" or row:
-            programme_write_access(db, actor, kind, row if kind == "programmes" else value)
+    if kind in PROGRAMME_CATALOGUES and kind != "programmes":
+        programme_write_access(db, actor, kind, value)
         if kind == "programme_memberships":
             enrolment_access(db, actor, value, row)
+            if row and row.training_years and value.training_years:
+                require((row.person_id, row.programme_id) == (value.person_id, value.programme_id),
+                        "TRAINING_YEAR_SCOPE", "Clear training years before changing the person or programme")
+    if kind == "rotation_type_service_grants":
+        # Every reference is resolved through the current department context.
+        # This prevents a valid UUID from another tenant becoming an authority.
+        scoped(db, m.RotationType, value.rotation_type_id, actor)
+        scoped(db, m.Service, value.service_id, actor)
+        if value.programme_id:
+            scoped(db, m.Programme, value.programme_id, actor)
+        for duty_type_id in value.duty_type_ids:
+            scoped(db, m.AssignmentType, duty_type_id, actor)
     # A save that leaves the short code out keeps the stored one (forms and imports that predate the field).
     if kind in {'categories', 'assignment_types', 'services', 'locations'} and row and 'short_code' not in payload.value:
         value = value.model_copy(update={'short_code': row.short_code or ''})
@@ -526,14 +581,17 @@ def write_catalogue(db, actor, command, update=False, *, preview_only=False, res
         previous = {k: before[k] for k in s.CATALOGUE_SCHEMAS[kind].model_fields if k in before}
         if kind == 'recurring_series':
             previous['definition'] = {'usual_assignees_fixed': False, **previous['definition']}
+            for key in SERIES_DATE_FIELDS:
+                if getattr(value.definition, key):
+                    previous['definition'].setdefault(key, [])
             if value.definition.time_overrides:
                 previous['definition'].setdefault('time_overrides', {})
         if kind == 'assignment_types':
-            # Undo must say "no limit": left out, it would keep the limit it takes back.
-            previous['definition'] = with_programme_limits(previous['definition'], PROGRAMME_LIMITS_OFF, False)
+            # Undo must explicitly clear any setting introduced by this edit.
+            previous['definition'] = with_type_defaults(previous['definition'], TYPE_DEFAULTS, False)
         if kind == 'date_sets':
             # Undo must distinguish clearing metadata from an older client omitting it.
-            previous['entries'] = [{'start_year': None, 'fixed_duration': False, **entry}
+            previous['entries'] = [{'start_year': None, 'fixed_duration': False, 'overrides': [], **entry}
                                    for entry in previous['entries']]
     if kind == 'assignment_types':
         old = row.definition.get('lead') if row else None
@@ -572,6 +630,13 @@ def write_catalogue(db, actor, command, update=False, *, preview_only=False, res
     if kind == 'date_sets':
         from .date_sets import check_write
         check_write(db, actor, value, row)
+        if preview_only:
+            # Preserve the proposed record shape without flushing a trial row.
+            # A creation's server-generated id and timestamp are provisional.
+            if row is None:
+                return {"record": {**value.model_dump(mode='json'), 'department_id': actor.department_id,
+                                   'id': m.uid(), 'revision': 1, 'created_at': m.now().isoformat()}}
+            return {"record": {**before, **value.model_dump(mode='json'), 'revision': row.revision + 1}}
     if kind == 'categories':
         code = rank_code(value.model_dump())
         # Legacy collisions remain readable/editable; only introducing or changing a code may add a collision.
@@ -599,10 +664,10 @@ def write_catalogue(db, actor, command, update=False, *, preview_only=False, res
 
         staffing_reduction = weakens_type_staffing(row.definition, value.definition.model_dump(mode='json'))
         if staffing_proposal is not None:
-            require(staffing_reduction and staffing_proposal.snapshot['value'] == value.model_dump(mode='json'),
+            require(staffing_reduction and staffing_proposal.snapshot['value'] == _staffing_value(value, row.definition),
                     'STALE_REVISION', 'The proposed staffing change no longer matches this duty type', 409)
         elif staffing_reduction and not preview_only:
-            return duty_staffing.propose(db, actor, row, value, payload.reason)
+            return duty_staffing.propose(db, actor, row, _staffing_value(value, row.definition), payload.reason)
     require(not proposal_only, 'STAFFING_PROPOSAL_NOT_REQUIRED',
             'Save this duty type directly. Its staffing limits are not reduced.', 409)
     changes = {"added": [], "removed": []}
@@ -625,7 +690,7 @@ def write_catalogue(db, actor, command, update=False, *, preview_only=False, res
             values = {field: val for field, val in values.items() if field not in LEGACY_FIELDS}
     mentor_id = values.pop('mentor_id') if kind == 'rotations' else None
     notify = values.pop("notify", False)  # an action on saving, not a stored field
-    for key in ("definition", "audience", "default_audience", "entries", "dial", "visibility", "format"):
+    for key in ("definition", "audience", "default_audience", "entries", "dial", "visibility", "format", "training_years"):
         if key in values:
             values[key] = json_value(values[key])
     if row:
@@ -637,6 +702,9 @@ def write_catalogue(db, actor, command, update=False, *, preview_only=False, res
     else:
         if kind == "people":
             values["organisation_id"] = actor.organisation_id
+        elif kind == "rotation_type_service_grants":
+            values["organisation_id"] = actor.organisation_id
+            values["department_id"] = actor.department_id
         else:
             values["department_id"] = actor.department_id
         if kind == "programmes" and not actor.permits("admin", "coordinator"):
@@ -743,9 +811,11 @@ def sync_rotation_attachments(db, actor, changes, reason):
             m.RotationAttachment.mentorship_id == attachment.id, m.RotationAttachment.rotation_id != rotation.id).limit(1))
         if shared:
             continue
+        service_ids = list(rotation.include_service_ids or ([rotation.service_id] if rotation.service_id else []))
+        service_ids = [service_id for service_id in service_ids if service_id not in set(rotation.exclude_service_ids or ())]
         value = s.MentorshipInput(person_id=rotation.person_id, mentor_id=mentor_id,
             starts_on=rotation.starts_on, ends_on=rotation.ends_on,
-            service_ids=[rotation.service_id] if rotation.service_id else [])
+            service_ids=service_ids)
         if all(getattr(attachment, key) == val for key, val in value.model_dump().items()):
             continue
         staged.append((attachment, link, value))
@@ -774,9 +844,11 @@ def sync_rotation_attachment(db, actor, rotation, mentor_id, reason):
         select(m.RotationAttachment.rotation_id).where(m.RotationAttachment.mentorship_id == attachment.id,
                                                       m.RotationAttachment.rotation_id != rotation.id).limit(1)))
     if mentor_id:
+        service_ids = list(rotation.include_service_ids or ([rotation.service_id] if rotation.service_id else []))
+        service_ids = [service_id for service_id in service_ids if service_id not in set(rotation.exclude_service_ids or ())]
         value = s.MentorshipInput(person_id=rotation.person_id, mentor_id=mentor_id,
             starts_on=rotation.starts_on, ends_on=rotation.ends_on,
-            service_ids=[rotation.service_id] if rotation.service_id else [])
+            service_ids=service_ids)
         if owned and all(getattr(attachment, key) == val for key, val in value.model_dump().items()):
             return 0
         # A separately maintained attachment keeps its scope and strength, including on an Undo.
@@ -1034,7 +1106,7 @@ def _clear_relationship_rows(db, *_):
 
 
 def _relationship_state(db, actor, cls, person_ids, ref_key, ref_ids, starts_on, ends_on, *,
-                        existing_id=None, service_id=None):
+                        existing_id=None, service_id=None, scope_service_ids=(), duty_mode='any'):
     """One live-row and interval check for single, bulk, programme and import relationship writes."""
     people, references = set(person_ids), set(ref_ids)
     bulk = db.info.get('bulk')
@@ -1066,6 +1138,9 @@ def _relationship_state(db, actor, cls, person_ids, ref_key, ref_ids, starts_on,
         if ref_id not in references or existing_id is not None and row.id == existing_id:
             continue
         if cls is m.CapabilityGrant and (row.revoked or row.service_id != service_id):
+            continue
+        if cls is m.Eligibility and (tuple(row.scope_service_ids or ()) != tuple(scope_service_ids or ())
+                                     or (row.duty_mode or 'any') != duty_mode):
             continue
         if range_overlaps(row.starts_on, row.ends_on, starts_on, ends_on):
             key = (row.person_id, ref_id)
@@ -1105,8 +1180,14 @@ def _relationship_value(db, actor, kind, payload, existing_id=None, reason=None,
         service = scoped(db, m.Service, value.service_id, actor)
         if bulk is not None:
             references[(m.Service, service.id)] = service
+    if isinstance(value, s.EligibilityInput):
+        for scoped_service_id in value.scope_service_ids:
+            scoped_service = scoped(db, m.Service, scoped_service_id, actor)
+            if bulk is not None:
+                references[(m.Service, scoped_service.id)] = scoped_service
     _, states = _relationship_state(db, actor, cls, [value.person_id], ref_key, [getattr(value, ref_key)],
-        value.starts_on, value.ends_on, existing_id=existing_id, service_id=getattr(value, 'service_id', None))
+        value.starts_on, value.ends_on, existing_id=existing_id, service_id=getattr(value, 'service_id', None),
+        scope_service_ids=getattr(value, 'scope_service_ids', ()), duty_mode=getattr(value, 'duty_mode', 'any'))
     require(not states, "DUPLICATE_RELATIONSHIP", overlap_message, 409)
     return cls, value
 

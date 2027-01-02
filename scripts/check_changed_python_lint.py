@@ -64,15 +64,36 @@ def filter_added_line_findings(
 
 
 def changed_diff_range(base: str, head: str) -> tuple[str, str]:
-    merge_parent = subprocess.run(
-        ["git", "rev-parse", "--verify", "HEAD^2"],
-        check=False,
-        capture_output=True,
-        text=True,
-    )
-    if merge_parent.returncode == 0:
-        return ("HEAD^1", "HEAD")
-    return (f"{base}...{head}", "")
+    """Compare the tree Ruff reads with the target of the actual merge."""
+    def git(*args: str) -> str:
+        return subprocess.check_output(["git", *args], text=True).strip()
+
+    checkout, *parents = git("rev-list", "--parents", "-1", "HEAD").split()
+    if checkout != head:
+        if not parents and git("rev-parse", "--is-shallow-repository") == "true":
+            # A depth-one clone hides even the merge's immediate parents.
+            subprocess.run(["git", "fetch", "--no-tags", "--depth=2", "origin", checkout],
+                           check=True, timeout=120)
+            parents = git("rev-list", "--parents", "-1", checkout).split()[1:]
+        if len(parents) != 2 or parents[1] != head:
+            raise SystemExit("Expected HEAD_SHA or a two-parent merge with HEAD_SHA as its second parent")
+        return parents[0], checkout
+
+    # Local feature checkout. A shallow boundary on either exclusive arm
+    # can hide a nearer common ancestor. Never guess which merge parent to use.
+    message = "Cannot verify a unique merge base for BASE_SHA and HEAD_SHA. Fetch their full history."
+    try:
+        bases = git("merge-base", "--all", base, head).split()
+        shallow = Path(git("rev-parse", "--git-path", "shallow"))
+        if bases != [base] and shallow.is_file():
+            exclusive = git("rev-list", f"{base}...{head}").splitlines()
+            if set(shallow.read_text().splitlines()).intersection(exclusive):
+                raise SystemExit(message)
+    except subprocess.CalledProcessError as error:
+        raise SystemExit(message) from error
+    if len(bases) != 1:
+        raise SystemExit(message)
+    return bases[0], head
 
 
 def main() -> int:
@@ -80,7 +101,6 @@ def main() -> int:
     base = os.environ["BASE_SHA"]
     head = os.environ["HEAD_SHA"]
     left, right = changed_diff_range(base, head)
-    diff_range = [left] if not right else [left, right]
     diff = subprocess.run(
         [
             "git",
@@ -90,7 +110,8 @@ def main() -> int:
             "--no-color",
             "--unified=0",
             "--diff-filter=ACMR",
-            *diff_range,
+            left,
+            right,
             "--",
             "*.py",
         ],

@@ -54,6 +54,13 @@ BILLING_ROUTE_ALLOWLIST: frozenset[tuple[str, str]] = frozenset({
     ("GET", "/api/me/profile"),
     ("GET", "/api/openapi.json"),
     ("GET", "/api/time/resolve"),
+    ("GET", "/api/v1"),
+    ("GET", "/api/v1/health"),
+    ("GET", "/api/v1/branding"),
+    ("GET", "/api/v1/branding/images/{image_id}"),
+    ("GET", "/api/v1/openapi.json"),
+    ("GET", "/api/v1/schemas.json"),
+    ("POST", "/api/v1/commands"),
     ("HEAD", "/auth/session"),
     ("POST", "/auth/logout"),
     ("POST", "/auth/refresh"),
@@ -2957,9 +2964,25 @@ class CalendarOverride(Schema):
         return opening_windows_are_disjoint(value)
 
 
+DateSetYear = Annotated[int, Field(ge=1, le=9999, strict=True)]
+
+
+class DateSetCancellation(Schema):
+    year: DateSetYear
+    cancelled: Literal[True]
+
+    @field_validator('cancelled', mode='before')
+    @classmethod
+    def explicit_cancellation(cls, value):
+        # Literal[True] alone also accepts the number 1.
+        if value is not True:
+            raise ValueError('Cancellation requires the boolean true')
+        return value
+
+
 class DateSetOverride(Schema):
     """The recurrence's native year: Hijri for a Hijri repeat, Gregorian otherwise."""
-    year: int = Field(ge=1, le=9999, strict=True)
+    year: DateSetYear
     first_day: date
     last_day: date
 
@@ -2968,6 +2991,9 @@ class DateSetOverride(Schema):
         if self.last_day < self.first_day:
             raise ValueError('The last day must be on or after the first day')
         return self
+
+
+DateSetYearOverride = DateSetOverride | DateSetCancellation
 
 
 class DateSetEntry(Schema):
@@ -2979,7 +3005,7 @@ class DateSetEntry(Schema):
     last_day_of_month: bool = False
     start_year: int | None = Field(default=None, ge=1, le=9999, strict=True)
     fixed_duration: bool = False
-    overrides: list[DateSetOverride] = Field(default_factory=list, max_length=500)
+    overrides: list[DateSetYearOverride] = Field(default_factory=list, max_length=500)
 
     @model_validator(mode='after')
     def valid_dates(self):
@@ -3020,8 +3046,8 @@ class DateSetEntryDeleteInput(DateSetDeleteInput):
 
 
 class DateSetAdjustmentInput(DateSetEntryDeleteInput):
-    year: int = Field(ge=1, le=9999, strict=True)
-    override: DateSetOverride | None
+    year: DateSetYear
+    override: DateSetYearOverride | None
 
     @model_validator(mode='after')
     def same_year(self):
@@ -3346,6 +3372,17 @@ class DutyTiming(Schema):
         return self
 
 
+ParticipationKind = Literal["staff", "trainee", "supervisor"]
+
+
+class MandatoryCompensation(Schema):
+    """Explicitly designate regular placements in this scope as mandatory at the contractual overtime rate."""
+    date_set_id: ID
+    participation: ParticipationKind
+    overtime_rate_bps: int = Field(gt=0, le=2**31 - 1, strict=True,
+                                   description="Total rate in basis points of ordinary pay, including base pay")
+
+
 class TypeDefinition(Schema):
     schema_version: Literal[1] = 1
     purpose: Literal["staffed", "group", "protected"] = "staffed"
@@ -3364,6 +3401,7 @@ class TypeDefinition(Schema):
     resources: list[ResourceRequirement] = Field(default_factory=list, max_length=24)
     supervision: Supervision | None = None
     lead: TeamLead | None = None  # Frozen compatibility input; new leadership is governed in Rules.
+    mandatory_compensation: MandatoryCompensation | None = Field(default=None, exclude_if=lambda value: value is None)
     workload_credit_per_hour: float = Field(default=1, ge=0, le=10)
     session_units: float = Field(default=1, ge=0, le=100)
     session_unit_basis: Literal['fixed', 'proportional'] = 'fixed'
@@ -3372,6 +3410,8 @@ class TypeDefinition(Schema):
 
     @model_validator(mode="after")
     def combinations(self):
+        if self.mandatory_compensation and (self.purpose != "staffed" or self.extra_cover):
+            raise ValueError("Mandatory compensation requires a staffed duty type without extra cover")
         if self.default_timing:
             start, end = (int(t[:2]) * 60 + int(t[3:]) for t in
                           (self.default_timing.start_time, self.default_timing.end_time))
@@ -3788,9 +3828,6 @@ def quota_setting_error(field, message):
 
 
 QuotaMetric = Literal["duties", "session_units", "scheduled_hours", "reserved_hours", "workload_credit", "training_credit", "lead_turns", "weekends"]
-
-
-ParticipationKind = Literal["staff", "trainee", "supervisor"]
 
 
 def _ordered_unique_weekdays(days):
@@ -9773,6 +9810,15 @@ class SeriesReconcile(Schema):
     reason: Reason
 
 
+TRAINING_YEAR_LIMITS = {"max_year": 99, "max_periods": 100}
+
+
+class TrainingYearPeriod(Schema):
+    year: int = Field(strict=True, ge=1, le=TRAINING_YEAR_LIMITS["max_year"])
+    starts_on: date
+    ends_on: date
+
+
 class ProgrammeMembershipInput(Schema):
     person_id: ID
     programme_id: ID = Field(json_schema_extra={"bulk": True})
@@ -9781,6 +9827,8 @@ class ProgrammeMembershipInput(Schema):
     # An external rotator: a trainee from another programme (named in home_programme), managed here by the programme lead.
     external: bool = False
     home_programme: str = Field(default="", max_length=160)
+    # Display only. Gaps, repeated years and changes within one enrolment are intentional.
+    training_years: list[TrainingYearPeriod] = Field(default_factory=list, max_length=TRAINING_YEAR_LIMITS["max_periods"])
 
     @model_validator(mode="after")
     def valid_dates(self):
@@ -9788,6 +9836,14 @@ class ProgrammeMembershipInput(Schema):
             raise ValueError("End must follow start")
         if self.external != bool(self.home_programme):
             raise ValueError("External rotators need a home programme; internal memberships have none")
+        self.training_years = sorted(self.training_years, key=lambda period: period.starts_on)
+        previous_end = self.starts_on
+        for period in self.training_years:
+            if not self.starts_on <= period.starts_on < period.ends_on <= self.ends_on:
+                raise ValueError(f"Training year {period.year} needs ordered dates inside the membership")
+            if period.starts_on < previous_end:
+                raise ValueError(f"Training year {period.year} overlaps another training year on {period.starts_on}")
+            previous_end = period.ends_on
         return self
 
 
@@ -9958,6 +10014,50 @@ class OrganisationSettingsInput(Schema):
         return {key: valid.get(key) for key in values}
 
 
+HierarchyScope = Literal['system', 'organisation', 'site', 'location', 'department', 'team', 'user']
+HierarchyState = Literal['inherit', 'override', 'locked']
+
+
+class HierarchicalSettingInput(Schema):
+    """A validated value at one node of the system configuration hierarchy."""
+    scope_type: HierarchyScope
+    scope_id: ID | Literal['system'] | None = None
+    setting_key: Annotated[str, StringConstraints(min_length=1, max_length=120, pattern=r'^[a-z][a-z0-9_.-]*$')]
+    value: Any | None = None
+    state: HierarchyState = 'override'
+    compliance_floor_id: ID | None = None
+    reason: Reason
+
+    @model_validator(mode='after')
+    def valid_scope(self):
+        if self.scope_type == 'system':
+            if self.scope_id not in (None, 'system'):
+                raise ValueError('System settings use the system scope')
+        elif self.scope_id is None:
+            raise ValueError('A tenant setting needs a scope id')
+        if self.state != 'inherit' and self.value is None:
+            raise ValueError('Override and locked settings need a value')
+        if self.state == 'inherit' and self.value is not None:
+            raise ValueError('Inherited settings cannot carry a value')
+        if self.state == 'locked' and self.scope_type != 'system' and self.compliance_floor_id is None:
+            raise ValueError('Tenant locks require an active compliance floor')
+        if self.state != 'locked' and self.compliance_floor_id is not None:
+            raise ValueError('A compliance floor is only valid for a locked setting')
+        return self
+
+
+class EffectiveHierarchicalSetting(Schema):
+    """A resolved value plus the source and compliance-floor provenance."""
+    setting_key: str
+    value: Any | None = None
+    state: HierarchyState = 'inherit'
+    scope_type: str = 'system'
+    scope_id: str = 'system'
+    inherited_from: str | None = None
+    locked_by: Annotated[str, StringConstraints(max_length=120, pattern=r"^[a-z]+:[^:]{1,100}$")] | None = None
+    overridden_at: datetime | None = None
+
+
 class OrganisationDepartment(Schema):
     id: ID
     name: str
@@ -10015,16 +10115,32 @@ class PlatformFirstAdmin(Schema):
     email: Email
 
 
+OrganisationTimezone = Annotated[str, StringConstraints(min_length=1, max_length=80), AfterValidator(valid_timezone)]
+
+
+class NewOrganisationTimezone(Schema):
+    value: OrganisationTimezone
+    locked: bool
+
+
 class PlatformOrganisationCreate(Schema):
     """A new organisation with its first department and administrator. The caller chooses the id, so a repeated
     request finds the organisation it already made."""
     id: ID
     name: Annotated[Name, StringConstraints(strip_whitespace=True)]
-    timezone: Annotated[str, StringConstraints(min_length=1, max_length=80), AfterValidator(valid_timezone)]
+    timezone: OrganisationTimezone | None = Field(default_factory=lambda: None, exclude_if=lambda value: value is None)
     week_start: int = Field(ge=0, le=6, strict=True)
     department_name: Annotated[Name, StringConstraints(strip_whitespace=True)]
     first_admin: PlatformFirstAdmin
     reason: Reason
+
+    @field_validator("timezone", mode="before", json_schema_input_type=OrganisationTimezone)
+    @classmethod
+    def supplied_timezone(cls, value):
+        # Only an omitted field inherits. Legacy clients must still send an IANA name when supplying it.
+        if value is None:
+            raise ValueError("Omit the time zone to use the installation default")
+        return value
 
 
 class PlatformOrganisationAdmin(Schema):
@@ -10052,6 +10168,7 @@ class PlatformOrganisation(Schema):
 
 class PlatformOrganisationList(Schema):
     organisations: list[PlatformOrganisation]
+    creation_timezone: NewOrganisationTimezone
     total: int
     next_cursor: str | None = None
 
@@ -10081,6 +10198,45 @@ class PlatformOrganisationDetail(Schema):
     events: list[PlatformOrganisationEvent]
     # Who may be the first administrator of a department added here (department.create). None: none can be added here.
     department_admins: list[PlatformDepartmentAdmin] | None
+
+
+class PlatformSubscription(Schema):
+    """The saved agreement, independent of subsequent catalogue edits."""
+    id: ID
+    revision: int = Field(strict=True, ge=1)
+    plan_id: ID
+    interval: PlanInterval
+    started_on: date
+    trial_ends_on: date | None
+    activated_on: date | None
+    ends_on: date | None
+
+
+class PlatformQuota(Schema):
+    """Remaining quota excludes pause and other access restrictions. Null means unbounded."""
+    used: int = Field(strict=True, ge=0)
+    limit: PlanCount | None
+    remaining: int | None = Field(strict=True, ge=0)
+
+
+class PlatformQuotaUsage(Schema):
+    people: PlatformQuota
+    departments: PlatformQuota
+    solver_jobs: PlatformQuota
+    ai_jobs: PlatformQuota
+    api_jobs: PlatformQuota
+
+
+class PlatformEntitlements(Schema):
+    """People and departments count today. Job periods use local dates with an exclusive end."""
+    organisation_id: ID
+    paused: bool
+    today: date
+    status: SubscriptionStatus
+    subscription: PlatformSubscription | None
+    job_period_starts_on: date
+    job_period_ends_on: date
+    usage: PlatformQuotaUsage
 
 
 class PlatformOrganisationChanged(Schema):
@@ -10256,6 +10412,7 @@ class AgentCallList(Schema):
     limit: int
     total: int
     has_more: bool
+    next_cursor: str | None = None
 
 
 class PasswordSet(Schema):
@@ -13470,6 +13627,15 @@ class ReviewStep(Schema):
         return self
 
 
+class ApprovalWarning(Schema):
+    code: Literal["NO_ELIGIBLE_APPROVER"]
+    step_key: StepKey
+    role: ReviewerRole
+    is_next_step: bool
+    message: str
+    suggestion: str | None = None
+
+
 class ReviewRouteDefinition(Schema):
     schema_version: Literal[1] = 1
     steps: list[ReviewStep] = Field(min_length=1, max_length=5)
@@ -13955,7 +14121,7 @@ PRINT_SORT_LABELS = {"time": "Time", **{key: PLANNER_PEOPLE_SORT_LABELS[key] for
 PRINT_PAGE_PARTS = {"people": "People", "time": "Times", "hours": "Hours", "duty": "Duty", "code": "Short codes", "service": "Service", "location": "Location",
                     "rank": "Rank", "programme": "Programme", "tags": "Tags", "lead": "Team lead", "overtime": "Overtime", "supervisor": "Supervision teams",
                     "open": "Open places", "places": "Places filled", "away": "Leave days", "rotations": "Rotations", "targets": "Hours target"}
-PRINT_PAGE_ASKED = ("programme", "tags", "overtime", "away", "rotations", "targets")
+PRINT_PAGE_ASKED = ("programme", "tags", "away", "rotations", "targets")
 PrintDimension = Literal[tuple(item["key"] for item in PRINT_DIMENSIONS)]
 PrintAxis = Literal[tuple(item["key"] for item in PRINT_DIMENSIONS) + tuple(key for key, _ in PLANNER_TIME_AXES)]
 
@@ -14159,7 +14325,7 @@ class ScheduleLook(Schema):
     group: LookDimension | None = None
     then: LookDimension | None = None
     cells: LookCells | None = None
-    status: Annotated[list[Literal["breaks", "open", "improve", "away", "overtime", "locked", "staffed"]], Field(max_length=7)] | None = None
+    status: Annotated[list[Literal["breaks", "open", "improve", "away", "overtime", "lead", "locked", "staffed"]], Field(max_length=8)] | None = None
     statusMatch: Literal["any", "all"] | None = None
     sort: Annotated[list[LookSort], Field(max_length=11)] | None = None
     groupOrder: Literal["own", "az", "trouble", "most"] | None = None
@@ -14185,6 +14351,9 @@ class ScheduleLook(Schema):
     monthShow: Literal["names", "diff", "marks", "rows"] | None = None
     teamRows: Annotated[int, Field(ge=0, le=PLANNER_TEAM_ROWS_LIMIT, strict=True)] | None = None  # 0: the supervisor and how many
     yearShow: Literal["fix", "fill", "away"] | None = None
+    # A person's totals: as a bar, a number or both, and what the number says.
+    totalForm: Literal["both", "bar", "number"] | None = None
+    totalNumber: Literal["of", "total", "left"] | None = None
 
 
 class RulesShown(Schema):
@@ -14772,6 +14941,8 @@ for _field in {entry['legacy_field'] for entry in DEFAULT_CONTACT_TYPES}:
     BULK_COLLECTIONS['people']['fields'].pop(_field, None)
 # The person edit form owns test classification. It is absent from generic table filters and exports.
 BULK_COLLECTIONS['people']['columns'].pop('is_test')
+# Nested periods belong to the membership editor, not a generic multiple-choice filter.
+BULK_COLLECTIONS['programme_memberships']['columns'].pop('training_years')
 BULK_COLLECTIONS['people']['children'] = ('eligibilities', 'grants', 'memberships', 'programme_memberships',
     'availability', 'policy_lines', 'scheduling_facts', 'recurring_series', 'mentorships', 'rotations', 'exceptions')
 BULK_COLLECTIONS['people']['actions'].update({name: {'kind': kind, 'destructive': False,
@@ -14939,6 +15110,8 @@ def _bulk_action_fields(key, name, action):
         exclude.add('reply')  # how much the answer holds is the caller's, never a value to choose
     if key == 'people':
         exclude.add('person_id')
+    if cls is ProgrammeMembershipInput:
+        exclude.add('training_years')
     if key in {'sessions', 'issues'}:
         exclude.update({'workspace_id', 'shift_id', 'shift_ids', 'keys'})
     if kind == 'availability.record':

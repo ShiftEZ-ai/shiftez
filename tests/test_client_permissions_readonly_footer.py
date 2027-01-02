@@ -402,12 +402,17 @@ domHelpers.setWeekStart(1, 'UTC');
 const {{
   el, button, formButton, sectionHead, showDialog, note, formDialog, field, select, area,
   notify, formatDate, formatTime, dateUnits, statusBadge, viewOnlyBadge, plural, withIcon,
-  departmentToday, CAPABILITY, roleForCapability, roleLabel, hasAccess, grants, liftFooterStatus,
+  CAPABILITY, roleForCapability, roleLabel, hasAccess, grants, liftFooterStatus,
 }} = domHelpers;
 const {{lastDayIncluded, dateRange, dateValue, lastIncludedDate}} = datePicker;
 const {{INSTALLATION_ADMIN_ROLE, ROLE_NAMES}} = generated;
 const {{TERMS}} = termsMod;
-const {{dataTable}} = tableMod;
+let day = '2026-05-31', peopleSpec;
+const departmentToday = () => day;
+const dataTable = spec => {{
+  if (spec.id === 'access') peopleSpec = spec;
+  return tableMod.dataTable(spec);
+}};
 const {{
   accessPeopleEmptyState, orderSignInIdentities, signInStatusRank,
   signInCell, signInDetailsText, signInPersonText,
@@ -548,6 +553,42 @@ for (const code of ['PAGE_LEFT', 'SESSION_CHANGED']) {{
   assert.equal(panel.textContent, 'Current page');
 }}
 mode = 'both';
+// Reuse the response across midnight, then replace its grants for the same account.
+// Filter/search/sort, chips and actions must not walk unrelated bindings on each lookup.
+const coord = accessPayload.identities[1];
+let reads = 0;
+const bindings = [
+  {{...accessPayload.bindings[2], id: 'next', starts_on: '2026-06-01', ends_on: null}},
+  ...accessPayload.bindings,
+  {{...accessPayload.bindings[1], id: 'revoked', revoked: true}},
+].map(b => ({{...b, get identity_id() {{ reads++; return b.identity_id; }}}}));
+const renderPeople = async grants => {{
+  const start = reads;
+  await accessPage(el('div'), Promise.resolve({{...accessPayload, accounts_enabled: false, bindings: grants}}), 'people');
+  assert.ok(reads - start <= grants.length, 'render read binding identities more than once');
+  const table = peopleSpec, roles = table.columns.find(c => c.key === 'roles');
+  return () => {{
+    const before = reads;
+    const result = [roles.text(coord), roles.facet(coord), roles.sort(coord),
+      roles.cell(coord).querySelectorAll('.role-chip').length,
+      table.rowActions(coord).map(a => a.label).filter(label => label.startsWith('Remove '))];
+    assert.equal(reads, before, 'role lookups rescanned bindings');
+    return result;
+  }};
+}};
+const yesterday = await renderPeople(bindings);
+const expected = ['Approver Scheduled Coordinator Current Approver Current',
+  ['Approver', 'Coordinator', 'Approver'], 3, 3,
+  ['Remove Approver role', 'Remove Coordinator role', 'Remove Approver role']];
+assert.deepEqual(yesterday(), expected);
+day = '2026-06-01';
+const today = await renderPeople(bindings);
+assert.deepEqual(today(), ['Approver Current Coordinator Current', ['Approver', 'Coordinator'], 2, 2,
+  ['Remove Approver role', 'Remove Coordinator role']]);
+const replaced = await renderPeople([]);
+assert.deepEqual(replaced(), ['', ['No current role'], 0, 0, []]);
+assert.deepEqual(yesterday(), expected);
+
 const beforeDisabled = modeReads;
 accessPayload.accounts_enabled = false;
 const disabled = await openTab('people');

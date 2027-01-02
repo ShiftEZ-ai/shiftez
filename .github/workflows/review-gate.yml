@@ -23,6 +23,7 @@ jobs:
     timeout-minutes: 5
     permissions:
       contents: read
+      issues: read # Read linked issue milestones
       pull-requests: read # Read the changed files, labels, comments and reviews
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1

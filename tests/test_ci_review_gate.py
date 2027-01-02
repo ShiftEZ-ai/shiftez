@@ -17,7 +17,8 @@ API = "https://api.example.test"
 HEAD = "abc1234" + "d" * 33
 OLD = "f00dfee" + "e" * 33
 GO = f"VERDICT: GO ({HEAD[:7]})"
-CRITICAL, ROUTINE = "packages/domain/rota.py", "apps/web/src/week.ts"
+CRITICAL, ROUTINE = "packages/domain/rota.py", "apps/web-v2/src/App.tsx"
+FROZEN_V1 = "apps/web/src/week.ts"
 
 
 PERMISSION = "/collaborators/synthetic-reviewer/permission"
@@ -40,9 +41,11 @@ def gate(monkeypatch, tmp_path, capsys):
     """Run the check on a synthetic pull request; returns its exit code, output, step summary and requests."""
     summary = tmp_path / "summary.md"
 
-    def run(files=(ROUTINE,), labels=("kind:ci",), comments=(), reviews=(), size=100, answer=None, permission=403, **environment):
+    def run(files=(ROUTINE,), labels=("kind:ci",), comments=(), reviews=(), size=100, answer=None, permission=403,
+            draft=False, title="Routine change", milestone="v0.1.8", body="Closes #1", issues=None, **environment):
         rows = {"/pulls/42/files": [file if isinstance(file, dict) else {"filename": file} for file in files],
                 "/issues/42/comments": list(comments), "/pulls/42/reviews": list(reviews)}
+        issue_map = {1: {"state": "open", "milestone": {"title": "v0.1.8"}}} if issues is None else issues
         requests = []
 
         def urlopen(request, timeout):
@@ -52,11 +55,19 @@ def gate(monkeypatch, tmp_path, capsys):
             requests.append(path)
             replaced = answer(path) if answer else None
             if path == "/pulls/42":
+                default_milestone = {"title": milestone} if isinstance(milestone, str) else milestone
                 metadata = json.load(replaced) if replaced else {
-                    "user": {"login": "synthetic-author"}, "body": "Closes #1", "labels": [{"name": name} for name in labels]}
-                return Answer({"head": {"sha": HEAD}, "changed_files": len(files), **metadata})
+                    "user": {"login": "synthetic-author"}, "body": body, "title": title, "draft": draft,
+                    "milestone": default_milestone, "labels": [{"name": name} for name in labels]}
+                return Answer({"head": {"sha": HEAD}, "changed_files": len(files), "draft": draft, "title": title,
+                               "milestone": default_milestone, **metadata})
             if replaced:
                 return replaced
+            if path.startswith("/issues/") and path.count("/") == 2:
+                issue_id = int(path.removeprefix("/issues/"))
+                if issue_id in issue_map:
+                    return Answer(issue_map[issue_id])
+                return Answer({"state": "open", "milestone": None})
             if path.startswith("/collaborators/"):
                 if isinstance(permission, int):
                     raise HTTPError(API, permission, "Refused", Message(), None)
@@ -87,11 +98,19 @@ def test_every_critical_path_exists():
         assert (ROOT / path).is_dir() if path.endswith("/") else (ROOT / path).is_file(), path
 
 
+def test_every_frozen_path_rule_target_exists():
+    for rule in ci_review_gate.FROZEN_PATH_RULES:
+        for path in (rule.prefix, *rule.exempt_paths, rule.replacement):
+            assert (ROOT / path).is_dir() if path.endswith("/") else (ROOT / path).is_file(), path
+
+
 def test_a_routine_pull_request_passes_without_reading_any_review(gate):
     code, output, summary, requests = gate(files=[ROUTINE, "README.md", "tests/test_about.py", "docs/infra/notes.md"])
     assert code == 0
     assert "Routine PR — no critical review required" in output and "Routine PR" in summary
-    assert requests == ["/pulls/42/files", "/pulls/42"]
+    assert requests == ["/pulls/42/files", "/pulls/42", "/issues/1"]
+    code, _, _, no_issue_requests = gate(files=[ROUTINE], body="No issue: routine docs tweak")
+    assert code == 0 and no_issue_requests == ["/pulls/42/files", "/pulls/42"]
 
 
 @pytest.mark.parametrize("path", [
@@ -263,6 +282,216 @@ def test_critical_pull_request_with_verdict_still_requires_metadata(gate):
 def test_critical_pull_request_reports_missing_verdict_and_metadata(gate):
     code, output, *_ = gate(files=[CRITICAL], labels=[], answer=lambda path: Answer({"user": {"login": "synthetic-author"}, "body": "", "labels": []}) if path == "/pulls/42" else None)
     assert code == 1 and "PR metadata is incomplete" in output and "Waiting for independent" in output
+
+
+@pytest.mark.parametrize("milestone", [None, {"title": ""}, {"title": "   "}])
+def test_ready_pull_request_requires_milestone(gate, milestone):
+    code, output, _, requests = gate(draft=False, milestone=milestone)
+    assert code == 1
+    assert "PR metadata is incomplete" in output
+    assert 'gh pr edit 42 --milestone "<milestone>"' in output
+    assert "/issues/1" not in requests
+
+
+def test_draft_pull_request_is_exempt_from_milestone_requirement(gate):
+    code, output, _, requests = gate(draft=True, milestone=None)
+    assert code == 0 and "Routine PR" in output
+    assert requests == ["/pulls/42/files", "/pulls/42"]
+
+
+@pytest.mark.parametrize("login", ["dependabot[bot]", "renovate[bot]", "github-actions[bot]"])
+def test_bot_pull_request_is_exempt_from_milestone_and_frozen_paths(gate, login):
+    def answer(path):
+        if path == "/pulls/42":
+            return Answer({"user": {"login": login}, "body": "", "labels": [], "draft": False, "milestone": None})
+
+    code, output, *_ = gate(files=[FROZEN_V1], answer=answer)
+    assert code == 0 and "Routine PR" in output
+
+
+@pytest.mark.parametrize("verb", ["Closes", "Fixes", "Resolves", "Refs"])
+def test_ready_pull_request_milestone_matching_linked_issue_passes(gate, verb):
+    code, _, _, requests = gate(
+        body=f"{verb} #12",
+        milestone="v0.1.8",
+        issues={12: {"state": "open", "milestone": {"title": "v0.1.8"}}},
+    )
+    assert code == 0 and "/issues/12" in requests
+
+
+@pytest.mark.parametrize("verb", ["Closes", "Fixes", "Resolves", "Refs"])
+def test_ready_pull_request_milestone_mismatching_linked_issue_fails(gate, verb):
+    code, output, *_ = gate(
+        body=f"{verb} #12",
+        milestone="v0.2.0",
+        issues={12: {"state": "open", "milestone": {"title": "v0.1.8"}}},
+    )
+    assert code == 1
+    assert "PR milestone `v0.2.0` does not match linked issue #12 milestone `v0.1.8`" in output
+    assert 'gh pr edit 42 --milestone "v0.1.8"' in output
+
+
+@pytest.mark.parametrize("closing_verb", ["Closes", "Fixes", "Resolves"])
+def test_ready_pull_request_prefers_closing_issue_over_refs(gate, closing_verb):
+    code, output, _, requests = gate(
+        body=f"<!-- Closes #99 -->\nRefs #12\n{closing_verb} #88",
+        milestone="v0.2.0",
+        issues={
+            12: {"state": "open", "milestone": {"title": "v0.2.0"}},
+            88: {"state": "open", "milestone": {"title": "v0.1.8"}},
+            99: {"state": "open", "milestone": {"title": "v0.9.9"}},
+        },
+    )
+    assert code == 1 and "#88" in output and requests == ["/pulls/42/files", "/pulls/42", "/issues/88"]
+
+
+def test_ready_pull_request_checks_first_non_commented_refs_when_no_closing_issue(gate):
+    code, output, _, requests = gate(
+        body="<!-- Closes #99 -->\nRefs #12\nRefs #88",
+        milestone="v0.2.0",
+        issues={
+            12: {"state": "open", "milestone": {"title": "v0.1.8"}},
+            88: {"state": "open", "milestone": {"title": "v0.2.0"}},
+            99: {"state": "open", "milestone": {"title": "v0.9.9"}},
+        },
+    )
+    assert code == 1 and "#12" in output and requests == ["/pulls/42/files", "/pulls/42", "/issues/12"]
+
+
+@pytest.mark.parametrize("linked", [
+    {"state": "open", "pull_request": {}, "milestone": {"title": "v0.1.8"}},
+    {"state": "open", "pull_request": {"url": f"{API}/pulls/12"}, "milestone": {"title": "v0.1.8"}},
+    {"state": "closed", "milestone": {"title": "v0.1.8"}},
+    {"state": "open", "milestone": None},
+    ["not-a-dict"],
+])
+def test_linked_non_open_or_non_issue_or_unmilestoned_item_is_ignored(gate, linked):
+    code, output, *_ = gate(body="Refs #12", milestone="v0.2.0", issues={12: linked})
+    assert code == 0 and "Routine PR" in output
+
+
+@pytest.mark.parametrize("failure", [404, 403, 429, "http_exception", "network", "json"])
+def test_linked_issue_lookup_failure_is_ignored_gracefully(gate, failure):
+    def answer(path):
+        if path != "/issues/12":
+            return None
+        if isinstance(failure, int):
+            raise HTTPError(API, failure, "Failed", Message(), None)
+        if failure == "http_exception":
+            raise http.client.BadStatusLine("malformed status line")
+        if failure == "network":
+            raise OSError("timeout")
+        raw = io.BytesIO(b"not-json")
+        raw.headers = Message()
+        return raw
+
+    code, output, *_ = gate(body="Closes #12", milestone="v0.2.0", answer=answer)
+    assert code == 0 and "Routine PR" in output
+
+
+def test_self_referencing_issue_number_skips_issue_lookup(gate):
+    code, _, _, requests = gate(body="Refs #42", milestone="v0.1.8")
+    assert code == 0 and requests == ["/pulls/42/files", "/pulls/42"]
+
+
+@pytest.mark.parametrize("fault", [
+    {"draft": None}, {"draft": "false"}, {"title": 123}, {"milestone": "v0.1.8"}, {"milestone": {"title": None}},
+])
+def test_malformed_draft_title_or_milestone_fails_closed(gate, fault):
+    def answer(path):
+        if path == "/pulls/42":
+            return Answer({"user": {"login": "synthetic-author"}, "body": "Closes #1",
+                           "labels": [{"name": "kind:ci"}], **fault})
+
+    code, output, *_ = gate(answer=answer)
+    assert code == 1 and "review-gate could not check" in output
+
+
+@pytest.mark.parametrize("label", ["kind:feat", "kind:perf", "kind:ci"])
+@pytest.mark.parametrize("draft", [False, True])
+def test_frozen_legacy_v1_blocks_non_exempt_edits_on_draft_and_ready(gate, label, draft):
+    code, output, summary, _ = gate(
+        files=[{"filename": FROZEN_V1, "status": "modified"}],
+        labels=(label,),
+        draft=draft,
+        milestone=None if draft else "v0.1.8",
+    )
+    assert code == 1
+    for text in (output, summary):
+        assert "Legacy `apps/web/src/` is frozen" in text
+        assert "`apps/web-v2/`" in text
+        assert f"`{FROZEN_V1}`" in text
+        assert "bug/safety/privacy/security fixes" in text
+        assert "`kind:bug`" in text and "`kind:privacy`" in text and "`kind:safety`" in text and "`kind:security`" in text
+
+
+@pytest.mark.parametrize("labels", [
+    ("kind:bug",),
+    ("kind:privacy",),
+    ("kind:safety",),
+    ("kind:security",),
+    ("kind:feat", "v1-exception"),
+    ("kind:feat", "V1-EXCEPTION"),
+])
+def test_frozen_legacy_v1_allows_permitted_labels(gate, labels):
+    code, output, *_ = gate(files=[{"filename": FROZEN_V1, "status": "modified"}], labels=labels)
+    assert code == 0 and "Routine PR" in output
+
+
+@pytest.mark.parametrize("title", ['Revert "Fix week view"', "revert legacy change", "  Revert something"])
+def test_frozen_legacy_v1_allows_revert_pull_requests(gate, title):
+    code, output, *_ = gate(files=[{"filename": FROZEN_V1, "status": "modified"}], labels=("kind:feat",), title=title)
+    assert code == 0 and "Routine PR" in output
+
+
+@pytest.mark.parametrize("title", ["Reverted week change", "Revert", "Fix revert bug"])
+def test_frozen_legacy_v1_rejects_non_revert_titles(gate, title):
+    code, output, *_ = gate(files=[{"filename": FROZEN_V1, "status": "modified"}], labels=("kind:feat",), title=title)
+    assert code == 1 and "Legacy `apps/web/src/` is frozen" in output
+
+
+def test_frozen_legacy_v1_allows_deletions_and_migrations_out_of_v1(gate):
+    files = [
+        {"filename": FROZEN_V1, "status": "removed"},
+        {"filename": "apps/web-v2/src/week.tsx", "previous_filename": "apps/web/src/old_week.ts", "status": "renamed"},
+    ]
+    code, output, *_ = gate(files=files, labels=("kind:feat",))
+    assert code == 0 and "Routine PR" in output
+
+
+def test_frozen_legacy_v1_blocks_renaming_into_or_within_v1(gate):
+    files = [{"filename": "apps/web/src/renamed.ts", "previous_filename": FROZEN_V1, "status": "renamed"}]
+    code, output, *_ = gate(files=files, labels=("kind:feat",))
+    assert code == 1 and "`apps/web/src/renamed.ts`" in output
+
+
+@pytest.mark.parametrize("exempt_file", ["apps/web/src/generated.ts", "apps/web/src/generated_tables.ts"])
+def test_frozen_legacy_v1_exempts_generated_contract_files(gate, exempt_file):
+    code, output, *_ = gate(files=[{"filename": exempt_file, "status": "modified"}], labels=("kind:feat",))
+    assert code == 0 and "Routine PR" in output
+
+
+def test_frozen_legacy_v1_reports_only_non_exempt_files_and_truncates_long_lists(gate):
+    files = [{"filename": "apps/web/src/generated.ts", "status": "modified"}] + [
+        {"filename": f"apps/web/src/f{i}.ts", "status": "modified"} for i in range(6)
+    ]
+    code, output, *_ = gate(files=files, labels=("kind:feat",))
+    assert code == 1
+    assert "generated.ts" not in output
+    assert "(+1 more)" in output
+
+
+def test_critical_pull_request_with_verdict_still_enforces_freeze_and_milestone(gate):
+    code, output, *_ = gate(
+        files=[CRITICAL, {"filename": FROZEN_V1, "status": "modified"}],
+        labels=("kind:feat",),
+        milestone=None,
+        comments=[said(GO)],
+    )
+    assert code == 1
+    assert "Ready PR must set a milestone" in output
+    assert "Legacy `apps/web/src/` is frozen" in output
+    assert "Critical review passed" in output
 
 
 @pytest.mark.parametrize("where", ["comments", "reviews"])
@@ -635,7 +864,7 @@ def test_the_check_is_fast_and_read_only():
     job = workflow()["jobs"]["review-gate"]
     assert job["name"] == "review-gate" and job["if"] == "github.event_name == 'pull_request'"
     assert job["runs-on"] == "ubuntu-24.04" and job["timeout-minutes"] == 5 and "needs" not in job
-    assert job["permissions"] == {"contents": "read", "pull-requests": "read"}
+    assert job["permissions"] == {"contents": "read", "issues": "read", "pull-requests": "read"}
     checkout, check = job["steps"]
     assert checkout["uses"] == "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"
     assert checkout["with"] == {"ref": "main", "persist-credentials": False}
@@ -687,8 +916,11 @@ def test_check_recovers_from_transient_errors_with_backoff(monkeypatch, tmp_path
             raise make_transient()
         if path == "/pulls/42/files":
             return Answer([{"filename": ROUTINE}])
-        return Answer({"user": {"login": "synthetic-author"}, "body": "Closes #1",
-                       "labels": [{"name": "kind:ci"}], "head": {"sha": HEAD}, "changed_files": 1})
+        if path == "/issues/1":
+            return Answer({"state": "open", "milestone": {"title": "v0.1.8"}})
+        return Answer({"user": {"login": "synthetic-author"}, "body": "Closes #1", "draft": False,
+                       "milestone": {"title": "v0.1.8"}, "labels": [{"name": "kind:ci"}],
+                       "head": {"sha": HEAD}, "changed_files": 1})
 
     monkeypatch.setattr(ci_review_gate, "urlopen", urlopen)
     monkeypatch.setattr(ci_http_retry, "SLEEP", delays.append)

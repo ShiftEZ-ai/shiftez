@@ -25,6 +25,25 @@ def test_activation_retires_the_copies_it_replaces(h):
     assert status[new['id']] == 'active' and all(status[o['id']] == 'retired' for o in old) and status[other['id']] == 'active'
 
 
+def test_future_dated_replacement_keeps_predecessor_until_cutover(h):
+    old = h.policy({'kind': 'min_rest', 'hours': 10})
+    new = h.command('coordinator', 'policy.create', {
+        'name': 'Future rest standard', 'owner': 'Dept', 'source': 'Scheduled change',
+        'starts_on': '2099-01-01',
+        'definition': {'severity': 'mandatory', 'exception_allowed': False, 'scope': {},
+                       'rule': {'kind': 'min_rest', 'hours': 11}}})['record']
+
+    activated = h.command('approver', 'policy.activate',
+                          {'reason': 'Scheduled replacement', 'replaces_ids': [old['id']]},
+                          new['id'], new['revision'])
+
+    assert activated['record']['status'] == 'active'
+    current = {row['id']: row for state in ('active', 'proposed', 'retired')
+               for row in h.get('approver', f'/api/policies?status={state}')['policies']}
+    assert current[old['id']]['status'] == 'active'
+    assert current[old['id']]['ends_on'] == '2099-01-01'
+
+
 @pytest.mark.parametrize('already_waiting', [False, True])
 def test_narrower_activation_keeps_wider_safety_until_retirement_is_approved(h, already_waiting):
     wide = h.policy({'kind': 'min_rest', 'hours': 11})

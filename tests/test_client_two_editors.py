@@ -206,20 +206,121 @@ def test_the_date_sets_of_a_series_are_one_question_with_its_other_settings(clie
         return {'definition': {'interval_weeks': weeks, **sets}}
     none = {'excluded_date_set_ids': [], 'suspend_default_date_set_ids': []}
     skips = {**none, 'excluded_date_set_ids': ['holidays']}
+    suspends = {**none, 'suspend_default_date_set_ids': ['holidays']}
     plain = {'id': 's1', 'revision': 1, 'name': 'Weekly', **series(1)}
     skipping = {**plain, **series(1, excluded_date_set_ids=['holidays'])}
+    suspending = {**plain, **series(1, suspend_default_date_set_ids=['holidays'])}
     form, form_skipping = {'name': 'Weekly', **series(1, **none)}, {'name': 'Weekly', **series(1, **skips)}
-    added, both, removed = run(client_modules, MERGE, [
+    form_suspending = {'name': 'Weekly', **series(1, **suspends)}
+    (added, both, removed, removed_suspend, mine_skip_theirs_weeks, mine_suspend_theirs_weeks,
+     cross_lists, both_same_skip, both_same_suspend, untouched) = run(client_modules, MERGE, [
         case('recurring_series', plain, series(1, excluded_date_set_ids=['holidays']), form, {'name': 'Weekly 2'}),
         case('recurring_series', plain, series(1, excluded_date_set_ids=['holidays']), form, series(2, **none)),
-        case('recurring_series', skipping, series(1), form_skipping, series(2, **skips))])
-    sets = 'definition.excluded_date_set_ids'
-    assert added['asks'] == {sets: False} and added['theirs'] == {'name': 'Weekly 2', **series(1, **skips)}
-    assert both['asks'] == removed['asks'] == {sets: True, 'definition.interval_weeks': True}
+        case('recurring_series', skipping, series(1), form_skipping, series(2, **skips)),
+        case('recurring_series', suspending, series(1), form_suspending, series(2, **suspends)),
+        case('recurring_series', plain, series(2), form, series(1, **skips)),
+        case('recurring_series', plain, series(2), form, series(1, **suspends)),
+        case('recurring_series', plain, series(1, suspend_default_date_set_ids=['holidays']), form, series(1, **skips)),
+        case('recurring_series', plain, series(1, excluded_date_set_ids=['winter']), form,
+             series(1, **{**none, 'excluded_date_set_ids': ['summer']})),
+        case('recurring_series', plain, series(1, suspend_default_date_set_ids=['winter']), form,
+             series(1, **{**none, 'suspend_default_date_set_ids': ['summer']})),
+        case('recurring_series', plain, {'name': 'Weekly 2'}, form, {'description': 'Note'})])
+    skip_path, suspend_path = 'definition.excluded_date_set_ids', 'definition.suspend_default_date_set_ids'
+    assert added['asks'] == {skip_path: False} and added['theirs'] == {'name': 'Weekly 2', **series(1, **skips)}
+    assert both['asks'] == removed['asks'] == {skip_path: True, 'definition.interval_weeks': True}
     assert both['mine'] == {'name': 'Weekly', **series(2, **none)} and both['theirs'] == {'name': 'Weekly', **series(1, **skips)}
-    # Taken away by the other person: left out, and the server keeps what is stored, which is none.
+    # Taken away by the other person: sent as an explicit empty list.
     assert removed['mine'] == {'name': 'Weekly', **series(2, **skips)}
-    assert removed['theirs'] == {'name': 'Weekly', **series(1, suspend_default_date_set_ids=[])}
+    assert removed['theirs'] == {'name': 'Weekly', **series(1, **none)}
+    assert removed_suspend['asks'] == {suspend_path: True, 'definition.interval_weeks': True}
+    assert removed_suspend['mine'] == {'name': 'Weekly', **series(2, **suspends)}
+    assert removed_suspend['theirs'] == {'name': 'Weekly', **series(1, **none)}
+    # Mine adds a date set while theirs changes the interval: each side stays whole, never mixed.
+    assert mine_skip_theirs_weeks['asks'] == {skip_path: True, 'definition.interval_weeks': True}
+    assert mine_skip_theirs_weeks['mine'] == {'name': 'Weekly', **series(1, **skips)}
+    assert mine_skip_theirs_weeks['theirs'] == {'name': 'Weekly', **series(2, **none)}
+    assert mine_suspend_theirs_weeks['asks'] == {suspend_path: True, 'definition.interval_weeks': True}
+    assert mine_suspend_theirs_weeks['mine'] == {'name': 'Weekly', **series(1, **suspends)}
+    assert mine_suspend_theirs_weeks['theirs'] == {'name': 'Weekly', **series(2, **none)}
+    # Mine changes one list while theirs changes the other: one question, wholly one version.
+    assert cross_lists['asks'] == {skip_path: True, suspend_path: True}
+    assert cross_lists['mine'] == {'name': 'Weekly', **series(1, **skips)}
+    assert cross_lists['theirs'] == {'name': 'Weekly', **series(1, **suspends)}
+    # Both change the same list.
+    assert both_same_skip['asks'] == {skip_path: True}
+    assert both_same_skip['mine'] == {'name': 'Weekly', **series(1, **{**none, 'excluded_date_set_ids': ['summer']})}
+    assert both_same_skip['theirs'] == {'name': 'Weekly', **series(1, **{**none, 'excluded_date_set_ids': ['winter']})}
+    assert both_same_suspend['asks'] == {suspend_path: True}
+    assert both_same_suspend['mine'] == {'name': 'Weekly', **series(1, **{**none, 'suspend_default_date_set_ids': ['summer']})}
+    assert both_same_suspend['theirs'] == {'name': 'Weekly', **series(1, **{**none, 'suspend_default_date_set_ids': ['winter']})}
+    # Healthy case: nobody touches either list, and no question appears.
+    assert untouched['asks'] == {'name': False}
+    assert untouched['theirs'] == {'name': 'Weekly 2', 'description': 'Note', **series(1, **none)}
+
+
+@pytest.mark.parametrize('field', ['excluded_date_set_ids', 'suspend_default_date_set_ids'])
+def test_a_series_date_set_added_then_removed_across_revisions_still_asks(client_modules, field):
+    """The other person adds a date set on rev 2 and removes it on rev 3: rev 3 omits it again, yet still asks."""
+    row = {'id': 's1', 'revision': 1, 'name': 'Weekly', 'definition': {'interval_weeks': 1}}
+    none = {'excluded_date_set_ids': [], 'suspend_default_date_set_ids': []}
+    got = run(client_modules, r"""
+document.getElementById=()=>null;globalThis.window=globalThis;
+const m=await mod('two_editors.js'),dom=await mod('dom.js'),api=await mod('api.js');
+const {row,field,none}=p,stale=new api.ApiError('STALE_REVISION','x',409);
+let record={...row,revision:2,definition:{interval_weeks:1,[field]:['holidays']}};
+globalThis.fetch=async u=>json(String(u).includes('/api/catalogues')?{recurring_series:[record]}:{});
+const form=dom.el('form',{}),typed={name:'Weekly',definition:{interval_weeks:1,...none}};document.body.append(form);
+const both=m.twoEditors(form,'recurring_series',row,()=>structuredClone(typed),(await mod('bulk_change.js')).bulkWords);
+const slot=form.querySelector('.two-editors'),radios=()=>slot.querySelectorAll('input');
+const pick=r=>{for(const x of radios())x.checked=x===r;r.dispatchEvent(new Event('change',{bubbles:true}));};
+typed.definition[field]=['summer'];
+form.dispatchEvent(new Event('submit'));await both.refused(stale);
+record={...row,revision:3,definition:{interval_weeks:1}};
+form.dispatchEvent(new Event('submit'));await both.refused(stale);
+let blocked=false;try{both.settled();}catch(e){blocked=e.message.includes('Choose');}
+const out={revision:both.revision(),blocked,checked:radios().map(r=>!!r.checked)};
+if(blocked){pick(radios()[1]);both.settled();out.theirs=both.value();pick(radios()[0]);out.mine=both.value();}
+console.log(JSON.stringify(out));process.exit(0);""", {'row': row, 'field': field, 'none': none})
+    assert got['revision'] == 3 and got['blocked'] is True and got['checked'] == [False, False]
+    assert got['theirs'] == {'name': 'Weekly', 'definition': {'interval_weeks': 1, **none}}
+    assert got['mine'] == {'name': 'Weekly', 'definition': {'interval_weeks': 1, **none, field: ['summer']}}
+
+
+def test_omitted_optional_definition_settings_are_not_mixed_or_lost(client_modules):
+    """Operating calendar date_set_rules and duty type mandatory_compensation are omitted by the server when empty/unset."""
+    day_a = [{'weekday': 0, 'windows': [{'start_time': '08:00', 'end_time': '16:00'}]}]
+    day_b = [{'weekday': 0, 'windows': [{'start_time': '09:00', 'end_time': '17:00'}]}]
+    rule_a = [{'date_set_id': 'ds1', 'entry_names': [], 'windows': []}]
+    cal_plain = {'id': 'c1', 'revision': 1, 'name': 'Main', 'definition': {'timezone': 'UTC', 'week': day_a, 'overrides': []}}
+    cal_with_rule = {**cal_plain, 'definition': {**cal_plain['definition'], 'date_set_rules': rule_a}}
+    cal_form = {'name': 'Main', 'definition': {'timezone': 'UTC', 'week': day_a, 'overrides': [], 'date_set_rules': []}}
+    cal_form_rule = {'name': 'Main', 'definition': {'timezone': 'UTC', 'week': day_a, 'overrides': [], 'date_set_rules': rule_a}}
+
+    terms_a = {'date_set_id': 'ds1', 'participation': 'staff', 'overtime_rate_bps': 15000}
+    duty_plain = {'id': 'd1', 'revision': 1, 'name': 'Clinic', 'definition': {'purpose': 'staffed', 'maximum_duration_minutes': 480}}
+    duty_form = {'name': 'Clinic', 'definition': {'purpose': 'staffed', 'maximum_duration_minutes': 480}}
+
+    cal_mix, cal_removed, cal_clean, duty_mix, duty_clean = run(client_modules, MERGE, [
+        case('operating_calendars', cal_plain, {'definition': {**cal_plain['definition'], 'week': day_b}},
+             cal_form, {'definition': {**cal_form['definition'], 'date_set_rules': rule_a}}),
+        case('operating_calendars', cal_with_rule, {'definition': cal_plain['definition']},
+             cal_form_rule, {'definition': {**cal_form_rule['definition'], 'week': day_b}}),
+        case('operating_calendars', cal_plain, {'name': 'Main 2'}, cal_form, {'description': 'Note'}),
+        case('assignment_types', duty_plain, {'definition': {**duty_plain['definition'], 'maximum_duration_minutes': 600}},
+             duty_form, {'definition': {**duty_form['definition'], 'mandatory_compensation': terms_a}}),
+        case('assignment_types', duty_plain, {'name': 'Clinic 2'}, duty_form, {'description': 'Note'}),
+    ])
+    assert cal_mix['asks'] == {'definition.week': True, 'definition.date_set_rules': True}
+    assert cal_mix['mine']['definition'] == {**cal_form['definition'], 'date_set_rules': rule_a}
+    assert cal_mix['theirs']['definition'] == {**cal_form['definition'], 'week': day_b}
+    assert cal_removed['asks'] == {'definition.week': True, 'definition.date_set_rules': True}
+    assert cal_removed['theirs']['definition'] == {**cal_form['definition'], 'date_set_rules': []}
+    assert cal_clean['asks'] == {'name': False}
+    assert duty_mix['asks'] == {'definition.maximum_duration_minutes': True, 'definition.mandatory_compensation': True}
+    assert duty_mix['mine']['definition'] == {**duty_form['definition'], 'mandatory_compensation': terms_a}
+    assert duty_mix['theirs']['definition'] == {'purpose': 'staffed', 'maximum_duration_minutes': 600}
+    assert duty_clean['asks'] == {'name': False} and 'mandatory_compensation' not in duty_clean['theirs']['definition']
 
 
 def test_what_the_form_does_not_show_never_asks_and_is_sent_as_stored_now(client_modules):

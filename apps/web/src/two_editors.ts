@@ -24,11 +24,15 @@ const empty=(v:unknown)=>v===''||v==null||Array.isArray(v)&&!v.length;
 const SPARSE=new Set(['audience','default_audience','entries']);
 const filled=(v:unknown):unknown=>Array.isArray(v)?v.map(filled):plain(v)?Object.fromEntries(Object.entries(v).filter(([,x])=>!empty(x)&&x!==false).map(([k,x])=>[k,filled(x)])):v;
 const same=(path:string,a:unknown,b:unknown)=>{const n=(x:unknown)=>{const v=openDays(SPARSE.has(path)?filled(x):x);return empty(v)?'':exact(v);};return n(a)===n(b);};
-/** A series form sends its clock choices only when they were changed there, and a record without any has no such setting:
- *  always compared, so that no choice of the other person is kept or lost unseen. */
-const CLOCK='definition.time_overrides';
+/** Stored settings the server leaves out when empty or unset (exclude_if in schemas.py): still compared so an edit on
+ *  one side is never kept or lost unseen. */
+const OMITTED_STORED:Record<string,()=>Values>={
+  recurring_series:()=>({'definition.time_overrides':{},'definition.excluded_date_set_ids':[],'definition.suspend_default_date_set_ids':[]}),
+  operating_calendars:()=>({'definition.date_set_rules':[]}),
+  assignment_types:()=>({'definition.mandatory_compensation':null}),
+};
 /** The stored switch, not today's state of a dated record. */
-const stored=(kind:string,r:Row):Values=>({...(kind==='recurring_series'?{[CLOCK]:{}}:{}),...flat({...r,active:r.configured_active??r.active})});
+const stored=(kind:string,r:Row):Values=>({...OMITTED_STORED[kind]?.(),...flat({...r,active:r.configured_active??r.active})});
 
 const DATES=['starts_on','ends_on','active','inactive_from'];
 /** Fields that only mean something together, by kind: half of each version could be a record nobody meant. In every kind
@@ -85,7 +89,7 @@ const carried=<T extends Values>(kind:string,v:T,from?:Values):T=>(CARRIED[kind]
  *  `opened` and `now` what the form would send then and now. `meant`: fields it opened with already changed. */
 export function differences(kind:string,was:Row,latest:Row,opened:Values,now:Values,meant:readonly string[]=[],previouslyChanged?:ReadonlySet<string>):Difference[]{
   const w=stored(kind,carried(kind,was)),l=stored(kind,carried(kind,latest)),o=flat(carried(kind,opened)),n=flat(carried(kind,now));
-  const paths=[...new Set([...Object.keys(o),...Object.keys(n),...(kind==='recurring_series'?[CLOCK]:[])])].filter(p=>!CONSTANT.includes(p));
+  const paths=[...new Set([...Object.keys(o),...Object.keys(n),...(kind==='recurring_series'?Object.keys(OMITTED_STORED.recurring_series()):[])])].filter(p=>!CONSTANT.includes(p));
   const typed=new Set(paths.filter(p=>meant.includes(p)||exact(o[p])!==exact(n[p]))),touched=new Set([...typed].map(p=>keyOf(kind,p)));
   const all=paths.flatMap(path=>{
     if(!(path in w)&&!(path in l))return [];  // asked only when sending (send to the inbox again)
@@ -103,7 +107,7 @@ export function merged(kind:string,was:Row,latest:Row,opened:Values,now:Values,f
   for(const d of found){
     if(side(d)==='mine')n[d.path]??=d.mine;
     // Left out by the form while unchanged (a contact it cannot show): left out, the server keeps what is stored.
-    else if((kind==='people'||kind==='recurring_series')&&o[d.path]===undefined)delete n[d.path];
+    else if((kind==='people'||kind==='recurring_series'||kind==='assignment_types')&&o[d.path]===undefined)delete n[d.path];
     else n[d.path]=d.theirs;
   }
   const out:Values={},definition:Values={};

@@ -1071,7 +1071,12 @@ case "$1 $2" in
   "pr create") [[ -z "$PR_CREATE_FAILS" ]] && echo https://example.test/pull/1 ;;
   "issue create") echo https://example.test/issues/1 ;;
   "issue close") [[ "$3" != "$CLOSE_FAILS" ]] ;;
-  "api "*) [[ -z "$API_FAILS" ]] && echo "$API_ANSWER" ;;
+  "api "*)
+    if [[ "$2 $3" == "--paginate --slurp" ]]; then
+      [[ -z "$JOBS_FAIL" ]] && echo "$JOBS_JSON"
+    else
+      [[ -z "$API_FAILS" ]] && echo "$API_ANSWER"
+    fi ;;
 esac
 """
 
@@ -1109,6 +1114,7 @@ class GuardRun:
         _git(self.repo, "remote", "add", "origin", str(self.origin))
         (self.repo / "scripts").mkdir()
         (self.repo / "scripts/ci_lkgr_revert.py").write_bytes((ROOT / "scripts/ci_lkgr_revert.py").read_bytes())
+        shutil.copyfile(ROOT / "scripts/ci_retry.py", self.repo / "scripts/ci_retry.py")
         self.temp, tools = tmp_path / "temp", tmp_path / "bin"
         self.lists = self.temp / "failed-nodeids"
         self.lists.mkdir(parents=True)
@@ -1125,7 +1131,7 @@ class GuardRun:
             "OPEN_PRS": "[]", "OPEN_ISSUES": "[]", "PR_CREATE_FAILS": "",
             "API_FAILS": "", "CLOSE_FAILS": "",
             "DOWNLOAD_OUTCOME": "success", "PLAN_RESULT": "success", "STATIC_RESULT": "success",
-            "TESTS_RESULT": "failure", "BROWSER_RESULT": "success",
+            "TESTS_RESULT": "failure", "BROWSER_RESULT": "success", "GITHUB_RUN_ATTEMPT": "1",
         }
 
     def shard(self, name: str, *nodeids: str) -> None:
@@ -1145,6 +1151,17 @@ class GuardRun:
     def step(self, name: str, **env: str) -> tuple[int, dict[str, str]]:
         output = self.temp / "output"
         output.write_text("", encoding="utf-8")
+        if name == "Collect failed tests":
+            jobs = [{"name": key, "conclusion": "success"} for key in ("Plan", "Static checks", "Build web client")]
+            for bucket, label in (("tests", "Full suite"), ("browser", "Browser tests")):
+                failed = {int(file.stem.split("-")[-1]) for file in self.lists.glob(f"failed-nodeids-{bucket}-*.txt")}
+                size = max(failed | {1})
+                env.setdefault(bucket.upper() + "_SHARDS", json.dumps([{"shard": i + 1} for i in range(size)]))
+                for i in range(1, size + 1):
+                    result = "failure" if i in failed else "success"
+                    jobs.append({"name": f"{label} ({i}/{size})", "conclusion": result, "run_attempt": 1,
+                                 "steps": [{"name": "Run shard", "conclusion": result}]})
+            env.setdefault("JOBS_JSON", json.dumps([{"total_count": len(jobs), "jobs": jobs}]))
         # GitHub runs a step's script with bash -e.
         result = subprocess.run(["bash", "-e", "-c", self.scripts[name]], cwd=self.repo, capture_output=True, text=True,
                                 env={**self.env, "API_ANSWER": _runs(**dict(reversed(self.conclusions.items()))),
@@ -1189,7 +1206,7 @@ class GuardRun:
 
 
 @pytest.mark.parametrize(
-    "shards,env,retry,browser",
+    "shards,env,retry,needs_browser",
     [
         ({"tests-1": ["tests/test_a.py::test_x", "tests/test_a.py::test_x"], "tests-2": ["tests/test_b.py::test_y[a b]"]}, {}, "true", "false"),
         ({"browser-1": ["tests/test_browser_a.py::test_x"]}, {"TESTS_RESULT": "success", "BROWSER_RESULT": "failure"}, "true", "true"),
@@ -1209,14 +1226,60 @@ class GuardRun:
         ({"browser-1": ["tests/test_browser_a.py::test_x"]}, {"BROWSER_RESULT": "failure"}, "false", "false"),
     ],
 )
-def test_guard_retries_only_a_short_and_complete_list_of_failed_tests(tmp_path: Path, shards, env, retry, browser):
+def test_guard_retries_only_a_short_and_complete_list_of_failed_tests(tmp_path: Path, shards, env, retry, needs_browser):
     guard = GuardRun(tmp_path, "apps/sample.py")
     for name, nodeids in shards.items():
         guard.shard(name, *nodeids)
     code, outputs = guard.step("Collect failed tests", **env)
     unique = sorted({nodeid for nodeids in shards.values() for nodeid in nodeids})
-    assert (code, outputs) == (0, {"count": str(len(unique)), "retry": retry, "browser": browser})
+    assert (code, outputs) == (0, {"count": str(len(unique)), "retry": retry, "browser": needs_browser})
     assert sorted((guard.temp / "failed_nodeids.txt").read_text(encoding="utf-8").splitlines()) == unique
+
+
+def test_guard_needs_every_failed_shard_even_in_one_matrix(tmp_path: Path):
+    guard = GuardRun(tmp_path, "apps/sample.py")
+    guard.shard("tests-1", "tests/test_a.py::test_a")
+    jobs = [{"name": key, "conclusion": "success"} for key in ("Plan", "Static checks", "Build web client")]
+    jobs += [{"name": f"Full suite ({n}/2)", "conclusion": "failure", "run_attempt": 1,
+              "steps": [{"name": "Run shard", "conclusion": "failure"}]} for n in (1, 2)]
+    jobs.append({"name": "Browser tests (1/1)", "conclusion": "success"})
+
+    def retry(**env):
+        code, outputs = guard.step("Collect failed tests", TESTS_SHARDS='[{"shard":1},{"shard":2}]',
+                                   JOBS_JSON=json.dumps([{"total_count": 6, "jobs": jobs[:4]},
+                                                         {"total_count": 6, "jobs": jobs[4:]}]), **env)
+        assert code == 0, guard.log
+        return outputs["retry"]
+
+    assert retry() == "false"
+    assert guard.finish("") == (0, "open_rollforward_issue")
+    guard.shard("tests-2", "tests/test_a.py::test_b")
+    assert retry() == "true"
+    assert retry(JOBS_FAIL="yes") == "false"
+    jobs[2]["conclusion"] = "failure"  # Web build
+    assert retry() == "false"
+    jobs[2]["conclusion"] = "success"
+    jobs[4]["run_attempt"] = 2
+    assert retry() == "false"
+    jobs[4]["run_attempt"] = 1
+    jobs[4]["steps"].append({"name": "Upload", "conclusion": "failure"})
+    assert retry() == "false"
+    jobs.pop()
+    assert retry() == "false"
+
+
+def test_guard_requires_the_retry_to_pass_each_named_test(tmp_path: Path):
+    guard = GuardRun(tmp_path, "apps/sample.py")
+    guard.shard("tests-1", "test_sample.py::test_a", "test_sample.py::test_b")
+    guard.step("Collect failed tests")
+    sample = guard.repo / "test_sample.py"
+    for body, expected in [("pass", "0"), ("import pytest; pytest.skip()", "")]:
+        sample.write_text(f"def test_a(): pass\ndef test_b(): {body}\n", encoding="utf-8")
+        code, outputs = guard.step("Retry the failed tests once", PATH=f"{Path(sys.executable).parent}:{guard.env['PATH']}",
+                                   PYTEST_ADDOPTS="", PYTEST_PLUGINS="", PYTHONDONTWRITEBYTECODE="1")
+        assert code == 0 and "passed" in guard.log, guard.log
+        assert outputs == {"exit_code": expected}, guard.log
+    assert guard.finish(outputs["exit_code"]) == (0, "open_rollforward_issue")
 
 
 @pytest.mark.parametrize("step", ["Retry the failed tests once", "Run the failed tests on current main"])

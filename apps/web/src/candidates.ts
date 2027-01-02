@@ -2,6 +2,7 @@ import {abortSlot,awaitJob,command,latestSignal,pageReadSignal,probeWorkers,requ
 import type {Row as Reply} from './types.js';
 
 type Row=Record<string,any>;
+type HoldJob=(release:()=>void,jobId:string)=>void;
 
 /** One candidate check owns one server consumer token. A shared job is never cancelled globally. */
 export type AskDeps={post:(body:Row)=>Promise<Row>;wait:(job:Row,o:{seen:(job:Row)=>void;stop:()=>boolean})=>Promise<Row|null>;
@@ -18,7 +19,7 @@ const STALE_WORDS='The rota changed while who can work it was being checked. Not
 
 /** Queue or await one consumer. Late answers are ignored after the consumer is inactive. */
 export async function askCandidates(body:Row,deps:AskDeps,o:{onPage:(rows:Row)=>void;stopped:()=>boolean;
-  held?:(release:()=>void)=>void}):Promise<Row>{
+  held?:HoldJob}):Promise<Row>{
   let queued:Row;
   try{queued=await deps.post(body);}
   catch(error){if(o.stopped())throw Object.assign(new Error('Another session was chosen.'),{code:'STOPPED'});throw error;}
@@ -31,9 +32,9 @@ export async function askCandidates(body:Row,deps:AskDeps,o:{onPage:(rows:Row)=>
   const job=queued.job as Row,token=String(queued.consumer_token||'');
   let held:Row|null=null,seen:unknown=null,done=!token;
   const release=()=>{if(done)return;done=true;void deps.release(job,token);};
-  o.held?.(release);
+  o.held?.(release,job.id);
   const last=await deps.wait(job,{stop:o.stopped,seen:j=>{
-    if(o.stopped())return;
+    if(o.stopped()||j.status!=='running')return;
     const page=j.progress?.result;
     if(page&&page!==seen&&page.provisional_page){seen=page;held=mergePage(held,page);if(!o.stopped())o.onPage(held);}
   }}).catch(error=>{release();throw error;});
@@ -48,7 +49,7 @@ export async function askCandidates(body:Row,deps:AskDeps,o:{onPage:(rows:Row)=>
 export const assignFingerprint=(candidate:Row,result:Row)=>String(candidate.assignment_stamp||candidate.source_fingerprint||
   result.assignment_stamp||result.source_fingerprint||'');
 
-export function fillOptions(body:Row,o:{onPage?:(rows:Row)=>void;stopped?:()=>boolean;held?:(release:()=>void)=>void;slot?:string;waitSignal?:AbortSignal}={}):Promise<Reply>{
+export function fillOptions(body:Row,o:{onPage?:(rows:Row)=>void;stopped?:()=>boolean;held?:HoldJob;slot?:string;waitSignal?:AbortSignal}={}):Promise<Reply>{
   const signal=o.slot?latestSignal(o.slot):undefined;
   return <Promise<Reply>>askCandidates(body,{post:b=>probeWorkers().then(up=>{
       if(signal?.aborted||o.stopped?.())throw Object.assign(new Error('Another session was chosen.'),{code:'STOPPED'});
@@ -59,86 +60,147 @@ export function fillOptions(body:Row,o:{onPage?:(rows:Row)=>void;stopped?:()=>bo
     {onPage:o.onPage||(()=>{}),stopped:o.stopped||(()=>false),held:o.held});
 }
 
-export type HeldAsk={started:number;readonly page:Reply|null;on:Set<(rows:Reply)=>void>;final:Promise<Reply>;release?:()=>void};
-type Consumer={active:boolean;wait?:AbortController;done:boolean;entry:Entry;view:HeldAsk;releaseFromServer?:()=>void;surface:string};
-type Entry={key:string;stamp:string;started:number;page:Reply|null;on:Set<(rows:Reply)=>void>};
+export type HeldAsk={started:number;readonly page:Reply|null;on:Set<(rows:Reply|null)=>void>;final:Promise<Reply>;release?:()=>void};
+type Consumer={active:boolean;wait?:AbortController;done:boolean;jobId?:string;staleJobs:Set<string>;entry:Entry;view:HeldAsk;
+  releaseFromServer?:()=>void;surface:string};
+type Entry={key:string;active:boolean;started:number;on:HeldAsk['on'];consumers:Set<Consumer>;
+  pages:Map<Consumer,Reply>};
 
 /**
  * Keep one logical key shared between surfaces while each surface owns a separate server consumer token.
  * Replacements get a new entry, so old POSTs, pages and ISSUE_GONE fallbacks cannot revive them.
  */
-export function askRegistry(ask:(body:Row,o:{onPage:(rows:Row)=>void;stopped:()=>boolean;held:(release:()=>void)=>void;slot?:string;waitSignal?:AbortSignal})=>Promise<Reply>){
-  // Only three surfaces (bench, panel and Fix list). Share pages only for the same input stamp.
-  const surfaces=new Map<string,Consumer>();
-  const matching=(c:Consumer|undefined,key:string,stamp:string)=>c?.entry.key===key&&c.entry.stamp===stamp;
-  const fresh=(key:string,stamp:string):Entry=>({key,stamp,started:Date.now(),page:null,on:new Set()});
-  // A window click has no visible consumer until its exact replay. Keep its pages private even from same-key panels.
-  let pending:Consumer|undefined,replaying:Consumer|undefined;
+export function askRegistry(ask:(body:Row,o:{onPage:(rows:Row)=>void;stopped:()=>boolean;held:HoldJob;slot?:string;waitSignal?:AbortSignal})=>Promise<Reply>){
+  const surfaces=new Map<string,Consumer>(),entries=new Map<string,Entry>();
+  let session=0;
+  // A window click has no visible consumer until its exact replay. Its entry stays out of `entries`, so its pages are
+  // private even from same-key panels.
+  let ahead:{consumer:Consumer;stamp:string}|undefined,replaying:Consumer|undefined;
+  const fresh=(key:string):Entry=>({key,active:true,started:Date.now(),on:new Set(),consumers:new Set(),pages:new Map()});
+  const current=(consumer:Consumer)=>consumer===ahead?.consumer
+    ||consumer.entry.active&&entries.get(consumer.entry.key)===consumer.entry;
+  // askCandidates merges progress within each job. Keep each publisher's complete page in arrival order.
+  const latest=(entry:Entry)=>[...entry.pages.values()].at(-1)??null;
+  const withdraw=(consumer:Consumer,staleJob?:string)=>{
+    // ISSUE_GONE can join an ordinary job under a different key. Remember the rejection only
+    // for live consumers of that job and pending POSTs that could already have joined it.
+    for(const entry of staleJob?[...entries.values(),...(ahead?[ahead.consumer.entry]:[])]:[consumer.entry]){
+      const previous=latest(entry);
+      if(staleJob){
+        for(const other of entry.consumers){
+          if(other.jobId===staleJob)entry.pages.delete(other);
+          if(!other.done&&(!other.jobId||other.jobId===staleJob))other.staleJobs.add(staleJob);
+        }
+      }else entry.pages.delete(consumer);
+      const next=latest(entry);
+      if(next!==previous&&[...entry.consumers].some(c=>!c.done))entry.on.forEach(fn=>fn(next));
+    }
+  };
   const stopConsumer=(consumer:Consumer)=>{
     if(!consumer.active)return;
     consumer.active=false;
-    if(pending===consumer)pending=undefined;
+    consumer.entry.consumers.delete(consumer);
+    withdraw(consumer);
+    if(ahead?.consumer===consumer)ahead=undefined;
     consumer.wait?.abort();
     if(surfaces.get(consumer.surface)===consumer){
       surfaces.delete(consumer.surface);
       if(!consumer.wait)abortSlot(`fill-options:${consumer.surface}`);
     }
     consumer.releaseFromServer?.();
+    if(!consumer.entry.consumers.size){
+      consumer.entry.active=false;
+      if(entries.get(consumer.entry.key)===consumer.entry)entries.delete(consumer.entry.key);
+    }
   };
   const make=(entry:Entry,surface:string,body:(finding:string)=>Row,finding:string,accept?:(rows:Row)=>boolean):Consumer=>{
-    const consumer={active:true,done:false,entry,surface} as Consumer;
+    const startedIn=session;
+    const consumer={active:true,done:false,entry,surface,staleJobs:new Set<string>()} as Consumer;
     if(accept)consumer.wait=new AbortController();
-    consumer.view={started:entry.started,get page(){return consumer.active&&!consumer.done?entry.page:null;},on:entry.on,final:Promise.resolve(null as unknown as Reply)};
-    const run=(nextFinding:string):Promise<Reply>=>ask(body(nextFinding),{
-      // Let a displaced prestart receive its POST reply so askCandidates can release the returned token.
-      ...(consumer.wait?{waitSignal:consumer.wait.signal}:{slot:`fill-options:${surface}`}),
-      stopped:()=>!consumer.active,
-      onPage:rows=>{if(!consumer.active||accept&&!accept(rows))return;entry.page=mergePage(entry.page,rows) as Reply;entry.on.forEach(fn=>fn(entry.page!));},
-      held:release=>{consumer.releaseFromServer=release;if(!consumer.active)release();},
-    }).catch(error=>{
-      if(consumer.active&&nextFinding&&(error as {code?:string}).code==='ISSUE_GONE')
-        return run('').then(result=>({...result,issue_gone:true}));
-      throw error;
-    });
-    consumer.view.final=run(finding).then(result=>{
-      if(!consumer.active)throw Object.assign(new Error('Another session was chosen.'),{code:'STOPPED'});
-      if(accept&&!accept(result))throw Object.assign(new Error(STALE_WORDS),{code:'STALE_INPUTS'});
-      consumer.done=true;return result;
-    }).catch(error=>{consumer.done=true;throw error;});
+    const pending=()=>consumer.active&&!consumer.done&&current(consumer);
+    // A replay moves the consumer into the shared entry (held): read the entry each time, never the one it began with.
+    consumer.view={get started(){return consumer.entry.started;},get page(){return pending()?latest(consumer.entry):null;},
+      get on(){return consumer.entry.on;},final:run(finding)};
+    async function run(nextFinding:string):Promise<Reply>{
+      let listening=true,mismatch=false;
+      try{
+        const result=await ask(body(nextFinding),{
+          // Let a displaced prestart receive its POST reply so askCandidates can release the returned token.
+          ...(consumer.wait?{waitSignal:consumer.wait.signal}:{slot:`fill-options:${surface}`}),
+          stopped:()=>!pending(),
+          onPage:rows=>{
+            if(!listening||!pending()||(consumer.jobId&&consumer.staleJobs.has(consumer.jobId))||accept&&!accept(rows))return;
+            const page=rows as Reply,entry=consumer.entry;
+            entry.pages.delete(consumer);
+            entry.pages.set(consumer,page);
+            entry.on.forEach(fn=>fn(page));
+          },
+          held:(release,jobId)=>{
+            if(!consumer.staleJobs.has(jobId))consumer.staleJobs.clear();
+            consumer.jobId=jobId;consumer.releaseFromServer=release;if(!consumer.active)release();
+          },
+        });
+        if(!pending())throw Object.assign(new Error('Another session was chosen.'),{code:'STOPPED'});
+        if(accept&&!accept(result)){mismatch=true;throw Object.assign(new Error(STALE_WORDS),{code:'STALE_INPUTS'});}
+        consumer.done=true;
+        withdraw(consumer);
+        return result;
+      }catch(error){
+        listening=false;
+        const code=(error as {code?:string}).code;
+        if(pending()&&nextFinding&&code==='ISSUE_GONE'){
+          withdraw(consumer);
+          consumer.jobId=undefined;
+          consumer.staleJobs.clear();
+          return run('').then(result=>({...result,issue_gone:true}));
+        }
+        consumer.done=true;
+        // Closing this view can race the error handler. The job still failed for its other consumers.
+        // An answer that only differs from this press's inputs says nothing against the job itself.
+        if(startedIn===session)withdraw(consumer,code==='STALE_INPUTS'&&!mismatch?consumer.jobId:undefined);
+        throw error;
+      }
+    }
     return consumer;
   };
+  /** Starts one surface's check before it can be shown. Only `replay` with the same key and inputs (`stamp`) may take it. */
   const prepare=(surface:string,key:string,body:()=>Row,stamp:string,accept:(rows:Row)=>boolean)=>{
-    if(pending)stopConsumer(pending);
-    if(matching(surfaces.get(surface),key,stamp))return;
-    const own=pending=make(fresh(key,stamp),surface,body,'',accept);
+    if(ahead)stopConsumer(ahead.consumer);
+    if(surfaces.get(surface)?.entry.key===key)return;
+    const entry=fresh(key),own=make(entry,surface,body,'',accept);
+    entry.consumers.add(own);ahead={consumer:own,stamp};
     // The visible consumer handles failure on replay. Abandonment has no UI.
     const signal=pageReadSignal(),leave=()=>stopConsumer(own);
     signal.addEventListener('abort',leave,{once:true,signal:own.wait!.signal});
     const off=()=>signal.removeEventListener('abort',leave);
     own.view.final.then(off,off);
-    return {release:()=>{if(pending===own)stopConsumer(own);},
+    return {release:()=>{if(ahead?.consumer===own)stopConsumer(own);},
       replay:(send:()=>void)=>{if(signal.aborted)return send();replaying=own;try{send();}finally{replaying=undefined;}}};
   };
   const held=(surface:string,key:string,body:(finding:string)=>Row,finding='',stamp=''):HeldAsk=>{
     const prior=surfaces.get(surface);
-    if(prior&&matching(prior,key,stamp))return prior.view;
+    if(prior&&prior.entry.key===key&&prior.active)return prior.view;
     if(prior)stopConsumer(prior);
-    if(pending&&pending===replaying&&pending.surface===surface&&matching(pending,key,stamp)&&!finding){
-      const own=pending;pending=undefined;
-      surfaces.set(surface,own);
+    let entry=entries.get(key);
+    if(!entry||!entry.active){entry=fresh(key);entries.set(key,entry);}
+    if(ahead&&ahead.consumer===replaying&&ahead.stamp===stamp&&replaying.surface===surface&&replaying.entry.key===key&&!finding){
+      const own=replaying,page=latest(own.entry);
+      ahead=undefined;own.entry=entry;
+      entry.consumers.add(own);surfaces.set(surface,own);
+      if(page){entry.pages.set(own,page);entry.on.forEach(fn=>fn(page));}
       return own.view;
     }
-    const shared=[...surfaces.values()].find(c=>matching(c,key,stamp));
-    const consumer=make(shared?.entry||fresh(key,stamp),surface,body,finding);
-    surfaces.set(surface,consumer);
+    const consumer=make(entry,surface,body,finding);
+    entry.consumers.add(consumer);surfaces.set(surface,consumer);
     return consumer.view;
   };
   return {
-    held,prepare,
-    has:(key:string)=>[...surfaces.values()].some(c=>c.entry.key===key),
-    forget:(key:string)=>{if(pending?.entry.key===key)stopConsumer(pending);
-      for(const c of surfaces.values())if(c.entry.key===key)stopConsumer(c);},
+    held,
+    has:(key:string)=>{const entry=entries.get(key);return !!entry&&entry.active&&entry.consumers.size>0;},
+    prepare,
+    forget:(key:string)=>{if(ahead?.consumer.entry.key===key)stopConsumer(ahead.consumer);
+      const entry=entries.get(key);if(!entry)return;for(const consumer of [...entry.consumers])stopConsumer(consumer);},
     stop:(surface:string)=>{const consumer=surfaces.get(surface);if(consumer)stopConsumer(consumer);},
-    reset:()=>{if(pending)stopConsumer(pending);for(const c of surfaces.values())stopConsumer(c);},
+    reset:()=>{session++;if(ahead)stopConsumer(ahead.consumer);for(const consumer of [...surfaces.values()])stopConsumer(consumer);entries.clear();surfaces.clear();},
   };
 }

@@ -300,6 +300,22 @@ def _trainee_ranks(data, policy):
     return {**data, 'categories': data['_duty_categories'], '_categories_cache': {}}
 
 
+def _paired_sessions_by_person(shifts):
+    """Keep session order and the first seat per person, even when that seat has no supervisor."""
+    paired = defaultdict(list)
+    for shift in shifts:
+        seen = set()
+        for participant in shift['participants']:
+            pid = participant['person_id']
+            if pid in seen:
+                continue
+            seen.add(pid)
+            supervisor = participant.get('supervisor_person_id')
+            if supervisor and supervisor != pid:
+                paired[pid].append((shift, participant))
+    return paired
+
+
 def evaluate_supervision_continuity(data, shifts, focus, policies, add, check):
     """Evaluate active ``supervision_continuity`` rules across continuing rotation windows."""
     from .validation import effective_type_definition, policy_applies, qualified_supervisor, trainee_intervals
@@ -317,6 +333,7 @@ def evaluate_supervision_continuity(data, shifts, focus, policies, add, check):
     zone = data['organisation']['timezone']
     local_tz = ZoneInfo(zone)
     facts, active_shifts = _counted_sessions(data, shifts)
+    paired = None
 
     for policy in continuity_policies:
         check()
@@ -331,20 +348,17 @@ def evaluate_supervision_continuity(data, shifts, focus, policies, add, check):
             missed = {}  # span -> (cost percent so far, the last finding: a missed fallback says more than the usual window)
             for (period_days, minimum, percent), (span_start, span_end, windows) in _spans_by_step(
                     data, policy, pid, rota_start, rota_end):
+                if paired is None:
+                    paired = _paired_sessions_by_person(active_shifts)
                 # Track per-window pairing counts per eligible supervisor.
                 counts = [defaultdict(int) for _ in windows]
-                for shift in active_shifts:
+                for shift, participant in paired.get(pid, ()):
                     a, b = aware(shift['start']), aware(shift['end'])
                     day = a.astimezone(local_tz).date()
                     w_idx = _window_index(day, windows)
                     if w_idx is None:
                         continue
-                    participant = next((p for p in shift['participants'] if p['person_id'] == pid), None)
-                    if participant is None:
-                        continue
-                    sup_id = participant.get('supervisor_person_id')
-                    if not sup_id or sup_id == pid:
-                        continue
+                    sup_id = participant['supervisor_person_id']
                     if not policy_applies(data, policy, pid, shift, a, b):
                         continue
                     definition = effective_type_definition(data, shift)

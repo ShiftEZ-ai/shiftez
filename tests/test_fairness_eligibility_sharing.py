@@ -158,6 +158,32 @@ def test_department_data_reuse_follows_input_revisions_and_bypasses_writes(h, mo
     assert read()['people'][a]['display_name'] == 'Synthetic renamed colleague' and len(builds) == 5
 
 
+def test_empty_reference_skips_department_only_without_filters(monkeypatch):
+    actor = Actor('viewer', 'dept', 'org', 'Synthetic viewer', frozenset({'staff'}), 'person', '')
+    meta = {'published_count': 0, 'has_overtime': False, 'timezone': 'UTC'}
+    monkeypatch.setattr(fairness_service, '_dashboard_inputs', lambda *a, **kw: ((), None, meta))
+    monkeypatch.setattr(fairness_service, '_read_only', lambda db: True)
+    data = {'workspace': {'department_id': 'dept'}, 'organisation': {'timezone': meta['timezone']},
+            'department': {}, 'locations': {}, 'people': {}}
+    monkeypatch.setattr(fairness_service, 'department_data', lambda *a, **kw: data)
+    loads = counting(monkeypatch, 'department_data')
+
+    def read(metric, **filters):
+        return fairness_service.distribution(None, actor, metric, starts_on=FIRST, ends_on=LAST, **filters)
+
+    for metric in fairness_service.f.LEDGER_KEY:
+        loads.clear()
+        empty = read(metric)
+        assert not loads
+        assert empty['people'] == [] and empty['months'] == {} and empty['groups'] == []
+        for filters in ({'type_ids': ['t']}, {'location_ids': ['l']}, {'service_ids': ['s']},
+                        {'who': ''}, {'group_by': 'tags'}):
+            loads.clear()
+            expected = {**empty, 'group_kind': 'people'} if 'group_by' in filters else empty
+            assert read(metric, **filters) == expected
+            assert loads
+
+
 @pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
 def test_distribution_measures_share_one_eligibility_build(h, monkeypatch):
     a, b, c = h.seed['people']

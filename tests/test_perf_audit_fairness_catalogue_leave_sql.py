@@ -1,6 +1,7 @@
 """SQL-count and response-parity regressions for audit log, fairness, catalogues, settings history, and leave reads."""
 from contextlib import contextmanager
 from datetime import date, datetime, timezone
+import json
 
 from sqlalchemy import event, select
 
@@ -72,6 +73,30 @@ def test_audit_log_subjects_and_displayed_reason_batch_sql_with_parity(h):
         assert ': ' in by_id['ev-mem']['target_label'] and ': ' in by_id['ev-elig']['target_label']
         assert ' to ' in by_id['ev-role']['target_label'] and by_id['ev-acct']['target_label']
         assert all(row.get('summary') for row in projected)
+
+
+def test_empty_distribution_omits_period_sql_until_an_audience_is_selected(h):
+    client = h.client('coordinator')
+    url = f'/api/fairness/distribution?metric=overtime_hours&starts_on={FIRST}&ends_on={LAST}'
+    with fairness._fairness_cache_lock:
+        fairness._department_data_cache.clear()
+    with capture_selects(h.app.state.engine) as empty_reads:
+        response = client.get(url)
+    assert response.status_code == 200
+    assert response.json() == {
+        'metric': 'overtime_hours', 'unit': 'overtime h', 'starts_on': str(FIRST), 'ends_on': str(LAST),
+        'people': [], 'basis': 'reference_offered', 'share_by': 'offered', 'months': {}, 'group_kind': None, 'groups': []}
+    assert empty_reads and not any('FROM eligibilities' in sql for sql in empty_reads)
+    assert client.get(url, headers={'If-None-Match': response.headers['etag']}).status_code == 304
+
+    person = h.seed['people'][0]
+    who = {'conditions': [{'field': 'person_ids', 'op': 'any', 'values': [person]}]}
+    with capture_selects(h.app.state.engine) as selected_reads:
+        selected = client.get(url + '&who=' + json.dumps(who))
+    assert selected.status_code == 200
+    assert any('FROM eligibilities' in sql for sql in selected_reads)
+    [row] = selected.json()['people']
+    assert row['person_id'] == person and row['value'] == row['overtime_offered_hours'] == 0
 
 
 def test_fairness_distribution_exposure_and_person_fairness_sql_bounds(h):

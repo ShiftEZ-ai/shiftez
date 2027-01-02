@@ -19,6 +19,31 @@ OUTGOING = 'ffffffff-ffff-4fff-8fff-ffffffffffff'
 HANDOVER = 'HANDOVER_OVERLAP'
 
 
+_PAUSES = {0: ((14,), (1,)), 5: ((5, 11), (1, 7, 13)), 10: ((10,), (5,)), 14: ((14,), (1,)), 15: ((14,), (1,), (0,))}
+
+
+def _segments(start, end, day, pauses):
+    points = [start, *(f'2026-10-{day:02}T08:{m:02}:00+02:00' for p in pauses for m in (p, p + 1)), end]
+    return [{'start': a, 'end': b} for a, b in zip(points[0::2], points[1::2], strict=True)]
+
+
+def _pair_shifts(day, minutes, *, outgoing, incoming):
+    people = [_uid('person-1'), _uid('person-2')]
+    if minutes == 15:
+        people.append(_uid('person-3'))
+    return [
+        {'id': outgoing, 'start': f'2026-10-{day:02}T07:00:00+02:00', 'end': f'2026-10-{day:02}T08:16:00+02:00',
+         'people': people},
+        {'id': incoming, 'start': f'2026-10-{day:02}T08:00:00+02:00', 'end': f'2026-10-{day:02}T16:00:00+02:00',
+         'people': [PERSON] if minutes else []},
+    ]
+
+
+def _apply_pauses(shift, day, minutes):
+    for person, pauses in zip(shift['participants'], _PAUSES[minutes], strict=False):
+        person['segments'] = _segments(person['start'], person['end'], day, pauses)
+
+
 def _rota(minutes, *, outgoing=OUTGOING, other_rules=()):
     duty_type = _uid('type-sat-clinic')
     rule = _policy('Handover', {
@@ -26,20 +51,27 @@ def _rota(minutes, *, outgoing=OUTGOING, other_rules=()):
         'from_type_id': duty_type, 'from_start': '07:00', 'to_type_id': duty_type, 'to_start': '08:00',
     })
     # Complementary breaks keep the outgoing duty covered but interrupt each person's meeting.
-    people = [_uid('person-1'), _uid('person-2')]
-    if minutes == 15:
-        people.append(_uid('person-3'))
-    data = _snapshot(('A', 'B', 'C', 'D'), shifts=[
-        {'id': outgoing, 'start': '2026-10-17T07:00:00+02:00', 'end': '2026-10-17T08:16:00+02:00',
-         'people': people},
-        {'id': INCOMING, 'start': '2026-10-17T08:00:00+02:00', 'end': '2026-10-17T16:00:00+02:00',
-         'people': [PERSON] if minutes else []},
-    ], policies=[rule, *other_rules])
-    for person, pause in zip(data['shifts'][0]['participants'], (14, 1, 0), strict=False):
-        person['segments'] = [
-            {'start': person['start'], 'end': f'2026-10-17T08:{pause:02}:00+02:00'},
-            {'start': f'2026-10-17T08:{pause + 1:02}:00+02:00', 'end': person['end']},
-        ]
+    data = _snapshot(('A', 'B', 'C', 'D'),
+                     shifts=_pair_shifts(17, minutes, outgoing=outgoing, incoming=INCOMING),
+                     policies=[rule, *other_rules])
+    _apply_pauses(data['shifts'][0], 17, minutes)
+    data['fingerprint'] = digest(data['shifts'])
+    return data
+
+
+def _two_handovers(minutes_a, minutes_b):
+    duty_type = _uid('type-sat-clinic')
+    rule = _policy('Handover', {
+        'kind': 'handover_overlap', 'service_id': _uid('service-sat-clinic'), 'minutes': 15,
+        'from_type_id': duty_type, 'from_start': '07:00', 'to_type_id': duty_type, 'to_start': '08:00',
+    })
+    shifts = [
+        *_pair_shifts(17, minutes_a, outgoing=OUTGOING, incoming=INCOMING),
+        *_pair_shifts(18, minutes_b, outgoing=_uid('outgoing-b'), incoming=_uid('incoming-b')),
+    ]
+    data = _snapshot(('A', 'B', 'C', 'D'), shifts=shifts, policies=[rule])
+    _apply_pauses(data['shifts'][0], 17, minutes_a)
+    _apply_pauses(data['shifts'][2], 18, minutes_b)
     data['fingerprint'] = digest(data['shifts'])
     return data
 
@@ -202,3 +234,69 @@ def test_handover_progress_does_not_change_coverage_comparison():
     # An extra person can improve handover without qualifying for this separate cover rule.
     still_open = {**gap, 'detail': {**gap['detail'], 'scheduled': 1}}
     assert new_candidate_findings(_check(gap, _gap(_rota(0))), _check(still_open, _gap(_rota(14)))) == []
+
+
+def _gaps_by_shift(data):
+    return {
+        f['shift_id']: f
+        for f in finding_observations(evaluate(data, explain_findings=False))
+        if f['code'] == HANDOVER
+    }
+
+
+def test_improving_one_handover_refuses_when_another_worsens_and_accepts_when_unchanged():
+    before = _two_handovers(0, 10)
+    worse_b = _two_handovers(14, 5)
+    same_b = _two_handovers(14, 10)
+    gaps_before, gaps_worse, gaps_same = map(_gaps_by_shift, (before, worse_b, same_b))
+    assert len(gaps_before) == len(gaps_worse) == len(gaps_same) == 2
+    assert set(gaps_before) == set(gaps_worse) == set(gaps_same)
+    key_a = next(sid for sid, row in gaps_before.items() if row['detail']['observed_minutes'] == 0)
+    key_b = next(sid for sid, row in gaps_before.items() if row['detail']['observed_minutes'] == 10)
+    assert gaps_worse[key_a]['detail']['observed_minutes'] == 14
+    assert gaps_worse[key_b]['detail']['observed_minutes'] == 5
+    assert gaps_same[key_a]['detail']['observed_minutes'] == 14
+    assert gaps_same[key_b]['detail']['observed_minutes'] == 10
+
+    with pytest.raises(Problem) as error:
+        _admit(before, worse_b)
+    assert (error.value.status, error.value.code) == (422, 'EDIT_INVALID')
+    [blocker] = error.value.details['findings']
+    assert (blocker['code'], blocker['shift_id']) == (HANDOVER, key_b)
+    prior, proposed_worse, proposed_same = map(evaluate, (before, worse_b, same_b))
+    worse_changes = comparison(prior, proposed_worse)['new_or_worse_findings']
+    assert [(f['code'], f['change'], f['detail']['transfer_id'], f['detail']['observed_minutes'])
+            for f in worse_changes] == [(HANDOVER, 'worse', gaps_worse[key_b]['detail']['transfer_id'], 5)]
+    assert [(f['detail']['transfer_id'], f['detail']['observed_minutes'])
+            for f in new_candidate_findings(prior, proposed_worse)] == [
+        (gaps_worse[key_b]['detail']['transfer_id'], 5)
+    ]
+
+    assert not _admit(before, same_b)['valid']
+    assert comparison(prior, proposed_same)['no_new_problems']
+    assert new_candidate_findings(prior, proposed_same) == []
+
+
+def test_stepwise_handover_progress_accepts_improvements_and_refuses_step_back():
+    s0, s5, s14, s10 = map(_rota, (0, 5, 14, 10))
+    gaps = [_gap(state) for state in (s0, s5, s14, s10)]
+    assert [g['detail']['observed_minutes'] for g in gaps] == [0, 5, 14, 10]
+    assert len({g['detail']['transfer_id'] for g in gaps}) == 1
+
+    for prior_state, next_state in ((s0, s5), (s5, s14)):
+        assert not _admit(prior_state, next_state)['valid']
+        prior, proposed = evaluate(prior_state), evaluate(next_state)
+        assert comparison(prior, proposed)['no_new_problems']
+        assert new_candidate_findings(prior, proposed) == []
+
+    with pytest.raises(Problem) as error:
+        _admit(s14, s10)
+    assert (error.value.status, error.value.code) == (422, 'EDIT_INVALID')
+    [blocker] = error.value.details['findings']
+    assert (blocker['code'], blocker['shift_id']) == (HANDOVER, gaps[3]['shift_id'])
+    prior, proposed = evaluate(s14), evaluate(s10)
+    changes = comparison(prior, proposed)['new_or_worse_findings']
+    assert [(f['code'], f['change'], f['detail']['observed_minutes']) for f in changes] == [(HANDOVER, 'worse', 10)]
+    assert [(f['code'], f['detail']['observed_minutes']) for f in new_candidate_findings(prior, proposed)] == [
+        (HANDOVER, 10)
+    ]

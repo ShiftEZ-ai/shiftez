@@ -197,20 +197,21 @@ def end_as_operator(engine, authorise, organisation_id, grant_id, reason, correl
     return _write(engine, authorise, organisation_id, operation, correlation_id)
 
 
-def open_session(engine, authorise, organisation_id, grant_id, settings, correlation_id):
+def open_session(engine, authorise, organisation_id, grant_id, settings, correlation_id, *, presented_token):
     """The operator's session ends here and goes on, read only, in the department that approved it."""
     def operation(db, actor):
         grant = _locked(db, G.id == grant_id, _in_organisation(organisation_id), G.requested_by == actor.identity_id)
         _require_state(grant, 'active')
         require(_found(db, organisation_id).paused_at is None, 'ORGANISATION_STATE',
                 'This organisation is paused. Reactivate it first', 409)
-        values = replace_session(db, actor, grant.department_id, settings, support_grant_id=grant.id)
+        values = replace_session(db, actor, grant.department_id, settings, presented_token=presented_token,
+                                 support_grant_id=grant.id)
         _record(db, replace(actor, support_grant_id=grant.id), grant, 'open', grant.reason, correlation_id)
         return values
     return _write(engine, authorise, organisation_id, operation, correlation_id)
 
 
-def leave(db, actor, settings, correlation_id):
+def leave(db, actor, settings, correlation_id, *, presented_token):
     """Back to the operator's own department. The approval stays until it expires or someone ends it."""
     require(actor.support_grant_id is not None, 'NOT_IN_SUPPORT', 'You are not using support access', 409)
     home = operator_home(db, actor.identity_id, m.now())
@@ -220,7 +221,7 @@ def leave(db, actor, settings, correlation_id):
             revoke_session(session, cleanup=False)
         require(False, 'SUPPORT_ENDED', SUPPORT_ENDED_MESSAGE, 401)
     grant = db.get(G, actor.support_grant_id)
-    values = replace_session(db, actor, home, settings)
+    values = replace_session(db, actor, home, settings, presented_token=presented_token)
     _record(db, actor, grant, 'leave', grant.reason, correlation_id)
     return values
 

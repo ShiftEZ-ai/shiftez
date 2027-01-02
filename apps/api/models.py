@@ -520,8 +520,29 @@ class Session(InsertionOrdered, Record, Base):
     oidc_id_token: Mapped[str | None] = mapped_column(Text, deferred=True)
     auth_method: Mapped[str | None] = mapped_column(String(16))  # null preserves pre-migration OIDC logout behaviour
     remember_me: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false(), nullable=False)
+    authentication_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    context_changed: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false(), nullable=False)
     # The SupportGrant this session works under: read only, in the grant's department (services/support_access.py).
     support_grant_id: Mapped[str | None] = mapped_column(String(36))
+
+
+class SessionContinuation(Base):
+    """One current session per continued sign-in, removed when that session is pruned."""
+    __tablename__ = "session_continuations"
+    active_token_hash: Mapped[str] = mapped_column(String(64), unique=True)
+    generation: Mapped[int] = mapped_column(BigInteger)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    session_id: Mapped[str] = mapped_column(ForeignKey("sessions.id", ondelete="CASCADE"), unique=True)
+
+
+class SessionLogoutProof(Base):
+    __tablename__ = "session_logout_proofs"
+    generation: Mapped[int] = mapped_column(BigInteger)
+    token_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    csrf_hash: Mapped[str] = mapped_column(String(64))
+    presented_session_id: Mapped[str] = mapped_column(String(36))
+    continuation_id: Mapped[str] = mapped_column(ForeignKey("session_continuations.id", ondelete="CASCADE"))
+    __table_args__ = (Index("ix_session_logout_binding", "continuation_id", "presented_session_id"),)
 
 
 SessionActivity = Table('session_activity', Base.metadata,

@@ -207,6 +207,8 @@ export const DESCRIPTORS = {
     "self_approval_permissions": "organisation",
     "services": "organisation",
     "session_activity": "organisation",
+    "session_continuations": "organisation",
+    "session_logout_proofs": "organisation",
     "sessions": "organisation",
     "shift_services": "organisation",
     "shifts": "organisation",

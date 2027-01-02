@@ -250,6 +250,8 @@ TABLES = {
     "services": Table(DEPARTMENT),
     # The activity store can be attached separately. Its primary key is a logical reference.
     "session_activity": Table(via("session_id", "sessions"), logical_key=True),
+    "session_continuations": Table(via("session_id", "sessions")),
+    "session_logout_proofs": Table(via("continuation_id", "session_continuations")),
     "sessions": Table(DEPARTMENT),
     "shift_services": Table(via("shift_id", "shifts")),
     "shifts": Table(WORKSPACE, "type_snapshot attributes series_snapshot template_skipped closure_source_absences"),

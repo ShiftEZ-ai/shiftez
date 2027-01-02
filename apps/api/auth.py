@@ -15,7 +15,7 @@ from argon2.exceptions import VerificationError, InvalidHashError
 from sqlalchemy import and_, delete, func, inspect, null, or_, select, text, type_coerce, update
 from sqlalchemy.orm import Session as DatabaseSession, aliased
 from .models import (Account, AuditEvent, AuthLoginEvent, DefinitionHistory, Department, Identity, Membership,
-                     Organisation, Person, RateLimit, RoleBinding, Session, now)
+                     Organisation, Person, RateLimit, RoleBinding, Session, SessionContinuation, SessionLogoutProof, now)
 from .errors import Problem, require
 from .settings import password_login_enabled
 from packages.domain.time import aware
@@ -291,8 +291,9 @@ class _IdleExpired(SessionExpired):
 def _check_deadline(session, state, limits, moment, message=SESSION_EXPIRED_MESSAGE):
     if session_active(state, moment, limits):
         return
-    absolute = session_expiry(aware(session.created_at), moment, None, limits[1])
-    if not session.revoked and not session.remember_me and (absolute is None or absolute > moment):
+    absolute = _absolute_limit(state, limits)
+    if not session.revoked and (not session.remember_me or session.context_changed) and (
+            absolute is None or absolute > moment):
         raise _IdleExpired(session, message)
     raise SessionExpired(message)
 
@@ -351,50 +352,144 @@ def _authorize_session(db, token, csrf, write, settings, *, paused_too=False):
     return actor, department, state, limits
 
 
-def replace_session(db, actor, department_id, settings, *, support_grant_id=None):
+def _logout_key(token):
+    # Session hashes are available for normal pre-auth lookup. They must not also unlock prior bindings.
+    return digest("sign-out:" + token)
+
+
+def lock_presented_session(db, actor, presented_token):
+    from .services.agent_grants import lock_agent_identity
+    # Serialize with identity-wide recovery before taking the continuation and then the session.
+    lock_agent_identity(db, actor.identity_id)
+    key = _logout_key(presented_token)
+    if db.get_bind().dialect.name == "postgresql":
+        db.scalar(select(func.rota_lock_continuation(actor.session_id, key)))
+    session = db.scalar(select(Session).join(Identity, Session.identity_id == Identity.id).where(
+        Session.id == actor.session_id, Session.token_hash == digest(presented_token),
+        Identity.id == actor.identity_id, Identity.disabled.is_(False))
+        .with_for_update(of=Session).execution_options(populate_existing=True))
+    require(session is not None and not session.revoked,
+            "SESSION_EXPIRED", SESSION_EXPIRED_MESSAGE, 401)
+    db.info["_rotation"] = (db.get_transaction(), session, key)
+    return session
+
+
+def _record_rotation(db, old, target_id, token):
+    transaction, locked, key = db.info.pop("_rotation")
+    require(transaction is db.get_transaction() and locked is old, "SESSION_EXPIRED", SESSION_EXPIRED_MESSAGE, 401)
+    active = _logout_key(token)
+    if db.get_bind().dialect.name == "postgresql":
+        db.scalar(select(func.rota_continue_session(old.id, target_id, key, active)))
+        return
+    continuation = db.scalar(select(SessionContinuation).where(SessionContinuation.session_id == old.id))
+    if continuation is None:
+        continuation = SessionContinuation(id=old.id, session_id=target_id, active_token_hash=active, generation=1)
+        db.add(continuation)
+        db.flush()
+    else:
+        require(continuation.active_token_hash == key, "SESSION_EXPIRED", SESSION_EXPIRED_MESSAGE, 401)
+        continuation.session_id, continuation.active_token_hash = target_id, active
+        continuation.generation += 1
+    db.add(SessionLogoutProof(token_hash=key, csrf_hash=old.csrf_hash, generation=continuation.generation,
+                              presented_session_id=old.id, continuation_id=continuation.id))
+
+
+def replace_session(db, actor, department_id, settings, *, presented_token, support_grant_id=None):
     """End this session and go on in another department, without extending the sign-in it began with."""
-    old = db.scalar(select(Session).where(Session.id == actor.session_id).with_for_update())
-    require(old is not None and not old.revoked, "SESSION_EXPIRED", SESSION_EXPIRED_MESSAGE, 401)
+    old = lock_presented_session(db, actor, presented_token)
+    return replace_locked_session(db, old, actor, department_id, settings, support_grant_id=support_grant_id)
+
+
+def replace_locked_session(db, old, actor, department_id, settings, *, support_grant_id=None):
+    """Continue the session returned by lock_presented_session after destination authorization."""
+    state, source = require_live_session(db, old, settings)
     moment, created = now(), aware(old.created_at)
     idle, hours = session_limits(db.get(Department, department_id), settings)
-    deadline = session_expiry(created, moment, idle, hours)
+    cookie_deadline = _earliest(_absolute_limit(state, source), session_expiry(created, moment, None, hours))
+    deadline = _earliest(cookie_deadline, session_expiry(created, moment, idle, None))
     require(deadline is None or deadline > moment, "SIGN_IN_AGAIN",
             "You signed in too long ago for this. Sign out, sign in again and retry", 409)
-    cookie_deadline = session_expiry(created, moment, None, hours)
     token, csrf = secrets.token_urlsafe(48), secrets.token_urlsafe(32)
     session = Session(identity_id=old.identity_id, department_id=department_id, created_at=created,
                       token_hash=digest(token), csrf_hash=digest(csrf), expires_at=deadline or moment,
                       expiry_unlimited=deadline is None, last_active_at=moment, device_label=old.device_label,
-                      network_label=old.network_label, auth_method=old.auth_method, oidc_id_token=old.oidc_id_token,
-                      support_grant_id=support_grant_id)
+                      network_label=old.network_label, auth_method=old.auth_method,
+                      support_grant_id=support_grant_id, remember_me=old.remember_me, context_changed=True,
+                      authentication_expires_at=cookie_deadline)
     revoke_session(old)
     db.add(session)
     db.flush()
+    _record_rotation(db, old, session.id, token)
     return {"token": token, "csrf": csrf, "expires_at": deadline.isoformat() if deadline else None,
             "session_id": session.id, "display_name": actor.display_name,
             "cookie_expires_at": cookie_deadline.isoformat() if cookie_deadline else None}
 
 
-def ended_session(db, token, csrf, expected_session_id=None):
-    """A session something else already ended, for its own browser to sign out of. It gives no access to anything."""
-    result = db.execute(_session_lookup(db, digest(token))).first() if token else None
+def _sign_out_continuation(db, current, correlation_id):
+    if current is not None and not current.revoked:
+        from .db import bind_organisation
+        bind_organisation(db, db.get(Department, current.department_id).organisation_id)
+        revoke_session(current, cleanup=False)
+        identity = db.get(Identity, current.identity_id)
+        session_event(db, current, None if current.support_grant_id else identity.person_id, "auth.sign_out",
+                      correlation_id=correlation_id)
+    return current
+
+
+def _require_logout_csrf(row, csrf):
+    require(bool(csrf) and secrets.compare_digest(row.csrf_hash, digest(csrf)),
+            "CSRF_FAILED", "Refresh your session before saving", 403)
+
+
+def _logout_target(db, token, csrf, expected):
+    key = _logout_key(token)
+    if db.get_bind().dialect.name == "postgresql":
+        target = db.scalar(select(func.rota_logout_target(key, digest(csrf) if csrf else None, expected)))
+        require(target != "", "CSRF_FAILED", "Refresh your session before saving", 403)
+        return target
+    proof = db.get(SessionLogoutProof, key)
+    if proof is not None:
+        continuation = db.get(SessionContinuation, proof.continuation_id)
+        _require_logout_csrf(proof, csrf)
+    else:
+        continuation = db.scalar(select(SessionContinuation).where(SessionContinuation.active_token_hash == key))
+        if continuation is None or expected in (None, continuation.session_id):
+            return None
+        _require_logout_csrf(db.get(Session, continuation.session_id), csrf)
+    if expected is not None:
+        prior = select(SessionLogoutProof.generation).where(
+            SessionLogoutProof.continuation_id == continuation.id,
+            SessionLogoutProof.presented_session_id == expected)
+        if proof is not None:
+            prior = prior.where(SessionLogoutProof.generation <= proof.generation)
+        if db.scalar(prior.limit(1)) is None:
+            return None
+    return continuation.session_id
+
+
+def ended_session(db, token, csrf, expected_session_id=None, *, correlation_id=None):
+    """Prior credentials can end only their own continued sign-in, never authorize a request."""
+    if not token:
+        return None
+    target = _logout_target(db, token, csrf, expected_session_id)
+    if target is not None:
+        current = db.get(Session, target, with_for_update=True, populate_existing=True)
+        return _sign_out_continuation(db, current, correlation_id)
+    result = db.execute(_session_lookup(db, digest(token))).first()
     if result is None or expected_session_id not in (None, result.Session.id):
         return None
     if result.Session.revoked:
-        require(bool(csrf) and secrets.compare_digest(result.Session.csrf_hash, digest(csrf)),
-                "CSRF_FAILED", "Refresh your session before saving", 403)
+        _require_logout_csrf(result.Session, csrf)
         return result.Session
     if result.Session.support_grant_id is None:
         return None
-    require(bool(csrf) and secrets.compare_digest(result.Session.csrf_hash, digest(csrf)),
-            "CSRF_FAILED", "Refresh your session before saving", 403)
+    _require_logout_csrf(result.Session, csrf)
     try:
         _support_roles(db, result.Session, result.Department, now())
     except Problem as refused:
         if refused.code != "SUPPORT_ENDED":
             raise
-        revoke_session(result.Session, cleanup=False)
-        return result.Session
+        return _sign_out_continuation(db, result.Session, correlation_id)
     return None
 
 
@@ -623,7 +718,7 @@ def issue_session(db, identity: Identity, department_id: str | None, settings, *
                       token_hash=digest(token), csrf_hash=digest(csrf),
                       expires_at=deadline or moment, expiry_unlimited=deadline is None,
                       last_active_at=moment, device_label=device_label(user_agent), network_label=network_label(peer),
-                      auth_method=method, remember_me=remember_me)
+                      auth_method=method, remember_me=remember_me, authentication_expires_at=cookie_deadline)
     identity.last_sign_in_at = moment
     db.add(session)
     db.flush()
@@ -652,14 +747,33 @@ def session_limits(department, settings) -> tuple[int | None, int | None]:
     return idle, hours
 
 
+def _earliest(*deadlines):
+    return min((aware(value) for value in deadlines if value is not None), default=None)
+
+
+def _absolute_limit(session, limits):
+    """Remembered sign-ins use their fixed term until a move also brings destination limits into force."""
+    cap = session.authentication_expires_at
+    if session.remember_me and not session.context_changed:
+        return _earliest(cap, None if session.expiry_unlimited else session.expires_at)
+    created = aware(session.created_at)
+    return _earliest(cap, session_expiry(created, created, None, limits[1]))
+
+
+def _activity_deadline(session, moment, limits):
+    cap = _absolute_limit(session, limits)
+    if session.remember_me and not session.context_changed:
+        return cap
+    return _earliest(cap, session_expiry(aware(session.created_at), moment, limits[0], None))
+
+
 def session_deadline(session, limits=None):
     """Pure read: combine stored state and current policy without recording activity."""
-    deadlines = [] if session.expiry_unlimited else [aware(session.expires_at)]
-    if limits is not None and not session.remember_me:
-        current = session_expiry(aware(session.created_at), aware(session.last_active_at or session.created_at), *limits)
-        if current is not None:
-            deadlines.append(current)
-    return min(deadlines) if deadlines else None
+    stored = None if session.expiry_unlimited else session.expires_at
+    if limits is None:
+        return _earliest(stored, session.authentication_expires_at)
+    active = aware(session.last_active_at or session.created_at)
+    return _earliest(stored, _activity_deadline(session, active, limits))
 
 
 def session_active(session, moment=None, limits=None):
@@ -680,7 +794,8 @@ def live_session_clause(moment=None, *, db=None):
     live = or_(Session.expiry_unlimited.is_(True), Session.expires_at > moment)
     if db is not None:
         live = or_(live, pending_activity_clause(db, moment))
-    return and_(Session.revoked.is_(False), live)
+    return and_(Session.revoked.is_(False), live,
+                or_(Session.authentication_expires_at.is_(None), Session.authentication_expires_at > moment))
 
 
 def revoke_session_installations(db, session_id, reason='authorizing_session_revoked'):
@@ -713,8 +828,9 @@ def reconcile_session_limits(db, department_id, previous, current):
         state = session_activity_state(db, session)
         prior = session_deadline(state, previous)
         # A session already ended under the previous policy cannot gain access through a later toggle or Undo.
-        deadline = prior if session.remember_me or (prior is not None and prior <= moment) else session_expiry(
-            aware(session.created_at), aware(state.last_active_at or session.created_at), *current)
+        session.authentication_expires_at = _earliest(_absolute_limit(state, previous), _absolute_limit(state, current))
+        active = aware(state.last_active_at or session.created_at)
+        deadline = prior if prior is not None and prior <= moment else _activity_deadline(session, active, current)
         session.last_active_at = state.last_active_at
         session.expiry_unlimited = deadline is None
         if deadline is not None:
@@ -725,6 +841,7 @@ def reconcile_session_limits(db, department_id, previous, current):
 
 def _session_activity_lookup():
     return (select(Session.id, Session.created_at, Session.expires_at, Session.expiry_unlimited, Session.remember_me,
+                   Session.authentication_expires_at, Session.context_changed,
                    Session.last_active_at, Session.revoked, Session.revision, Session.department_id,
                    Department.revision.label("department_revision"), Department.session_idle_minutes,
                    Department.session_max_hours, Department.session_idle_unlimited, Department.session_max_unlimited)
@@ -786,16 +903,19 @@ def _session_with_activity(db, session, mark, department_revision, *, policy=Non
     elif department_revision != mark.policy_revision and db.scalar(select(
             _session_policy_changed(session.department_id, mark.policy_revision, department_revision))):
         return session
+    deadline = mark.expires_at
+    if session.remember_me and not session.context_changed:
+        deadline = _earliest(deadline, session_deadline(session))
     return SimpleNamespace(created_at=session.created_at, revoked=False, remember_me=session.remember_me,
-                           expires_at=mark.expires_at or session.expires_at, expiry_unlimited=mark.expires_at is None,
+                           authentication_expires_at=session.authentication_expires_at, context_changed=session.context_changed,
+                           expires_at=deadline or session.expires_at, expiry_unlimited=deadline is None,
                            last_active_at=mark.last_active_at)
 
 
 def _activity_values(row, moment, limits):
     if row.last_active_at is not None and aware(row.last_active_at) > moment:
         return None
-    slid = (None if row.expiry_unlimited else aware(row.expires_at)) if row.remember_me else session_expiry(
-        aware(row.created_at), moment, *limits)
+    slid = _activity_deadline(row, moment, limits)
     minute = timedelta(minutes=1)
     if ((slid is None) != row.expiry_unlimited or (slid is not None and abs(slid - aware(row.expires_at)) >= minute)
         or row.last_active_at is None or moment - aware(row.last_active_at) >= minute):
@@ -1245,18 +1365,15 @@ def password_login(engine, data, peer: str, settings, *, user_agent=None, correl
 
 def rotate_session(db, actor, settings, *, presented_token):
     """Replace both bearer secrets without extending the original authentication lifetime."""
-    # The presented token must still be current after waiting for a competing rotation.
-    session = db.scalar(select(Session).where(Session.id == actor.session_id,
-                                             Session.token_hash == digest(presented_token))
-                        .with_for_update().execution_options(populate_existing=True))
-    require(session is not None and session.identity_id == actor.identity_id,
-            "SESSION_EXPIRED", SESSION_EXPIRED_MESSAGE, 401)
+    session = lock_presented_session(db, actor, presented_token)
     state, limits = require_live_session(db, session, settings)
+    cookie_deadline = _absolute_limit(state, limits)
+    session.authentication_expires_at = cookie_deadline
     token, csrf = secrets.token_urlsafe(48), secrets.token_urlsafe(32)
+    _record_rotation(db, session, session.id, token)
     session.token_hash, session.csrf_hash = digest(token), digest(csrf)
     session.revision += 1
     deadline = session_deadline(state, limits)
-    cookie_deadline = deadline if session.remember_me else session_expiry(aware(session.created_at), now(), None, limits[1])
     return {"token": token, "csrf": csrf, "expires_at": deadline.isoformat() if deadline else None,
             "session_id": session.id, "display_name": actor.display_name,
             "cookie_expires_at": cookie_deadline.isoformat() if cookie_deadline else None}

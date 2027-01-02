@@ -290,23 +290,24 @@ export function peoplePickerScope(workspace?: string, localChoices?: (day?: stri
       }
       explain();
     };
-    // The search picker emits input before change. A supervisor recheck can mask the option during input.
+    // Only edits (including a managed clear) replace the draft ID. Before the first list a restored
+    // ID has no native option, and masking or releasing the select is not an edit.
     for (const event of ['input', 'change']) field.input.addEventListener(event, () => {
-      if (controlled) return;
       current = field.input.value;
+      if (sharedPick?.id !== current) sharedPick = undefined;
+      if (controlled) return;
       const option = field.input.selectedOptions[0];
       if (option?.dataset.searchOnly !== undefined && !isSavedCurrent()) {
         sharedPick = {id: current, name: option.label};
         // Valid for this dated list only. Loading another day replaces retained after checking sharing again.
         retained.set(current, option.label);
       }
-      else if (sharedPick?.id !== current) sharedPick = undefined;
       cleared = '';
       explain();
     });
     const tracked = {
       draw: drawField,
-      sharedPick: () => sharedPick || (!controlled && !isSavedCurrent() && current && !choiceById.has(current) && field.input.selectedOptions[0]
+      sharedPick: () => sharedPick || (!controlled && !isSavedCurrent() && current && !choiceById.has(current) && field.input.value === current && field.input.selectedOptions[0]
         ? {id: current, name: field.input.selectedOptions[0].label} : undefined),
     };
     fields.add(tracked);
@@ -326,8 +327,6 @@ export function peoplePickerScope(workspace?: string, localChoices?: (day?: stri
       controlled = on;
       if (on) { deferred = false; warning.hidden = true; warning.textContent = ''; }
       else {
-        current = field.input.value;
-        if (sharedPick?.id !== current) sharedPick = undefined;
         cleared = '';
         drawField(true); // Revealing a masked option is not a rename.
       }
@@ -338,7 +337,7 @@ export function peoplePickerScope(workspace?: string, localChoices?: (day?: stri
       explain();
       return refusal();
     };
-    return {...field, control, closePicker, ended, dispose: () => { abortSlot(searchSlot); closePicker(); fields.delete(tracked); }};
+    return {...field, current: () => current, control, closePicker, ended, dispose: () => { abortSlot(searchSlot); closePicker(); fields.delete(tracked); }};
   }
 
   const ready = (on?: string) => state === 'ready' && on === day;

@@ -273,7 +273,7 @@ export function supervisorReads(form:HTMLFormElement,ctx:Context,rota:Row,mode:'
 
 /** The server owns the decision, including attendance gaps, skill dates and restricted reasons.
  * Keep a rejected selection visible until the user replaces or clears it. Never choose a substitute. */
-export function supervisorChoice(form:HTMLFormElement,ctx:Context,field:Field<HTMLSelectElement>,
+export function supervisorChoice(form:HTMLFormElement,ctx:Context,field:Field<HTMLSelectElement>&{current?:()=>string},
   reads:ReturnType<typeof supervisorReads>,active:(refused:boolean)=>boolean,proposed:()=>Promise<SupervisorOptionsInput|null>,closeList:()=>void,
   grant:(person:Row)=>void,participantName:(id:string)=>string|undefined,retainedLink=()=>false,replaced=()=>false,
   matchesSeat?:(seats:MatchesSeat)=>boolean){
@@ -339,14 +339,13 @@ export function supervisorChoice(form:HTMLFormElement,ctx:Context,field:Field<HT
     if(!ready())throw new Error(trainee?'Choose an eligible named supervisor.':'Clear the previous supervisor link.');
   };
   // A held id survives a refresh. Its name and reasons never outlive the answer that disclosed them.
-  function mask(){
+  function mask(held=input.value){
     closeList();
     controller?.abort();
     eligible.clear();
     status.textContent='';
     details.replaceChildren();
     trainee=undefined;
-    const held=input.value;
     input.removeAttribute('aria-busy');
     input.removeAttribute('title');
     input.replaceChildren(el('option',{value:held,selected:true},held?heldLabel():'Choose…'));
@@ -428,7 +427,8 @@ export function supervisorChoice(form:HTMLFormElement,ctx:Context,field:Field<HT
       return;
     }
     const refocus=!!document.activeElement&&details.contains(document.activeElement);
-    const held=mask();
+    // A restored link may enter managed supervision before the ordinary list ever rendered it.
+    const held=mask(field.current?.());
     if(refocus){input.disabled=false;input.focus();}
     wrap.hidden=previous&&hidden;
     // Keep keyboard focus on the select while its only option is the held value.

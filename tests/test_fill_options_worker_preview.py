@@ -10,7 +10,7 @@ from apps.api import models as m, snapshots
 from apps.api.auth import Actor
 from apps.api.errors import Problem
 from apps.api.services import staffing
-from packages.contracts.schemas import FillOptionsInput
+from packages.contracts.schemas import FillOptionsInput, FillOptionsResult
 from tests.clock_support import freeze_clock
 from tests.rota_strategies import DEPARTMENT, ROTA, snapshot, uid
 
@@ -139,9 +139,11 @@ def test_worker_and_warm_api_fill_match_with_separate_caches(h, monkeypatch):
 
     # The real API runs in another process. Its first read must still build an edit base.
     staffing._STAFFING_INDEX_CACHE.clear()
-    assert _fill_options(h, workspace, shift) == queued
+    # The job keeps stored JSON; the direct reply passes through its response model, which spells UTC as Z.
+    expected = FillOptionsResult.model_validate(queued).model_dump(mode='json', exclude_unset=True)
+    assert _fill_options(h, workspace, shift) == expected
     entry, = staffing._STAFFING_INDEX_CACHE.values()
     preview, = snapshots._PREVIEW_EDIT_BASE_CACHE.values()
-    assert _fill_options(h, workspace, shift) == queued
+    assert _fill_options(h, workspace, shift) == expected
     assert next(iter(staffing._STAFFING_INDEX_CACHE.values())) is entry
     assert next(iter(snapshots._PREVIEW_EDIT_BASE_CACHE.values())) is preview

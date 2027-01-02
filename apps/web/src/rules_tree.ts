@@ -9,7 +9,7 @@ import {type Conditions} from './generated.js';
 import {ApiError,command,holdUndo,maybeSavedKind,sessionKey,sessionChanged,type Undone} from './api.js';
 import {TABLE_CONDITION_DEFINITIONS} from './generated_tables.js';
 import {savingMark,failedMark,conflict,observeSize} from './loading.js';
-import {collectionToolbar,conditionFilter,holds,joinFilter,mentions,savedViewItems,fetchViews,readViews,openingView,type SavedView,type SortKey} from './table_view.js';
+import {collectionToolbar,conditionFilter,holds,joinFilter,mentions,savedViewItems,readViews,openingView,type SavedView,type SortKey} from './table_view.js';
 import {selectionBar,type SelectionAction} from './selection_bar.js';
 import {setTriState,triStateOf} from './check_tree.js';
 import {columnHeader,wrapAllColumns,columnGrip,sized,sizeColumn} from './table_menu.js';
@@ -236,8 +236,6 @@ export interface RuleBenchList{/** The open view as the list reads it; the page 
   /** The list is ready: the page's content. */place:(list:RuleList)=>HTMLElement;/** Opens a rule in place; false: the address is another page's. */go:(view:string)=>boolean;open:(mode:Mode,filters:Record<string,string[]>)=>void;
   /** The list, or a rule's draft, changed outside the open rule. */drawn:()=>void;/** Whether today's list or issue table is on screen. */listed:()=>boolean;/** How many findings these issues are on the page. */tally:(list:Issue[])=>number;/** What a rule has to settle, in words. */settle:(e:Entry)=>string;/** The view's own order and hidden groups. */arrange:(groups:RuleGroup[])=>RuleGroup[];/** Why the open rule's changes cannot be proposed yet; '' when they can. */held:()=>string;/** Beside the page's actions, and in its footer. */header:(waiting:number,/** Some of them wait for this person. */mine:boolean)=>(Node|string)[];footer:()=>(Node|string)[];/** The rules that changed, about to be proposed; the open rule proposes itself, or null. */propose:(changed:Entry[])=>Promise<void>|null}
 
-/** The Rules list's saved views (one shared read per session, table_view.ts fetchViews). */
-export const ruleTreeViews=()=>fetchViews<Saved>('rule-tree');
 /** `byQuestion`: the server's department projection (GET /api/rules-explained?group_by=question): the questions A–F in
  *  its order, one sentence per rule and the conflicts; null while that route is not served. */
 export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Options,canEdit:boolean,refresh:()=>Promise<void>,byQuestion:DepartmentRules|null=null,

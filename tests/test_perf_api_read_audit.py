@@ -3,6 +3,7 @@ from collections import Counter
 from dataclasses import replace
 from datetime import date
 from time import perf_counter
+from unittest.mock import patch
 
 import pytest
 from sqlalchemy import event, insert, select
@@ -75,7 +76,8 @@ class CountedSession:
 
 def test_academic_calendar_indexes_memberships_once_per_request(calendar_department):
     h, actor, expected = calendar_department
-    with transaction(h.app.state.engine) as db:
+    with transaction(h.app.state.engine) as db, patch.object(
+            calendar, 'membership_covers', wraps=calendar.membership_covers) as covers:
         counted = CountedSession(db)
         began = perf_counter()
         result = calendar.calendar(counted, actor, FIRST, LAST)
@@ -83,7 +85,9 @@ def test_academic_calendar_indexes_memberships_once_per_request(calendar_departm
     assert result['programme_calendar'] == expected
     assert len(result['people']) == 150 and len(expected) == 500
     print('academic calendar', {'seconds': elapsed, 'membership_reads': dict(counted.work)})
-    assert counted.work['programme_id'] <= 2 * 1502, 'Index programme membership once, not once per academic date'
+    # Only the whole-entry query needs these fields, once per row including the split and duplicate.
+    assert counted.work['programme_id'] == counted.work['starts_on'] == counted.work['ends_on'] == 1502
+    assert covers.call_count == 150 * 10  # One whole interval per person and programme, shared by 50 entries.
 
 
 def test_calendar_people_response_projects_only_id_and_display_name(calendar_department):

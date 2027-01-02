@@ -282,7 +282,7 @@ export function openFeedback(o:{kind?:Kind;error?:string;/** The page as it was 
         const m=areas.find(a=>a.kind==='mark');
         if(m){const r=(v:number)=>Math.round(v*10000)/10000;mark={x:r(m.x),y:r(m.y),w:Math.min(r(m.w),1-r(m.x)),h:Math.min(r(m.h),1-r(m.y))};}
       }
-      const sent=await request<FeedbackCreated>('/api/feedback',{method:'POST',headers:{'Idempotency-Key':key},body:JSON.stringify({...context,kind,message:message.input.value.trim(),
+      const sent=await request<FeedbackCreated>('/api/feedback',{method:'POST',ownSession:true,headers:{'Idempotency-Key':key},body:JSON.stringify({...context,kind,message:message.input.value.trim(),
         expected:kind==='problem'&&expected.input.value.trim()?expected.input.value.trim():null,screenshot,mark} satisfies FeedbackCreate)});
       queueMicrotask(()=>notify(sent.matched_report_id?'Thank you. This was reported before; your report is linked to it, so it gets more attention.':'Thank you. Your feedback was sent.',
         'success',{label:'View my feedback',run:()=>host!.navigate('feedback?open='+encodeURIComponent(sent.id))}));

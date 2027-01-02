@@ -93,9 +93,11 @@ def scale_department(h, assigned=True):
     return w, data, additions, series_ids
 
 
-def measure(h, name, operation, monkeypatch=None, target=None):
+def measure(h, name, operation, monkeypatch=None, target=None, *, sql_counts=None):
     """Count SQL without values; profile in the API thread where TestClient executes the service."""
-    counts, profile = Counter(), cProfile.Profile()
+    # A caller timing stages can sample this same filtered counter without a second listener.
+    counts = Counter() if sql_counts is None else sql_counts
+    profile = cProfile.Profile()
     if not os.getenv('SCALE_CPROFILE'):
         target = None
     def sql(_connection, _cursor, statement, _parameters, _context, _many):

@@ -125,6 +125,7 @@ def test_an_approval_opens_one_department_to_read_and_nothing_to_change(inside):
         session_actor(db, client.cookies["rota_session"], client.cookies["rota_csrf"], h.settings)
     assert error.value.code == "SUPPORT_READ_ONLY"
     # The console, the approval itself and every kind of change are closed to it.
+    assert code(client.get("/api/console/overview"), 403) == "FORBIDDEN"
     assert code(client.get(PATH), 403) == "FORBIDDEN" and code(client.get(OURS), 403) == "FORBIDDEN"
     assert code(client.get(f"{PATH}/{organisation}/entitlements"), 403) == "FORBIDDEN"
     refused = [client.post(f"{OURS}/{grant['id']}/approve", json={"reason": REASON}),
@@ -188,6 +189,25 @@ def test_leaving_returns_to_the_operators_own_organisation(inside):
     enter(h, organisation, grant)
 
 
+def test_feedback_from_a_support_page_left_in_another_tab_is_not_saved(inside):
+    """The browser already holds the operator's own session: what the old page shows must not reach that organisation."""
+    h, _, _, _, client = inside
+    page = client.get("/api/me").headers["x-session-id"]
+    adopt(client, client.post(OURS + "/leave"))
+    own = client.get("/api/me").headers["x-session-id"]
+
+    def send(session):
+        return client.post("/api/feedback", json={"kind": "problem", "message": "Synthetic", "route": "#home"},
+                           headers={"x-session-id": session, "idempotency-key": "feedback-from-" + session})
+
+    def saved():
+        return client.get("/api/feedback").json()["total"]
+
+    before = saved()
+    assert page != own and code(send(page), 401) == "SESSION_EXPIRED" and saved() == before
+    assert send(own).status_code == 200 and saved() == before + 1
+
+
 def test_the_organisation_ends_access_at_once(inside):
     _, _, admin, grant, client = inside
     assert decide(admin, grant, "end")["state"] == "ended"
@@ -229,21 +249,38 @@ def test_only_that_organisations_administrators_decide(harbour):
     assert decide(h.client("admin"), grant, status=404) == "NOT_FOUND"
     # Someone who administers the organisation still cannot answer their own request.
     change(h, organisation, update(m.SupportGrant).values(requested_by=admin.get("/api/me").json()["identity_id"]))
+    assert admin.get(OURS).json()["grants"][0]["mine"] is True
+    assert "support_requests" not in {row["key"] for row in admin.get("/api/home").json()["attention"]}
     assert decide(admin, grant, status=403) == "OWN_REQUEST"
 
 
-def test_another_operator_cannot_open_the_approval(harbour):
+@pytest.mark.parametrize("linked", [False, True])
+def test_another_operator_cannot_open_the_approval(harbour, linked):
     from .governance_support import identity
     h, organisation, admin = harbour
+    person = h.seed["people"][1] if linked else None
+    if linked:
+        change(h, h.seed["organisation_id"], update(m.Identity).where(
+            m.Identity.id == h.seed["identities"]["operator"]).values(person_id=person))
+    identity(h, "second_operator", ["operator"], person=person)
     grant = ask(h, organisation)
+
+    def check_ownership(state):
+        for role, mine in (("operator", True), ("second_operator", False)):
+            shown, = h.get(role, f"{PATH}/{organisation}/support")["grants"]
+            assert (shown["id"], shown["state"], shown["mine"]) == (grant["id"], state, mine)
+            assert all(shown[key] is None for key in ("requested_by", "decided_by", "reason"))
+
+    check_ownership("pending")
     decide(admin, grant)
-    identity(h, "second_operator", ["operator"])
+    check_ownership("active")
     other = h.client("second_operator")
     assert code(other.post(f"{PATH}/{organisation}/support/{grant['id']}/open"), 404) == "NOT_FOUND"
     # A platform operator cannot end another operator's cross-organisation grant.
     assert code(other.post(f"{PATH}/{organisation}/support/{grant['id']}/end", json={"reason": REASON}), 404) == "NOT_FOUND"
     ended = h.client("operator").post(f"{PATH}/{organisation}/support/{grant['id']}/end", json={"reason": REASON})
     assert ended.status_code == 200, ended.text
+    check_ownership("ended")
     shown = ended.json()["grants"][0]
     assert all(shown[field] is None for field in ("requested_by", "reason", "decided_by"))
 
@@ -341,6 +378,49 @@ def test_linked_identity_is_treated_as_the_same_support_request_person(harbour):
     shown = next(row for row in linked.get(OURS).json()["grants"] if row["id"] == grant["id"])
     assert shown["mine"] is True
     assert linked_id != h.seed["identities"]["admin"]
+
+
+@pytest.mark.parametrize("local_link", [True, False])
+def test_support_decision_without_a_session_person(harbour, monkeypatch, local_link):
+    from dataclasses import replace
+
+    from apps.api import main
+    from .governance_support import identity
+
+    h, organisation, admin = harbour
+    department = admin.get("/api/me").json()["department"]["id"]
+    person = h.seed["people"][1]
+    if local_link:
+        with transaction(h.app.state.engine, write=True) as db:
+            bind_organisation(db, organisation)
+            row = m.Person(organisation_id=organisation, display_name="Fictional support reviewer")
+            db.add(row)
+            db.flush()
+            person = row.id
+    change(h, h.seed["organisation_id"], update(m.Identity).where(
+        m.Identity.id == h.seed["identities"]["operator"]).values(person_id=person))
+    identity(h, "linked_admin", ["admin"], person=person, department=department)
+    grant = ask(h, organisation)
+    linked = h.client("linked_admin")
+
+    # Keep real authentication and model a session that omits its persisted person link.
+    authenticate = main.authenticate
+
+    def local_actor(*args, **kwargs):
+        return replace(authenticate(*args, **kwargs), person_id=None)
+
+    monkeypatch.setattr(main, "authenticate", local_actor)
+    for client, mine in ((linked, True), (admin, False)):
+        grants = client.get(OURS)
+        home = client.get("/api/home")
+        if not local_link:
+            assert person not in grants.text and person not in home.text
+        shown, = grants.json()["grants"]
+        assert (shown["id"], shown["mine"]) == (grant["id"], mine)
+        counts = {row["key"]: row["count"] for row in home.json()["attention"]}
+        assert counts.get("support_requests") == (None if mine else 1)
+    assert decide(linked, grant, status=403) == "OWN_REQUEST"
+    assert decide(admin, grant)["state"] == "active"
 
 
 @pytest.mark.parametrize("ended_by", ["role", "expiry"])

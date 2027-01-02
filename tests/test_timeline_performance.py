@@ -147,12 +147,14 @@ def timeline_year_measurement(timeline_department_year):
             for label, selected, options in (("one_default", person_ids[:1], {}), ("all_default", person_ids, {}),
                     ("all_layers", person_ids, {"layers": LAYER_KEYS}),
                     ("rotation_leave", person_ids, {"layers": "rotation,leave"}),
-                    ("one_page", person_ids, {"layers": "rotation,leave", "limit": 1})):
+                    ("one_page", person_ids, {"layers": "rotation,leave", "limit": 1}),
+                    ("ungrouped", person_ids, {"group_by": "none", "layers": "programme", "limit": 1})):
                 with transaction(h.app.state.engine) as db:
                     actor = actor_for(h, db)
                     statements.clear(); loaded.clear(); phases.clear()
                     started, cpu = time.perf_counter(), time.process_time()
-                    result = list_data(db, actor, YEAR_START, YEAR_END, person_ids=selected, group_by="programme", **options)
+                    result = list_data(db, actor, YEAR_START, YEAR_END, person_ids=selected,
+                                       **({"group_by": "programme"} | options))
                     cpu, elapsed = time.process_time() - cpu, time.perf_counter() - started
                 started = time.process_time()
                 encoded = s.TimelineResponse.model_validate(result).model_dump_json().encode()
@@ -200,6 +202,18 @@ def test_timeline_default_and_page_load_only_requested_work(timeline_year_measur
     assert measurements[3]["selects"] <= 28 and measurements[4]["selects"] <= 25, measurements
     assert measurements[3]["orm_rows"] <= 5500 and measurements[4]["orm_rows"] <= 450, measurements
     assert measurements[3]["bytes"] <= 1150000 and measurements[4]["bytes"] <= 11000, measurements
+
+
+def test_ungrouped_timeline_loads_only_the_visible_programme_membership(timeline_year_measurement):
+    measurements, results = timeline_year_measurement
+    page = results[5]
+    assert page["total"] == 150 and page["has_more"] and len(page["people"]) == 1
+    person, = page["people"]
+    assert person["id"] == results[4]["people"][0]["id"]
+    assert person["group"] is None and results[4]["people"][0]["group"] == "Synthetic training"
+    assert [item["kind"] for item in person["items"]] == ["programme"]
+    loaded = measurements[5]["rows_by_table"]
+    assert loaded.get("Person", 0) == 0 and loaded["ProgrammeMembership"] == 1, loaded
 
 
 def test_timeline_rota_eligibility_150_people_500_sessions_measurement(timeline_department_year):

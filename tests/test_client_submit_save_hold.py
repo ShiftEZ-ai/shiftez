@@ -701,6 +701,28 @@ def test_rota_writing_workspace_requests_use_counted_path():
         assert not rota_writes(text), source
 
 
+def test_leave_preview_is_a_read_even_when_the_connection_drops(client_modules):
+    got = run_api(client_modules, r'''
+const id='A/B', input={person_ids:['p1'],kind:'recorded_leave',leave_type_id:'annual',
+  start:'2026-10-04T00:00:00Z',end:'2026-10-05T00:00:00Z'};
+const holds=()=>[api.ownSavingNow(),api.stepSaveBlock(id),api.ownUnconfirmedNow(id)];
+let drop;
+const sent=[];
+globalThis.fetch=(path,options)=>new Promise((resolve,reject)=>{
+  sent.push([path,options.method,JSON.parse(options.body)]);
+  drop=()=>reject(new TypeError('offline'));
+});
+const pending=api.previewLeave(id,input).catch(e=>e.code);
+const during=holds();
+drop();
+const outcome=await pending;
+console.log(JSON.stringify({sent,during,outcome,after:holds(),input}));
+''')
+    assert got['sent'] == [['/api/workspaces/A%2FB/leave-preview', 'POST', got['input']]]
+    assert got['during'] == got['after'] == [False, None, False]
+    assert got['outcome'] == 'READ_UNAVAILABLE'
+
+
 def test_reconcile_closures_direct_request_is_a_save_hold(client_modules):
     got = run_api(client_modules, r'''
 const J=o=>new Response(JSON.stringify(o),{headers:{'Content-Type':'application/json','X-Session-Id':'s1'}});
@@ -873,11 +895,17 @@ console.log(JSON.stringify([first,await said(),held.length]));process.exit(0);""
     assert got == [[], ['One change was saved, one was not saved.'], 2]
 
 
-@pytest.mark.parametrize('method', ['policy', 'manual', 'command'])
+OPENING_COMMAND = r"""
+const opening={workspace_id:'A',calendar_id:'calendar',date_set_id:'dates',from_on:'2026-10-04',until_on:'2026-10-05',reason:'Synthetic reason'};
+const applyOpening=client=>client.command('series.reconcile',opening,undefined,7,'preview-fingerprint',()=>true);
+"""
+
+
+@pytest.mark.parametrize('method', ['policy', 'manual', 'command', 'opening'])
 @pytest.mark.parametrize('status,streaming', [(200, False), (200, True), (202, True), (403, False), (403, True)])
 def test_restarted_closure_does_not_confirm_or_decode_a_discarded_reply(client_modules, method, status, streaming):
-    got = restarted(client_modules, f"const method='{method}',status={status},streaming={json.dumps(streaming)};" + r"""
-const write=method==='policy'?closure():(method==='manual'
+    got = restarted(client_modules, OPENING_COMMAND + f"const method='{method}',status={status},streaming={json.dumps(streaming)};" + r"""
+const write=method==='policy'?closure():(method==='opening'?applyOpening(api):method==='manual'
   ?api.command('shift.action',{workspace_id:'A',shift_ids:['s1'],action:'cancel'},undefined,1)
   :api.command('workspace.reconcile_closures',{workspace_id:'A'},'A',1)).catch(e=>e.code);
 await until('closure sent',()=>held.length);

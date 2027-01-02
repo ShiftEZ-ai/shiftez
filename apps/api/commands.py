@@ -179,7 +179,7 @@ def command_roles(command):
         return ["coordinator", "approver", "programme_lead"]
     if kind in {"policy.create", "policy.group", "rule.migrate_to_catalogue", "rule.acknowledge", "rule.unacknowledge"}:
         return ["admin", "coordinator"]
-    if kind in {"request.create", "request.edit", "request.undo_edit"}:
+    if kind in {"request.edit", "request.undo_edit"}:
         return ["staff", "coordinator"]
     if kind in {"notification.ack", "notification.ack_all", "notification.unack", "notification.acknowledge", "session.logout"} or kind.startswith("table_view.") or kind.startswith("calendar_feed."):
         return DEPARTMENT_ROLES
@@ -693,6 +693,7 @@ def authorize_receipt(db, actor, receipt):
             authorize_command_context(actor, value, checked)
     if kind == "bulk.apply":
         rotations, requests, legacy_requests, legacy_patterns = [], [], [], []
+        created_subjects = set()
         items = (receipt.result.get('items') or ()) if receipt.result.get('items') == receipt.result.get('rows') else (
             bulk_result_rows(receipt.result))
         for item in items:
@@ -706,12 +707,18 @@ def authorize_receipt(db, actor, receipt):
                     continue
                 command = authorize_command_context(actor, value, checked)
                 catalogue_kind = command.payload.get("catalogue")
-                if command.kind.startswith("catalogue.") and catalogue_kind == "rotations":
+                if command.kind in {"request.create", "wish.create"}:
+                    saved = reply.get("record") or reply.get("wish") or {}
+                    created_subjects.add(saved.get('person_id'))
+                elif command.kind.startswith("catalogue.") and catalogue_kind == "rotations":
                     rotations.extend(_rotation_result_records(reply))
                 elif command.kind in {"request.decide", "request.decide_many", "request.undo"}:
                     requests.append((command.kind, reply))
                 else:
                     _authorize_result(db, actor, command.kind, reply, catalogue_kind=catalogue_kind)
+        if created_subjects:
+            from .services import request_import
+            request_import.require_subjects(db, actor, created_subjects)
         if rotations:
             from .services.training import rotation_records_access
             rotation_records_access(db, actor, rotations)
@@ -846,6 +853,10 @@ def announce_rights(db, actor, changes):
 
 def _authorize_result(db, actor, kind, result, *, catalogue_kind=None):
     """Single and nested receipts keep the command's current sensitive-object authority checks."""
+    if kind == 'series.reconcile' and 'opening_impact' in result:
+        from .services import opening_dates, workspace_access
+        workspace_access.require_read(db, actor, result['workspace']['id'])
+        opening_dates.require_participants(db, actor, result['opening_impact'])
     if kind in {'branding.update', 'branding.undo'}:
         from .services import branding
         branding.require_editor(db, actor)
@@ -1570,10 +1581,10 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
                                                           if result.get('rule_evidence') else {}),
                                                        **({'closure_provenance': result['closure_provenance']}
                                                           if result.get('closure_provenance') else {}),
-                                                       **({'closed_shift_ids': result['closed_shift_ids'],
-                                                           'closure_policy_ids': result.get('closure_policy_ids', []),
-                                                           'auto_closed': True}
-                                                          if result.get('closed_shift_ids') else {})},
+                                                       **({key: result[key] for key in
+                                                           ('closed_shift_ids', 'reopened_shift_ids', 'closure_review_shift_ids',
+                                                            'closure_policy_ids') if result.get(key)}),
+                                                       **({'auto_closed': True} if result.get('closed_shift_ids') else {})},
                                 correlation_id=correlation_id)
             db.add(audit_envelope(db, command, result, event))
         db.flush()
@@ -1696,9 +1707,10 @@ def command_deadline(engine, command):
 
 
 def execute(engine, settings, token, csrf, idempotency_key, command, correlation_id, *, invite_guard=None,
-            deadline=None):
+            deadline=None, expected_session_id=None):
     """Run ``command``. A command that prepares its checks has one deadline from its first checkout to its save:
-    ``deadline`` when the route started it earlier (before its session lookup and rate limit), or one from now."""
+    ``deadline`` when the route started it earlier (before its session lookup and rate limit), or one from now.
+    ``expected_session_id``: the session the page belongs to, refused when the browser holds another one by now."""
     actor = None
     command_engine = engine
     row_first_cancel = False
@@ -1713,7 +1725,7 @@ def execute(engine, settings, token, csrf, idempotency_key, command, correlation
                 db.info['_request_parents'] = {}  # one snapshot: the department and organisation are read once
             require_current_schema(db)
             try:
-                actor = authenticate(db, token, csrf, write=True, settings=settings)
+                actor = authenticate(db, token, csrf, write=True, settings=settings, expected_session_id=expected_session_id)
             except Problem as error:
                 # Authentication deliberately rejects support sessions before a write. Re-read the still-valid
                 # session as read-only so the refusal recorder can retain its support grant attribution.

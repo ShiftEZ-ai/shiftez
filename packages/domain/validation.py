@@ -6,7 +6,7 @@ A supported shared duty is one shift with multiple services, not an overlap waiv
 from bisect import bisect_left, bisect_right, insort
 from collections import defaultdict
 from copy import deepcopy
-from functools import lru_cache
+from functools import cached_property, lru_cache
 from itertools import chain
 import json
 import pickle
@@ -116,7 +116,10 @@ from .request_leave_provenance import UNAVAILABLE_SAFE_MESSAGE, UNRESOLVED_SAFE_
 # 153: quota windows include earlier shared drafts beyond the direct context (#6090).
 # 154: verify weekly and ranked supervision against the actual bookings (#6254).
 # 155: explicit eligible-duty quotas use the planned dates across linked rotas (#6248).
-ENGINE_VERSION = "manual-core-155"
+# 157: recurring opportunity hints follow the date sets of the reviewed draft (#6248).
+# 158: exact regular workload exemptions use nominal days and skip exempt credits (#6248).
+# 159: count duties once per date-set occurrence (#6248).
+ENGINE_VERSION = "manual-core-159"
 STAFFING_RULE_KINDS = frozenset({'minimum_cover', 'maximum_participants'})
 LEAVE_BUFFER_KINDS = frozenset({'approved_leave', 'recorded_leave'})
 OVER_MAXIMUM = {"MAXIMUM_PARTICIPANTS", "SCOPED_PARTICIPANT_LIMIT"}
@@ -2578,19 +2581,44 @@ def _away_rot_people(data):
     if type(data) is EvaluationSnapshot:
         res = data.away_rot_people
         if res is None:
-            res = data.away_rot_people = frozenset(
-                r['person_id'] for r in data.get('rotations') or () if not r.get('department_available', True))
+            # Keep membership cheap. Only queried people need their intervals.
+            res = data.away_rot_people = {
+                r['person_id']: None for r in data.get('rotations') or () if not r.get('department_available', True)}
         return res
     return None
+
+
+class _AwayRotation:
+    """Normalize each boundary only when within_dates would read it."""
+
+    def __init__(self, row, zone):
+        self.row = row
+        self.zone = zone
+
+    @cached_property
+    def start(self):
+        return _midnight(self.row['starts_on'], self.zone) if self.row.get('starts_on') else None
+
+    @cached_property
+    def end(self):
+        return _midnight(self.row['ends_on'], self.zone) if self.row.get('ends_on') else None
 
 
 def rotation_block_rows(data, pid, a, b):
     away = _away_rot_people(data)
     if away is not None and pid not in away:
         return ()
-    return tuple(r for r in person_rows(data, "rotations", pid)
-                 if not r.get("department_available", True)
-                 and within_dates(r, a, b, data["organisation"]["timezone"]))
+    if away is None:
+        return tuple(r for r in person_rows(data, "rotations", pid)
+                     if not r.get("department_available", True)
+                     and within_dates(r, a, b, data["organisation"]["timezone"]))
+
+    intervals = away[pid]
+    if intervals is None:
+        intervals = away[pid] = tuple(
+            _AwayRotation(r, data['organisation']['timezone']) for r in person_rows(data, 'rotations', pid)
+            if not r.get('department_available', True) and r.get('active', True))
+    return tuple(r.row for r in intervals if (r.start is None or r.start < b) and (r.end is None or a < r.end))
 
 
 def rotation_blocks(data, pid, a, b):
@@ -5066,7 +5094,7 @@ def incremental_edit_scope(data, before, previous, rule_sources):
                              'workspace': prior, 'focus_ids': prior_ids})
     if any(shift['assignment_type_id'] not in data['types'] for shift in old['shifts']):
         return None
-    old_stamp = manifest(old)
+    old_stamp = manifest(old, include_sources=False)
     if any(stamp.get(key) != old_stamp[key] for key in ('token', 'components', 'dirty_hint')):
         return None
 

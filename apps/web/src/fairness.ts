@@ -3,7 +3,7 @@ import {skeleton,observeSize} from './loading.js';
 import {el,nameByShown,svg,sparkline,legend,icon,select,field,inlineCheck,multiPick,button,iconButton,helpButton,popover,closeOrphanPopover,keepFocus,footerStatus,empty,emptyLine,note,badge,sectionHead,panelSearch,showDialog,readFailed,couldntLoad,table,dateUnits,formatDate,formatTime,formatDay,labelOf,plural,withIcon,check,notify,reportError,alive,WEEKDAYS,departmentTimeZone,type Child,type Choice,type Field,CAPABILITY,departmentToday} from './dom.js';
 import {describePerson,nameText,personName,shownName,fullName,fullNameOf} from './person_label.js';
 import {dateRange,dateValue,dayOf,lastDayIncluded,showDay,lastIncludedDate} from './date_picker.js';
-import {request,keptRead,keptAnswers,sessionChanged,type KeptReadOptions,type ApiError,type Undone} from './api.js';
+import {request,keptRead,keptAnswers,pageReadSignal,sessionChanged,type KeptReadOptions,type ApiError,type Undone} from './api.js';
 import {conditionBuilder,conditionsSummary,conditionsText,scopeAsConditions,RULE_FIELDS,SESSION_FIELDS,type ConditionField} from './conditions.js';
 import {type Context} from './forms.js';
 import {ruleConditionFields} from './form_facts.js';
@@ -692,6 +692,8 @@ export const answerLine=(a:{tone?:'ok'|'out'|'none';text:string;more:string;/** 
 // ---- the page ----------------------------------------------------------------------------------------------------
 
 export async function fairnessPage(ctx:Context,target:HTMLElement,links:FairnessLinks){
+  // Leaving the page or resetting the session can precede removal of the old panel.
+  const page=pageReadSignal(),current=(node:Node)=>!page.aborted&&alive(node);
   // `planner`: sees everyone (auditors and programme leads read only); `editor`: may open the rules to add a goal.
   const zone=ctx.me.organisation.timezone,planner=ctx.permits(CAPABILITY.COORDINATOR,CAPABILITY.APPROVER,CAPABILITY.ADMIN,CAPABILITY.AUDITOR,CAPABILITY.PROGRAMME_LEAD);
   const editor=ctx.permits(CAPABILITY.COORDINATOR,CAPABILITY.APPROVER,CAPABILITY.ADMIN);
@@ -706,13 +708,16 @@ export async function fairnessPage(ctx:Context,target:HTMLElement,links:Fairness
     return ids.length?{match:'all',conditions:[{field:'capability_ids',op:'any',values:ids}]}:null;};
   const audience=()=>view.who??(view.metric==='supervision'?supervisors():null);
   const savedOutcome=saved===null?await readViews<Saved>('fairness'):{status:saved.length?'loaded':'empty',data:saved} as const;
+  // A live refresh can replace this build while it waits for publications or views. Its draw would cancel
+  // the visible page's shared goals read before the rota list tells it which goals to keep.
+  if(!current(target))return;
   let viewsError:unknown=savedOutcome.status==='unavailable'?savedOutcome.error:null;
   if(savedOutcome.status!=='unavailable'){
     saved=savedOutcome.data;
     const open=openingView('fairness',saved);if(open!==undefined){viewId=open?.id||'';preset='';view=open?normal(open.definition.fairness):{...DEFAULT};rotaMonth='';}
   }
   const retrySavedViews=()=>{void readViews<Saved>('fairness',saved||undefined).then(outcome=>{
-    if(!alive(root))return;
+    if(!current(root))return;
     if(outcome.status==='unavailable'){viewsError=outcome.error;bar?.sync();return;}
     viewsError=null;saved=outcome.data;
     const open=openingView('fairness',saved);
@@ -780,7 +785,7 @@ export async function fairnessPage(ctx:Context,target:HTMLElement,links:Fairness
     const serial=++drawSerial;let pending=SECTIONS.filter(([k])=>show(k)).length+(hasSections?1:0),renderMs=0;
     delete root.dataset.ready;delete root.dataset.renderMs;
     let unpublished=false;
-    const live=()=>serial===drawSerial&&!unpublished;
+    const live=()=>serial===drawSerial&&!unpublished&&current(root);
     const settle=()=>{if(live()&&--pending===0){root.dataset.renderMs=String(Math.round(renderMs));root.dataset.ready='true';}};
     // A section that did not load keeps its heading and offers Retry (answers that failed are not kept, so it asks again).
     const fail=(k:Section)=>(e:Error)=>{if(!live())return;slots[k].removeAttribute('aria-busy');slots[k].classList.remove('folded');
@@ -809,9 +814,10 @@ export async function fairnessPage(ctx:Context,target:HTMLElement,links:Fairness
       const inScope=(x:Row)=>!!chosenMonth||x.starts_on>=first&&x.starts_on<last;
       return (focus&&rotas.find(x=>x.id===focus.id&&(implicitPeriod||inScope(x))))||
         rotas.find(x=>x.status==='published'&&inScope(x));},()=>undefined):Promise.resolve(undefined))
-      .then(rota=>read('/api/fairness/goals?'+query({...common,workspace_id:rota?.id})));
+      // A missing rota still asks for the default goals, but only for the draw that still needs them.
+      .then(rota=>live()?read('/api/fairness/goals?'+query({...common,workspace_id:rota?.id})):null);
     if(hasSections)goalsRead.then(async g=>{
-      if(!live())return;
+      if(!g||!live())return;
       let action:HTMLElement|null=null;
       if(g.workspace===null){
         const {workspace}=await read('/api/fairness/goals');
@@ -852,6 +858,7 @@ export async function fairnessPage(ctx:Context,target:HTMLElement,links:Fairness
     // it. A filter or a grouping asks for figures no goal has, so those keep the general guide; so does a goals read that failed.
     const auto=goalPick===null&&!kinds.length&&!view.group_by,measured=measureChosen||!!viewId||!!preset||view.metric!==DEFAULT.metric;
     const compared:Promise<[string,string?]>=!auto&&!goalPick?Promise.resolve(['']):goalsRead.then(g=>{
+      if(!g)return [''];
       const lead=auto&&leadGoal(visibleGoals((g.goals||[]) as Row[]).shown.filter(x=>!measured||x.metric===view.metric));
       // Only planners may name a rota; everybody else gets the published one the cards show, asked for the same way.
       return [auto?String(lead&&lead.goal_id||''):goalPick||'',planner?g.workspace?.id:undefined];},()=>[goalPick||'']);
@@ -864,7 +871,7 @@ export async function fairnessPage(ctx:Context,target:HTMLElement,links:Fairness
       catch(error){if(!goal||(error as ApiError).status!==404)throw error;if(live()){goalPick='';draw(true);}return;}  // the goal is gone: back to the general guide
       const counted=new Set(((d.people||[]) as Row[]).map(r=>r.person_id)),left=goal?((await everyone)?.people||[]).filter((r:Row)=>!counted.has(r.person_id)).length:0;
       const above=goal&&need('goals')?leadGoal(visibleGoals(((await goalsRead.catch(()=>null))?.goals||[]) as Row[]).shown):undefined;
-      done('distribution',()=>distributionSection(d,first,last,groupNote,goalsRead.then(g=>(g.goals||[]) as Row[]),left),
+      done('distribution',()=>distributionSection(d,first,last,groupNote,goalsRead.then(g=>(g?.goals||[]) as Row[]),left),
         ()=>{const a=fairnessAnswer(d,planner);return a&&!a.more&&above&&String(above.goal_id)===goal&&sameFigures(above,d)?false:a&&answerLine(a);});
       if(bring&&live()){bring=false;slots.distribution.scrollIntoView({block:'start'});slots.distribution.querySelector<HTMLElement>('.fx-fold')?.focus({preventScroll:true});}
     }).catch(fail('distribution'));
@@ -910,7 +917,7 @@ export async function fairnessPage(ctx:Context,target:HTMLElement,links:Fairness
         root.dataset.ready='true';
       }
     };
-    const apply=()=>{clearTimeout(timer);if(view.period!=='custom')return;checkDates();const a=dateValue(from.input),b=dateValue(until.input);
+    const apply=()=>{clearTimeout(timer);if(!current(from.input)||view.period!=='custom')return;checkDates();const a=dateValue(from.input),b=dateValue(until.input);
       if(a&&b&&a>=b){showInvalidRange(a);return;}
       if(a&&b&&a<b&&(invalidDates||a!==view.starts_on||b!==view.ends_on)){invalidDates=false;periodChosen=true;rotaMonth='';links.onPeriodChange?.();view={...view,starts_on:a,ends_on:b};draw(true);}};
     for(const f of [from,until]){for(const e of ['input','change'])f.input.addEventListener(e,()=>{if(f===from)checkDates();clearTimeout(timer);timer=window.setTimeout(apply,400);});f.input.addEventListener('blur',apply);}

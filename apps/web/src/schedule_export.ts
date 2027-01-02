@@ -1213,7 +1213,7 @@ export function bundleName(department:string,items:BundleItem[],include:readonly
 
 // ---- Each group: a saved Schedule view as a group of people, one set of images each ----
 /** Who is in each group over a set's range (app.ts exportGroups); `everyone` is the active people and everyone on a published duty. */
-export interface ExportGroups{everyone:Set<string>;of(view_id:string):{members:Set<string>;keeps(session_id:string,person_id:string):boolean}}
+export interface ExportGroups{everyone:ReadonlySet<string>;of(view_id:string):{readonly members:ReadonlySet<string>;keeps(session_id:string,person_id:string):boolean}}
 /** Everyone else's place among a set's groups (never a view id). */
 const EVERYONE='everyone-else';
 /** The saved toast: the images, and the groups skipped because no one is in them (two named, then "+N"). */
@@ -1240,7 +1240,7 @@ const scrub=(n:Element):Element=>{const c=n.cloneNode(true) as Element;
  *  blocking leave as Away alone (never its type); totals as plain counts. A trainee's duty keeps the People image's
  *  supervisor line (↳ and the print name) only when that image drew it: the group never works a pairing out. Never
  *  contacts, tags, wishes, findings, open places, targets or drafts. */
-export function groupPage(src:ExportSource,name:string,members:Set<string>,keeps:(session:string,person:string)=>boolean):ExportSource{
+export function groupPage(src:ExportSource,name:string,members:ReadonlySet<string>,keeps:(session:string,person:string)=>boolean):ExportSource{
   const panel=src.view.cloneNode(true) as HTMLElement,grid=panel.querySelector<HTMLElement>('.people-grid');
   if(!grid)throw new Error('Each group draws the People view. Choose a People view in What.');
   const first=(grid.querySelector('[data-lg]')?.getAttribute('data-lg')||'').split(' ')[0],id=first.includes(':')?first.slice(0,first.indexOf(':')):'';
@@ -1310,7 +1310,7 @@ export function groupPage(src:ExportSource,name:string,members:Set<string>,keeps
 /** A group set's pages, or null when no one is in it: a view's group, or Everyone else (the people in none of `ids`). */
 function groupSources(srcs:ExportSource[],group:string,name:string,ids:string[]):ExportSource[]|null{
   const g=srcs[0]?.group;if(!g)throw new Error('The groups could not be read. Try again.');
-  let members:Set<string>,keeps=(_s:string,_p:string)=>true;
+  let members:ReadonlySet<string>,keeps=(_s:string,_p:string)=>true;
   if(group===EVERYONE){const taken=new Set(ids.flatMap(id=>[...g.of(id).members]));members=new Set([...g.everyone].filter(p=>!taken.has(p)));}
   else ({members,keeps}=g.of(group));
   return members.size?srcs.map(z=>groupPage(z,name,members,keeps)):null;

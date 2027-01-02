@@ -1,7 +1,7 @@
 /** Static workbench dimension metadata (labels, icons, status filters), split from wb_dims.ts so Rules tabs/settings
  *  never pull in Schedule renderers (planner_week.ts) or Forms (forms.ts). */
 import {DIMENSIONS} from './schedule_dimensions.js';
-import type {WbIcon} from './wb_icons.js';
+import type {WbIcon} from './icons.js';
 import type {ScheduleView,WbDim,WbStatus} from './wb_view.js';
 
 /** `key` is what a view saves; `person` is read from the person on the duty, as on that day. */

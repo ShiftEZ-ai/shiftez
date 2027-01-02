@@ -16,7 +16,7 @@ from .conditions import EvaluationSnapshot, _session_answer, cover_trigger_ids, 
 from .time import aware, duration_hours, local_midnight, overlaps, union_hours, week_start_of, zone_info
 from .participation import presence_intervals
 from .date_sets import DateSetRangeError
-from .recurrence import (SeriesResourceUnknown, expand_dated, inactive, occurrence_participants,
+from .recurrence import (SeriesResourceUnknown, expand_dated, inactive, occurrence_participants, occurrence_snapshot,
                          stored_series_definition, template_bookings, usable_occurrences, usual_assignee_ids)
 from . import leadership
 
@@ -612,8 +612,11 @@ class FindingCauses:
         definition = stored_series_definition(series['definition'])
         # Hints use only resolved dates. A real expansion must still report every unresolved choice.
         issues = []
-        rows = expand_dated(definition, date.fromisoformat(first), date.fromisoformat(last), issues,
-                            invalid_choice_dates=set())
+        try:
+            rows = expand_dated(definition, date.fromisoformat(first), date.fromisoformat(last), issues,
+                                invalid_choice_dates=set(), data=data)
+        except DateSetRangeError:
+            return
         if not rows:
             return
         if extension:
@@ -661,7 +664,7 @@ class FindingCauses:
                     participants.append(p.model_dump(mode='json'))
             yield {'id': sid, 'workspace_id': workspace['id'], 'assignment_type_id': type_id,
                    'service_ids': definition.service_ids, 'location_id': series['location_id'],
-                   'series_id': series['id'], 'series_snapshot': series, 'occurrence_on': day,
+                   'series_id': series['id'], 'series_snapshot': occurrence_snapshot(series, row), 'occurrence_on': day,
                    'type_snapshot': typ, 'type_revision': typ['revision'], 'participants': participants,
                    'start': row['start'].isoformat(), 'end': row['end'].isoformat(), 'locked': False,
                    'attributes': definition.attributes}

@@ -2677,14 +2677,14 @@ async function loadLists(full=false){
     if(mine>=catalogueApplied&&session===sessionKey()){catalogueApplied=mine;catalogues={people:[]};catalogueDirty++;}}throw e;};
   // Until the deferred lists are held, a refresh stays lean too (only what changed in the lean set).
   const lean=!full&&!hydrated()?'boot=true':'';
-  const peopleScope=may('membership.create')?'people_scope=department':'';
-  // The first read of the lists is of everybody, contacts too: asked for together, not one after the other. (Failed or
-  // refused, it says so below, where it is needed.)
-  const directory=held?null:background<DirectoryResponse>('/api/directory');directory?.catch(()=>undefined);
+  // Department rows already carry the directory section and all contacts visible to this reader.
+  // An absent phone is intentional. Only other scopes may need the directory alongside the first read.
+  const departmentPeople=may('membership.create'),peopleScope=departmentPeople?'people_scope=department':'';
+  const directory=held||departmentPeople?null:background<DirectoryResponse>('/api/directory');directory?.catch(()=>undefined);
   const reply=await background<Catalogues>('/api/catalogues?'+[held?'known='+Object.values(held).join(','):'',lean,peopleScope].filter(Boolean).join('&')).catch(refusedLists);
   // A role whose people catalogue withholds contacts reads them from the authorised directory, joined by id: the one
   // place every People consumer (list, panel, redraw, Ctrl K) reads. Never staff numbers, e-mail or the editable title.
-  if(reply.people?.some(p=>!('work_phone' in p))){
+  if(!departmentPeople&&reply.people?.some(p=>!('work_phone' in p))){
     // Unread contacts fail the whole reply (never an empty directory): its versions are not kept, so the next refresh
     // reads the people and their contacts again.
     const contacts=new Map((await (directory||background<DirectoryResponse>('/api/directory')).catch(refusedLists)).people.map(d=>[d.id,d]));
@@ -5500,7 +5500,14 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
       earlyPubCache.set(rk,p);
     }
   }
+  const loadLayout=()=>Promise.all([layoutsCode.load(),loadStyle('wb_layouts.css'),schedView==='year'?yearCode.load():null]);
+  let monthLayout:ReturnType<typeof loadLayout>|undefined;
   if(meta){const key=windowKey(meta.workspace.id),reuse=keptWindow&&keptAt===key?await keptWindow.then(k=>k.data):null,epoch=scheduleEpoch,cuts=windowCuts;
+    if(!reuse&&mySerial===renderSerial&&schedView==='month'&&tabs?.view.layout==='month'&&tabs.view.monthShow!=='rows'&&windowFirst(meta.workspace.id)){
+      monthLayout=loadLayout();
+      // A failed or superseded window can leave before the layout await, which still reports failures for this draw.
+      monthLayout.catch(()=>{});
+    }
     draftData=reuse||await readWindow(meta,periodNow(planDay,ws).days,pre?.parts).catch(e=>{throw rotaFailed(e);});
     if(mySerial!==renderSerial)return;  // left or signed out meanwhile: no whole read for a page no longer shown
     draftData||=await readDraft(meta.workspace.id);
@@ -6093,7 +6100,7 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
           const seesAway=permits(CAPABILITY.COORDINATOR,CAPABILITY.APPROVER);let awayFailed:unknown=null;
           const [layouts]=await Promise.all([layoutsCode.load(),loadStyle('wb_layouts.css')]);
           if(mySerial!==renderSerial)return;
-          const leave=seesAway?await (()=>{const l=scheduleLeave(me!,period.days[0],addDays(period.days.at(-1)!,1),pVisibleData);return Promise.resolve(l.data??l.p).catch(e=>{if(sessionChanged(e))throw e;awayFailed=e;return null;});})():null;
+          const leave=seesAway&&wb!.showsAwayCount(pBoard.view)?await (()=>{const l=scheduleLeave(me!,period.days[0],addDays(period.days.at(-1)!,1),pVisibleData);return Promise.resolve(l.data??l.p).catch(e=>{if(sessionChanged(e))throw e;awayFailed=e;return null;});})():null;
           if(mySerial!==renderSerial)return;
           if(!awayFailed){
             const awayDays=leave&&layouts.awayByDay(leave.availability,zone());
@@ -6616,14 +6623,15 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
     try{
       // People away by day, for those who plan or approve; Year reads its leave only when it shows it.
       const seesAway=permits(CAPABILITY.COORDINATOR,CAPABILITY.APPROVER);let awayFailed:unknown=null;const leaveRead=(from:string,to:string)=>{const l=scheduleLeave(me!,from,to,visibleData);return Promise.resolve(l.data??l.p).catch(e=>{if(sessionChanged(e))throw e;awayFailed=e;return null;});};
-      const [layouts,,yearMod]=await Promise.all([layoutsCode.load(),loadStyle('wb_layouts.css'),schedView==='year'?yearCode.load():null]);if(mySerial!==renderSerial)return;
+      const [layouts,,yearMod]=await (monthLayout??loadLayout());if(mySerial!==renderSerial)return;
       const of=Number(planDay.slice(0,4)),yearPath=`/api/schedule/days?start=${of}-01-01&end=${of+1}-01-01`+colleagueQuery;
       const drawnNow=schedView==='year'?[]:applyFilters(drawnData.shifts,scheduleCatalogues),week=layouts.weekAround(planDay,viewDays.week_start??ws),weekPath=`/api/schedule/days?start=${week[0]}&end=${addDays(week[6],1)}`+colleagueQuery;
       const summaries=(path:string)=>{let r=scheduleCache.windows.get(path);if(!r){r=get(path).catch(e=>{scheduleCache.windows.delete(path);throw e;});if(memo)scheduleCache.windows.set(path,r);}return r as Promise<unknown> as Promise<YearDays>;};
       const yearDays=schedView==='year'?withStale(await summaries(yearPath),w?.id||'',yearHolds):null;
       // The week's other days are a help beside the day: a slow or failed read leaves their numbers out, never the day itself.
       const weekDays=schedView==='day'&&drawnNow.length===unfiltered.length&&!weekView.onlyOpen&&!weekView.onlyIssues?summaries(weekPath).catch(()=>null):null;
-      const leave=!seesAway||yearDays&&board!.view.yearShow!=='away'?null:await(yearDays?leaveRead(`${of}-01-01`,`${of+1}-01-01`):leaveRead(schedView==='day'?week[0]:period.days[0],addDays(schedView==='day'?week[6]:period.days.at(-1)!,1)));if(mySerial!==renderSerial)return;
+      const needsAway=yearDays?board!.view.yearShow==='away':newLayout!=='month'||wb!.showsAwayCount(board!.view);
+      const leave=!seesAway||!needsAway?null:await(yearDays?leaveRead(`${of}-01-01`,`${of+1}-01-01`):leaveRead(schedView==='day'?week[0]:period.days[0],addDays(schedView==='day'?week[6]:period.days.at(-1)!,1)));if(mySerial!==renderSerial)return;
       const awayDays=leave&&layouts.awayByDay(leave.availability,zone());
       if(yearDays){const pubs=yearDays.sources.filter(s=>s.kind==='published');exportServerState=resolveServerExport(pubs as never);exportRota??=exportServerState.rota;if(!w)viewPanel.dataset.published=publishedNow();}
       const session=(id:string)=>visibleData.shifts.find(s=>String(s.id)===id);
@@ -7088,7 +7096,8 @@ function sessionTest(tree:Conditions){
 }
 /** The fields `holdsOn` reads: a filter of these alone is about people, so it also takes members without a duty.
  *  shortcut: "can work at" (eligibility) is not read in the browser, so a filter naming it is read on duties only; add it here when sessionTest reads eligibility. */
-const PEOPLE_ONLY=new Set(['person_ids','category_ids','programme_ids','tags']);
+const UNDATED_PERSON_FIELDS=new Set(['person_ids','tags']);
+const PEOPLE_ONLY=new Set([...UNDATED_PERSON_FIELDS,'category_ids','programme_ids']);
 const leavesOf=(n:Conditions|Condition):Condition[]=>'conditions' in n?n.conditions.flatMap(leavesOf):[n];
 /** Print or export › Each group: a saved Schedule view is a group of people over the published sessions of the range
  *  (schedule_export.ts groupPage draws it). A person is in it when its filter holds for them alone on one of their
@@ -7102,14 +7111,40 @@ function exportGroups(list:PlannerSession[],days:string[],rows:Set<string>|null)
   const views=plannerMemo?.views||[];
   const active=new Set(catalogues.people.filter(p=>p.active!==false).map(p=>p.id));
   const everyone=new Set(live.length?[...active,...live.flatMap(s=>s.participants.map(p=>p.person_id))].filter(p=>!rows||rows.has(p)):[]);
+  // Build only for undated groups. Preserve first duty order, then active rows without a duty in catalogue order.
+  let duties:Map<string,Set<string>>|undefined;
+  function dutiesByPerson(){
+    if(duties)return duties;
+    duties=new Map<string,Set<string>>();
+    for(const s of live)for(const {person_id:p} of s.participants)if(everyone.has(p)){
+      let own=duties.get(p);if(!own)duties.set(p,own=new Set());
+      own.add(s.id);
+    }
+    if(days.length){
+      const idle=new Set<string>();
+      for(const p of everyone)if(active.has(p)&&!duties.has(p))duties.set(p,idle);
+    }
+    return duties;
+  }
   return {everyone,of:id=>{
     if(!memo.has(id)){const v=views.find(x=>x.id===id),tree=v?joinFilter(filtersOf(v.definition.planner),v.definition.conditions):null;
       const members=new Set<string>(),kept=new Set<string>();
+      let byPerson:ReturnType<typeof dutiesByPerson>|undefined;
       if(v&&live.length&&!tree)for(const p of everyone)members.add(p);
-      else if(v&&tree){const t=sessionTest(tree);
-        for(const s of live)for(const p of s.participants)if(everyone.has(p.person_id)&&t.keepsFor(s,p.person_id)){members.add(p.person_id);kept.add(s.id+'|'+p.person_id);}
-        if(live.length&&leavesOf(tree).every(c=>PEOPLE_ONLY.has(c.field)))for(const p of everyone)if(!members.has(p)&&active.has(p)&&days.some(d=>t.holdsOn(p,d)))members.add(p);}
-      memo.set(id,{members,keeps:(s,p)=>!tree||kept.has(s+'|'+p)});}
+      else if(v&&live.length&&tree){
+        const t=sessionTest(tree),leaves=leavesOf(tree);
+        if(leaves.every(c=>UNDATED_PERSON_FIELDS.has(c.field))){
+          // Neither field reads the day. A live participant can match even when the requested day list is empty.
+          // All static views share this draw's visible duties. Only membership varies between views.
+          byPerson=dutiesByPerson();
+          for(const p of byPerson.keys())if(t.holdsOn(p,days[0]??''))members.add(p);
+        }else{
+          for(const s of live)for(const p of s.participants)if(everyone.has(p.person_id)&&t.keepsFor(s,p.person_id)){members.add(p.person_id);kept.add(s.id+'|'+p.person_id);}
+          if(leaves.every(c=>PEOPLE_ONLY.has(c.field)))for(const p of everyone)if(!members.has(p)&&active.has(p)&&days.some(d=>t.holdsOn(p,d)))members.add(p);
+        }
+      }
+      // Keep the lookup outside the evaluator's scope so cached groups don't retain its catalogue maps.
+      memo.set(id,{members,keeps:(s,p)=>byPerson?members.has(p)&&!!byPerson.get(p)?.has(s):!tree||kept.has(s+'|'+p)});}
     return memo.get(id)!;}};
 }
 /** Whether /api/availability gives this reader colleagues' leave: the server's rule (anyone else gets only their own). */
@@ -9464,9 +9499,17 @@ function seriesFollowing(data:WorkspaceData){
     const replace=check('Also replace sessions that were changed, closed or have people',false),reason=area('Change reason','');reason.input.required=true;reason.input.minLength=3;reason.input.maxLength=500;
     people.wrap.classList.add('span-2');// How dates and people carry over is explanation, not a warning: contextual help on the From field (S-13).
     attachHelp(from.wrap.querySelector('label'),helpButton('How dates carry over','Dates follow the recurring session’s own time zone. People are never cut short to fit a shorter session.','field-help'));
-    form.append(series.wrap,from.wrap,people.wrap,replace.wrap,reason.wrap);
+    const scope=el('span',{class:'hint span-2'},'Date sets update generated sessions and usual assignees. Edited or locked sessions need review.');
+    function syncScope(){
+      const definition=find('recurring_series',series.input.value)?.definition;
+      const scoped=!!(definition?.excluded_date_set_ids?.length||definition?.suspend_default_date_set_ids?.length);
+      people.wrap.hidden=replace.wrap.hidden=scoped;scope.hidden=!scoped;
+      if(scoped){people.input.value='preserve_offsets';replace.input.checked=false;}
+    }
+    series.input.addEventListener('change',syncScope);syncScope();
+    form.append(series.wrap,from.wrap,people.wrap,replace.wrap,scope,reason.wrap);
     const save=draftImpact(form,ctx(),()=>({kind:'series.reconcile',expected_revision:data.workspace.revision,payload:{workspace_id:data.workspace.id,series_id:series.input.value,expected_series_revision:find('recurring_series',series.input.value)?.revision,from_on:dateValue(from.input),replace_modified:replace.input.checked,participant_policy:people.input.value,reason:reason.input.value}}));
-    return async()=>{const result=await save();notify(`${result.updated_count} updated, ${result.created_count} added, ${result.removed_count} removed; ${result.preserved_count} earlier sessions kept. Draft only.`);};
+    return async()=>{const result=await save();notify(`${result.updated_count} updated, ${result.created_count} added, ${result.removed_count} removed; ${result.preserved_count} sessions kept. Draft only.`);};
   },'Update sessions');
 }
 
@@ -14312,9 +14355,9 @@ let inboxPulseKey:{activity:number|null;unread:number}|null=null;
 let inboxPending:NotificationList|null=null;
 /** How many notifications the bell's menu lists; the inbox page reads the server's page (100) and the next on request. */
 const NOTE_MENU=8;
-// What the inbox's first page holds, independent of the order equal-time rows come back in: a background check
-// (which reads that page) redraws only on a real change, and keeps the pages read with Show more.
-const inboxSig=(list:Row[])=>JSON.stringify([...list].sort((a,b)=>String(a.id).localeCompare(String(b.id))));
+// A read on a later page may change only the totals. Ignore reordering of equal-time rows.
+const inboxSig=(page:NotificationList,first:Row[]=page.notifications)=>JSON.stringify([
+  page.total,page.unread_total,[...first].sort((a,b)=>String(a.id).localeCompare(String(b.id)))]);
 /** Whether the active Inbox filter asks for unread notices only (sent to the server before pagination). */
 const inboxUnreadOnly=(filters=tableFilters('inbox'))=>filters.read?.length===1&&filters.read[0]==='Unread';
 const inboxSearchQuery=()=>{const q=tableSearch('inbox').trim(),so=searchParam(tableSearchOptions('inbox'));
@@ -14351,7 +14394,7 @@ async function inboxPage(target:HTMLElement){
   inboxPulseKey={activity:seenActivity,unread};
   // `totals`: the server's counts for the latest read (maintenance); `messages`: every page read so far.
   const messages:Row[]=[...page.notifications];let totals=page;
-  let first:Row[]=page.notifications;inboxSnapshot=inboxSig(first);
+  let firstSize=page.limit??page.notifications.length;inboxSnapshot=inboxSig(page);
   // Announcements are written here too: to everyone, or to roles, ranks, clinics, programmes, tags, skills or named people.
   target.append(sectionHead('Inbox','',permits(CAPABILITY.ADMIN,CAPABILITY.COORDINATOR)?withIcon(formButton('New announcement',()=>catalogueForm(ctx(),'department_content'),'primary'),'plus'):null,
     unread?(phoneQuery.matches?(label:string,name:IconName,run:()=>unknown)=>iconButton(label,name,run,{once:true}):(label:string,_:IconName,run:()=>unknown)=>button(label,run,'secondary'))('Mark all as read','check',async()=>{await ackAll();await refresh();notify('All notifications marked as read.');}):null));
@@ -14365,11 +14408,19 @@ async function inboxPage(target:HTMLElement){
   sayMore();
   let loadedPath=readPath,requestedPath=readPath,reading=0,latestRead=0,loadingMore=false;
   let inflight:Promise<unknown>|null=null;
-  const loadMore=async()=>{if(loadingMore)return;const path=inboxPath(messages.length),unreadOnly=inboxUnreadOnly(),q=inboxSearchQuery();loadingMore=true;
-    try{const r=await get<NotificationList>(path);if(path!==inboxPath(messages.length)||!target.isConnected)return;
+  const loadMore=async()=>{if(loadingMore||reading||loadedPath!==inboxPath())return;
+    const offset=messages.length,path=inboxPath(offset),unreadOnly=inboxUnreadOnly(),q=inboxSearchQuery();
+    const mine=latestRead,serial=renderSerial,session=sessionKey();loadingMore=true;
+    const current=()=>mine===latestRead&&serial===renderSerial&&session===sessionKey()&&target.isConnected&&path===inboxPath(offset);
+    try{const r=await get<NotificationList>(path);
+      if(!current()||messages.length!==offset)return;
+      // Offsets may have shifted. Restart at page one without joining a check from before the change.
+      if(r.total!==totals.total||r.unread_total!==totals.unread_total){forgetInflight(loadedPath);await renderPage();return;}
+      const fillingFirst=messages.length<firstSize;
       const have=new Set(messages.map(n=>n.id));messages.push(...r.notifications.filter(n=>!have.has(n.id)));totals=r;
+      if(fillingFirst)inboxSnapshot=inboxSig(totals,messages.slice(0,firstSize));
       rememberTotals(unreadOnly,r,q);sayMore();table.refresh(true);}
-    catch(e){if(!sessionChanged(e)&&target.isConnected&&!pageListFailed(e,target))reportError(e,couldntLoad('more notifications')+' ');}
+    catch(e){if(current()&&!sessionChanged(e)&&!pageListFailed(e,target))reportError(e,couldntLoad('more notifications')+' ');}
     finally{loadingMore=false;}};
   // Changing Unread/All or search reads from the server and refills this list in place; an older answer is dropped.
   const reload=()=>{const path=inboxPath();
@@ -14378,7 +14429,7 @@ async function inboxPage(target:HTMLElement){
     const run=inboxRead(path).then(r=>{if(reading===mine)reading=0;
       if(!r||path!==inboxPath()||!target.isConnected)return;
       loadedPath=path;messages.splice(0,messages.length,...r.notifications);totals=r;
-      rememberTotals(unreadOnly,r,q);first=r.notifications;inboxSnapshot=inboxSig(first);sayMore();table.refresh(true);},
+      rememberTotals(unreadOnly,r,q);firstSize=r.limit??r.notifications.length;inboxSnapshot=inboxSig(r);sayMore();table.refresh(true);},
       e=>{if(reading===mine)reading=0;if(requestedPath===path)requestedPath=loadedPath;sayMore();
         if(!sessionChanged(e)&&target.isConnected&&!pageListFailed(e,target))reportError(e,couldntLoad('notifications')+' ');return false;})
       .finally(()=>{if(inflight===run)inflight=null;});
@@ -14411,9 +14462,10 @@ async function inboxPage(target:HTMLElement){
   function marked(n:Row,saved:Row){
     const row=saved.notification as Row|undefined,at=messages.findIndex(x=>x.id===n.id),left=saved.unread_total;
     if(!row||at<0||reading||loadingMore||!left||Number(totals.unread_total)-left!==(noteRead(n)?0:1)){void refresh();return;}
-    const unreadOnly=inboxUnreadOnly(),gone=unreadOnly&&!noteRead(n),changed=(list:Row[])=>list.flatMap(x=>x.id!==n.id?[x]:gone?[]:[row]);
-    first=changed(first);inboxSnapshot=inboxSig(first);messages.splice(0,messages.length,...changed(messages));
+    const unreadOnly=inboxUnreadOnly(),gone=unreadOnly&&!noteRead(n);
+    if(gone)messages.splice(at,1);else messages[at]=row;
     totals={...totals,unread_total:left,total:totals.total===undefined?undefined:totals.total-(gone?1:0)};
+    inboxSnapshot=inboxSig(totals,messages.slice(0,firstSize));
     for(const key of [...countCache.keys()])if(key.startsWith('true:'))countCache.delete(key);
     rememberTotals(unreadOnly,totals);showUnread(left);sayMore();table.refresh();
     if(!document.activeElement||document.activeElement===document.body){
@@ -15968,14 +16020,16 @@ async function onPulse(given?:Row){
     else if(view==='inbox'&&!changes&&(!given||pulse.activity!==inboxPulseKey?.activity||pulse.unread!==inboxPulseKey?.unread)){
       if(editing||savingNow()||document.querySelector('dialog[open]'))hold(pulse);
       else{
-        inboxPulseKey={activity:pulse.activity,unread:pulse.unread};
-        const serial=renderSerial,identity=me.identity_id;
+        const serial=renderSerial,identity=me.identity_id,before=inboxSnapshot;
         const latestPath=inboxPath();
         const latest=await background<NotificationList>(latestPath);
-        if(view!=='inbox'||serial!==renderSerial||me?.identity_id!==identity)return;
+        if(view!=='inbox'||serial!==renderSerial||me?.identity_id!==identity||session!==sessionKey())return;
         deferredPulse=null;see();
-        // Compare the same view: an older filter's reply can replace the list while Show more is loading.
-        if(latestPath===inboxPath()&&inboxSig(latest.notifications)!==inboxSnapshot){inboxPending=latest;inboxPendingPath=latestPath;await renderPage();}
+        // A filter change or a local read can overtake the check.
+        if(latestPath===inboxPath()&&before===inboxSnapshot){
+          inboxPulseKey={activity:pulse.activity,unread:pulse.unread};
+          if(inboxSig(latest)!==inboxSnapshot){inboxPending=latest;inboxPendingPath=latestPath;await renderPage();}
+        }
       }
     }
     else if(seenActivity===null)see();  // boot could not read the baseline: start from here

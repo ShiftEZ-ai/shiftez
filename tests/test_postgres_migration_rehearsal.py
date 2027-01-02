@@ -26,6 +26,7 @@ from scripts import manage
 from .conftest import disposable_postgres_url, postgres_database
 
 pytestmark = [
+    pytest.mark.integration,
     pytest.mark.postgres,
     pytest.mark.invariant(guards=("migrations/", "alembic.ini", "scripts/manage.py")),
 ]

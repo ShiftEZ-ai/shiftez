@@ -306,7 +306,7 @@ def test_ai_provider_and_github_say_changed_and_never_a_key(h, monkeypatch):
     fields = [(change['field'], change['known'], change.get('about')) for entry in listed for change in entry['changes']]
     assert fields[0] == ('api_key', False, row['name']) and ('ai_enabled', False, None) in fields and ('provider', False, row['name']) in fields
     object.__setattr__(h.settings, DATA_KEY_ATTR, KEY)
-    monkeypatch.setattr(github_integrations, 'check_repository', lambda repo, token: (True, None))
+    monkeypatch.setattr(github_integrations, 'check_repository', lambda repo, token, *, deadline: (True, None))
     saved = h.command('operator', 'integration.github.connect', {'repo': REPO, 'token': TOKEN})
     h.command('operator', 'integration.github.disconnect', {'revision': saved['revision']})
     assert [said(entry) for entry in entries(h, 'operator', 'integrations')] == [{'github_disconnected': 'changed'}, {'github_connected': 'changed'}]

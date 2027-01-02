@@ -319,6 +319,8 @@ FORMATS_BY_WRITER = {
     "api/identity_store:_write:fdopen": platform("Sign-in accounts file"),
     "process_memory:memory_probe:open": platform("Process memory diagnostics"),
     "worker/main:_touch_alive_file:open": platform("Worker heartbeat file"),
+    "worker/emergency_directory:staged:open": scoped("publications"),
+    "worker/emergency_directory:staged:fdopen": scoped("publications"),
     "domain/schedule_export:_xlsx_workbook:open": scoped("workspaces"),
     "domain/schedule_export:_xlsx_workbook:ZipFile": scoped("workspaces"),
     "api/services/score_check_isolation:_main:fdopen": scoped("score_check_extraction_jobs"),

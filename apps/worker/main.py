@@ -4911,6 +4911,8 @@ def main():
 
 
 def run_worker(args, settings, engine, solver_workers):
+    from . import emergency_delivery
+    emergency = emergency_delivery.configured() if not args.push_only else None
     from .score_check import run_loop
     stopped = threading.Event()
     extraction = threading.Thread(target=run_loop, args=(engine, settings, stopped),
@@ -4973,7 +4975,10 @@ def run_worker(args, settings, engine, solver_workers):
                         # Keep bulk work out of the startup recovery pass. The next successful pass
                         # may claim ordinary jobs alongside the bulk lane.
                         recover_owned = False
+                        if not stop.asked.is_set():
+                            emergency_delivery.tick(engine, emergency)
                     else:
+                        emergency_delivery.tick(engine, emergency)
                         worked = process_one(engine, solver_workers=solver_workers, settings=settings,
                                              recover_owned=False, recovered=recovered, stop=stop)
                         bulk_worked = bulk_jobs.process_one(engine, settings, WORKER_ID, stop=stop)

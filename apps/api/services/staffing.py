@@ -2085,7 +2085,7 @@ def _shift_policy_scope(index, shift):
     return _ShiftPolicyScope(index, shift)
 
 
-def pairing_check(index, data, shift, participants, people, *, policy_scope=None):
+def pairing_check(index, data, shift, participants, people, *, policy_scope=None, excluded_setup=None):
     """The session with these participants: its own capacity and the named-supervisor rules of these trainees, not
     department-wide fairness/shapes. The selected placement still receives one complete check."""
     from packages.domain.conditions import EvaluationSnapshot
@@ -2133,9 +2133,13 @@ def pairing_check(index, data, shift, participants, people, *, policy_scope=None
         '_supervision_commitments': _trial_supervision_commitments(data, shift, participants),
         '_reuse_supervision_commitments': True,
         'quota_subjects': (),
-        '_partial': {'shifts': {shift['id']}, 'people': set(people),
-                     'setup_cache': index.setdefault('supervision_setup_cache', {})},
+        '_partial': {'shifts': {shift['id']}, 'people': set(people)},
     }
+    # Only the excluded candidate differs from the empty-seat trial. Without another
+    # duty they add no peers even to _kept_near_shift_ids, nor any extra policies.
+    # The snapshot cache accepts an empty mapping and replays setup through add().
+    if excluded_setup is not None and not extra_shifts:
+        extra['_setup_cache'] = excluded_setup
     base = (policy_scope.snapshot(data, partial=True, extra_shifts=extra_shifts)[0]
             if policy_scope is not None else data)
     view = base.view(**extra) if type(base) is EvaluationSnapshot else {**base, **extra}
@@ -3157,7 +3161,8 @@ def _check_people(source, shift, replaced, candidates, best=False, index=None, *
         hour=0, minute=0, second=0, microsecond=0,
     )
     week_hi = week_lo + timedelta(days=7)
-    definition = effective_type_definition(source, shift)
+    # The source may still share its line cache with the retained base index.
+    definition = effective_type_definition(index['fast'], shift)
     quota_lo = (start.astimezone(zone) - timedelta(days=1)).date().isoformat()
     quota_hi = (end.astimezone(zone) + timedelta(days=1)).date().isoformat()
     assigned = {p['person_id'] for p in kept} | ({replaced['person_id']} if replaced else set())
@@ -4025,6 +4030,10 @@ def _check_people(source, shift, replaced, candidates, best=False, index=None, *
         return outgoing_quota_state
 
     excluded_focus_view = None
+    # Keep setup local to one frozen slot, focus and location/resource snapshot.
+    # Capacity-slot projections may change which sessions are live with a new seat.
+    excluded_setup = ({} if shift.get('series_state_frozen') and not (own_role or holds or retain_assignment)
+                      and not (index['fast'].get('_series_state_cache') or {}).get('has_capacity_evidence') else None)
     from packages.domain.recurrence import series_definition as _series_def
     _shift_hours = max(0.0, (end - start).total_seconds() / 3600.0)
     _tight_max_policies = ()
@@ -4176,9 +4185,11 @@ def _check_people(source, shift, replaced, candidates, best=False, index=None, *
                         excluded_focus_view = (fast.view(focus_ids=[shift['id']])
                                                if type(fast) is EvaluationSnapshot else {**fast, 'focus_ids': [shift['id']]})
                     if without_anyone is None:
-                        without_anyone = pairing_check(index, excluded_focus_view, shift, kept, (), policy_scope=policy_scope)
+                        without_anyone = pairing_check(index, excluded_focus_view, shift, kept, (),
+                                                       policy_scope=policy_scope, excluded_setup=excluded_setup)
                     found = _new_candidate_findings(without_anyone, pairing_check(
-                        index, excluded_focus_view, shift, candidate_participants, {pid}, policy_scope=policy_scope))
+                        index, excluded_focus_view, shift, candidate_participants, {pid},
+                        policy_scope=policy_scope, excluded_setup=excluded_setup))
             else:
                 from packages.domain.validation import programme_missing_message, required_programme_names
                 q_failures = qualification_failures(index['fast'], pid, shift, definition, start, end)

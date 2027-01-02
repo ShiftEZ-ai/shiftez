@@ -8,6 +8,7 @@ import {plainFindings,refusalText} from './findings.js';
 import {plural,pluralWord} from './dom.js';
 import {track,setRetryAfresh,readTimeout,timedOutWords,READ_TIMEOUT} from './loading.js';
 import {recordError,recordRequest,clearFeedbackContext} from './feedback_context.js';
+import {validOpeningResult} from './opening_checks.js';
 import {recoveryAccountKey} from './signin_recovery.js';
 
 export class ApiError extends Error {
@@ -940,7 +941,7 @@ export const unconfirmedMark=()=>unconfirmedMarks;
 const unconfirmedWildcardRead=new Set<string>();
 /** Idempotency keys of saves that became unconfirmed, so confirming that exact save (same key / receipt) clears it.
  *  `sentAt`: when it was last sent; `confirm`: tells the page of it, as of any save, with its receipt's result. */
-type ClosureCheck={rota:string;revision?:number;policy:boolean};
+type ClosureCheck={rota:string;revision?:number;policy:boolean;opening?:Record<string,unknown>};
 /** A manual cancellation always advances the draft once. Policy reconciliation may find nothing to change.
  *  The direct answer and a recovered receipt must both describe that same operation. */
 function validClosureResult(value:unknown,check:ClosureCheck):value is {workspace:Row}{
@@ -948,6 +949,7 @@ function validClosureResult(value:unknown,check:ClosureCheck):value is {workspac
     reopened_shift_ids?:unknown;closure_review_shift_ids?:unknown};
   const workspace=result?.workspace;
   if(!workspace||'error' in result||workspace.id!==check.rota||!Number.isSafeInteger(workspace.revision)||workspace.revision<0)return false;
+  if(check.opening)return check.revision!==undefined&&workspace.revision===check.revision+1&&validOpeningResult(result,check.opening);
   let changed=true;
   if(check.policy){
     const {closed_shift_ids:closed,reopened_shift_ids:reopened=[],closure_review_shift_ids:review=[]}=result;
@@ -1126,8 +1128,14 @@ function countedClosureRequest<T>(path:string,options:RequestOptions,rota:string
   return countedSave(kind,payload,rota,token=>sendCommand<T>(kind,payload,rota,revision===null?undefined:Number(revision),
     undefined,undefined,token,{path,options}));
 }
-const closesSessions=(kind:string,payload:Record<string,unknown>)=>kind==='workspace.reconcile_closures'
-  ||kind==='shift.action'&&payload.action==='cancel';
+function closureCheck(kind:string,payload:Record<string,unknown>,target?:string,revision?:number):ClosureCheck|undefined{
+  // Match opening_dates.is_opening. Ordinary edits to a recurring series share the command name.
+  const opening=kind==='series.reconcile'&&'calendar_id' in payload,policy=kind==='workspace.reconcile_closures';
+  if(!opening&&!policy&&!(kind==='shift.action'&&payload.action==='cancel'))return;
+  const {calendar_id,date_set_id,from_on,until_on}=payload;
+  return {rota:String(payload.workspace_id??target),revision,policy,
+    opening:opening?{calendar_id,date_set_id,from_on,until_on}:undefined};
+}
 type SessionPendingSettlement={pending:boolean;converted:boolean};
 function settlePendingOnSessionChange(convertToUnconfirmed:boolean):SessionPendingSettlement{
   const pending=pendingSaves.size>0;
@@ -1216,7 +1224,7 @@ async function writeDraft<T>(writes:DraftWrites,id:string,kind:string,payload:Re
 function countedSave<T>(kind:string,payload:Record<string,unknown>,target_id:string|undefined,run:(token:symbol|null)=>Promise<T>):Promise<T>{
   if(!isStepBlockingSave(kind,payload))return run(null);
   const token=Symbol(kind),rotas=commandRotas(kind,payload,target_id),detail={kind,payload,target_id,rotas};
-  const closure=closesSessions(kind,payload);
+  const closure=!!closureCheck(kind,payload,target_id);
   if(closure){
     if([...pendingSaves.values()].some(p=>p.closure&&p.rotas.some(id=>rotas.includes(id))))
       return Promise.reject(new ApiError('SAVE_IN_PROGRESS','Wait until your change finishes saving.',0));
@@ -1276,11 +1284,10 @@ async function sendCommand<T>(kind:string,payload:Record<string,unknown>,target_
   if(draftGuard&&DRAFT_EDITS.has(kind)&&!String(payload.reason||'').startsWith('Undo')&&!await draftGuard(kind,payload,target_id))throw new ApiError('PAGE_LEFT','',0);
   const value:Command={kind,payload,target_id,expected_revision,expected_fingerprint};
   const body=JSON.stringify(value);
+  const closure=closureCheck(kind,payload,target_id,expected_revision);
   // URL parameter order and the REST shortcut must not give the same operation a new key.
   const id=await bodyId(kind==='workspace.reconcile_closures'
     ?JSON.stringify({...value,payload:Object.fromEntries(Object.entries(payload).sort(([a],[b])=>a.localeCompare(b)))}):body);
-  const closure=closesSessions(kind,payload)?{rota:String(payload.workspace_id??target_id),revision:expected_revision,
-    policy:kind==='workspace.reconcile_closures'}:undefined;
   requireSession(generation);
   if(current&&!current())throw new ApiError('PAGE_LEFT','The draft changed. Check the details and save again.',0);
   // A key still kept: an earlier press of this very change has no answer yet, or none that settled it.

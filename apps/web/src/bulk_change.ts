@@ -454,7 +454,9 @@ function openFlow(run:BulkRun,s:State){
             if(r.result!=='problem'||!i?.resolutions?.length)return '';const b=button('Fix',()=>fixMenu(b,[{index:r.index}],i),'secondary small',{'aria-haspopup':'menu','aria-label':'Fix '+nameOf(run,r)});b.append(icon('chevronDown'));return b;}},
         ],
         // Selected rows take one fix together (the fixes they share).
-        bulk:ids=>{const picked=rows.filter(r=>ids.includes(String(r.index))&&r.result==='problem'),shared=(picked[0]?.issues?.[0]?.resolutions||[]).filter(x=>picked.every(r=>r.issues?.[0]?.resolutions?.some(y=>y.id===x.id)));
+        bulk:ids=>{
+          const selected=new Set(ids),picked=rows.filter(r=>selected.has(String(r.index))&&r.result==='problem');
+          const shared=(picked[0]?.issues?.[0]?.resolutions||[]).filter(x=>picked.every(r=>r.issues?.[0]?.resolutions?.some(y=>y.id===x.id)));
           return shared.map((x,i)=>({label:x.label,icon:x.id==='skip'?'close' as const:'check' as const,primary:i===0,run:(chosen:string[],done:()=>void)=>fix(chosen.map(id=>({index:Number(id)})),x.id).then(done)}));},
         // A problem group's header: its best fix as a split button (others in its menu) and Skip all.
         groupAction:(_,group)=>{const i=group[0]?.result==='problem'?group[0].issues?.[0]:undefined;if(!i?.resolutions?.length||!group.every(r=>r.issues?.[0]?.group_key===i.group_key))return null;

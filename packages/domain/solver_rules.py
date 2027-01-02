@@ -94,7 +94,8 @@ from .rule_serialization import stored_definition
 # 160: count duties once per date-set occurrence (#6248).
 # 161: allocate separate credits only for opted-in occurrence minima (#6248).
 # 168: compile weekly limits against the rank, programme or skill held on each side of midnight (#5398).
-COMPILER_VERSION = 'cp-sat-168'
+# 169: a shared minimum with a single protected credit is checked across its editable window (#6248).
+COMPILER_VERSION = 'cp-sat-169'
 PLANNING_LIMITS = {'max_sessions': 1500, 'max_people': 500, 'max_period_days': 31}
 
 

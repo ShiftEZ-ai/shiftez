@@ -114,7 +114,7 @@ import {areaList,forgetAreas,markSection,menuRow,revealSetting,settingsFinder,wa
 import {fieldsIn,searchSettings,settingsIndex,type Found} from './settings_search.js';
 import {sayChanges,settingDiff} from './settings_changes.js';
 import {watchChangedWhileEditing,notifyChangedWhileEditing} from './changed_while_editing.js';
-import {loadStyle,workbenchOn} from './wb_switch.js';
+import {loadStyle,rulesStyles,workbenchOn} from './wb_switch.js';
 import type {ScheduleView} from './wb_view.js';
 import type {OtherLayout} from './schedule_layouts.js';
 import type {YearDays} from './schedule_year.js';
@@ -2813,7 +2813,9 @@ async function boot(card?:HTMLElement|null,shown?:HTMLElement|null){
     readTableViewsAhead();
     if(onDesk())preload('rota-schedule');  // what a coordinator opens next: its code comes while this page waits for its reads
     // The new Schedule's or Rules' own part loads beside the lists, not after them (a part that fails is asked for again by the page).
-    lookOf(view,routeQuery)?.ahead().catch(()=>{});
+    const look=lookOf(view,routeQuery);look?.ahead().catch(()=>{});
+    // Only this boot's eligible Rules list needs its styles. Idle warmup also loads rulesLook.
+    if(rulesAhead&&look===rulesLook)rulesStyles().catch(()=>{});
     const baseline=billingAccount(account)?Promise.resolve(null):background<Row>('/api/pulse').then(p=>{if(stale())return;seenActivity=p.activity;seenAt=String(p.as_of||'');noticeNewVersion(p.build);lastPoll=Date.now();if(typeof p.unread==='number'){setUnreadBaseline(p.unread);showUnread(p.unread);}},()=>{});
     // After the baseline, so nothing it misses can be missing from them: startup.ts has usually had it answered by now.
     void baseline.then(()=>{if(!stale())pageReadsAhead();});

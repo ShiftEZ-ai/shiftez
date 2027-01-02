@@ -131,3 +131,114 @@ def test_boot_starts_the_rules_reads_before_it_waits_for_the_lists(client_module
     start, lists = boot[0].find('readRulesAhead(ctx())'), boot[0].find('await Promise.all([lists')
     assert 0 <= start < lists, (start, lists)
     assert len(re.findall(r'ahead: rulesRead\b', source)) == 1
+
+
+def held_styles(client_modules):
+    from .test_client_rules_workbench_perf import PREAMBLE
+
+    return PREAMBLE + f"""
+const moduleOf=name=>import(new URL(name+'.js',{json.dumps(client_modules.as_uri() + '/')}));
+const media={{matches:false,addEventListener(){{}}}};
+globalThis.matchMedia=()=>media;
+document.head=new N('head');
+document.createComment=text=>new N('#comment',text);
+const sent=[],adopt=document.head._adopt.bind(document.head);
+document.head._adopt=n=>{{if(n.rel==='stylesheet')sent.push(n);return adopt(n);}};
+const name=n=>n.href.split('/').at(-1),tick=()=>new Promise(setImmediate);
+const {{workbenchOn,rulesStyles,scheduleStyles}}=await moduleOf('wb_switch');
+"""
+
+
+def test_schedule_and_rules_share_the_first_sheet_and_retry_in_place(client_modules):
+    from .test_client_app_fragments import node
+
+    got = node(held_styles(client_modules) + r"""
+const schedule=scheduleStyles(),early=sent.map(name);
+const both=Promise.allSettled([schedule,rulesStyles()]);
+const first=sent.map(name);
+for(const link of sent)link.dispatchEvent(new Event(['workbench.css','load_bar.css'].includes(name(link))?'error':'load'));
+const results=(await both).map(r=>r.status);
+let ready=false;
+const rules=rulesStyles(),retry=scheduleStyles().then(()=>{ready=true;});
+const late=sent.slice(first.length);
+late[0].dispatchEvent(new Event('load'));
+await rules;await tick();
+const waiting=!ready;
+late[1].dispatchEvent(new Event('load'));
+await retry;
+console.log(JSON.stringify({early,first,results,late:late.map(name),waiting,order:document.head.children.map(name)}));
+process.exit(0);
+""")
+    schedule = ['workbench.css', 'raised_marks.css', 'load_bar.css', 'wb_schedule.css']
+    both = [*schedule, 'wb_rules.css']
+    assert got == {'early': schedule, 'first': both, 'results': ['rejected', 'rejected'],
+                   'late': ['workbench.css', 'load_bar.css'], 'waiting': True, 'order': both}
+
+
+def test_rules_styles_start_with_the_lists_and_gate_the_first_draw(client_modules):
+    """Run boot's request burst and the real workbench with the lists, styles and saved views held separately."""
+    from .test_client_app_fragments import cut, node
+
+    source = (client_modules / 'app.js').read_text(encoding='utf-8')
+    look = cut(source, r'\n(const lookOf = .*?\nconst lookCode = .*?;)\n')
+    eligible = cut(source, r'\n(const rulesListFirst = [^\n]+;)\n')
+    burst = cut(source, r'(const lists = loadCatalogues\(.*?await Promise.all\(\[lists, baseline\]\);)')
+    setup = held_styles(client_modules) + f"""
+const {{rulesLook}}=await moduleOf('page_code');
+(await moduleOf('table_view')).setTableAccount('user','dept');
+{look}
+async function start(held,{{view='rules',query='look=new',permit=true,catalogue=true,phone=false}}={{}}){{
+  media.matches=phone;
+  const routeParts=[],routeQuery=new URLSearchParams(query),allowed=()=>permit,ruleCatalogueOn=()=>catalogue,
+    phoneLite=()=>phone,fitsPhone=()=>false,readRulesAhead=async()=>({{}}),ctx=()=>({{}}),
+    loadCatalogues=()=>held,leave=null,needsDeferredCatalogues=()=>true,readAhead=()=>{{}},
+    readTableViewsAhead=()=>{{}},onDesk=()=>false,billingAccount=()=>false,account={{}},background=async()=>({{}}),
+    stale=()=>false,noticeNewVersion=()=>{{}},pageReadsAhead=()=>{{}};
+  let rulesAhead,seenActivity,seenAt,lastPoll;
+  {eligible}
+  {burst}
+}}
+"""
+    for fail in ('', 'workbench.css', 'wb_rules.css'):
+        got = node(setup + f'const fail={json.dumps(fail)};\n' + r"""
+// Leave the success case cold. Also exercise idle warmup and ineligible boots before each retry case.
+if(fail){
+  await Promise.all(lookCode('rules').map(m=>m.ahead()));
+  for(const opts of [{view:'home'},{permit:false},{catalogue:false},{phone:true},{query:'look=today'},{query:'source=x&look=new'}])
+    await start(Promise.resolve(),opts);
+}
+const excluded=sent.map(name),lists=Promise.withResolvers(),views=Promise.withResolvers();
+const boot=start(lists.promise);
+await tick();
+const early=sent.map(name);
+if(fail)for(const link of sent)link.dispatchEvent(new Event(name(link)===fail?'error':'load'));
+await tick();  // a failed speculative load must already have a rejection handler
+lists.resolve();await boot;
+const reads=[];
+globalThis.fetch=async path=>{
+  reads.push(path);
+  if(path.startsWith('/api/table-views')){await views.promise;return Response.json({views:[]});}
+  if(path.startsWith('/api/rules/catalogue?'))return Response.json({entries:[],families:[],day:'2026-11-20',catalogue_version:2,attention:[]});
+  if(path.startsWith('/api/rules-explained'))return Response.json({questions:[],conflicts:[],people:null});
+  return Response.json({});
+};
+location.hash='#rules?view=table';
+const ctx={me:{identity_id:'user',department:{id:'dept'},organisation:{timezone:'UTC'},catalogue_version:2},
+  catalogues:{people:[],policies:[],exceptions:[]},permits:()=>false};
+const target=new N('div');body.append(target);
+const page=(await rulesLook.load()).rulesPage(ctx,target,{parts:[],openTag(){},navigate(){}});
+await tick();
+const order=document.head.children.map(name),late=sent.slice(early.length).map(name);
+// Hold just the failed sheet's replacement, or just the saved view in the cold case.
+const load=()=>sent.slice(fail?early.length:0).forEach(n=>n.dispatchEvent(new Event('load')));
+if(fail)views.resolve();else load();
+await tick();
+const waiting=reads.slice();
+if(fail)load();else views.resolve();
+await page;
+console.log(JSON.stringify({excluded,early,late,order,waiting,layout:target.querySelector('.wr')?.dataset.layout}));
+process.exit(0);
+""")
+        sheets = ['workbench.css', 'wb_rules.css']
+        assert got == {'excluded': [], 'early': sheets, 'late': [fail] if fail else [], 'order': sheets,
+                       'waiting': ['/api/table-views?table=rule-tree'], 'layout': 'table'}

@@ -7,7 +7,7 @@ import {ruleCataloguePage,readRuleCatalogue,rulePage,moreActions,ruleHistory,nam
 import {restoreRulesScroll,type RuleBenchList,type RuleGroup,type RuleList,type ShownRule,type State} from './rules_tree.js';
 import {askFirst,closeDock} from './side_panel.js';
 import {writeAddress} from './routes.js';
-import {loadStyle} from './wb_switch.js';
+import {rulesStyles} from './wb_switch.js';
 import {rulesStore} from './wb_store.js';
 import {wbIcon,type WbIcon} from './wb_icons.js';
 import {ruleExceptions} from './wb_rules_exceptions.js';
@@ -63,7 +63,7 @@ export async function rulesPage(ctx:Context,target:HTMLElement,o:Options){
   const query=new URLSearchParams(location.hash.split('?')[1]||'');
   if(kept.session!==sessionKey()||!kept.store){forget();kept.session=sessionKey();kept.store=rulesStore({asked:query.get('view')||undefined});kept.places=keptPageState<Record<string,Place>>(PLACES)||{};}
   const store=kept.store;
-  await Promise.all([loadStyle('workbench.css'),loadStyle('wb_rules.css'),store.ready]);
+  await Promise.all([rulesStyles(),store.ready]);
   // A link to a view opens it once; the page read again keeps the view chosen since.
   const linked=query.get('view');if(linked&&kept.link!==location.hash&&store.meta.id!==linked)store.open(linked);kept.link=location.hash;
   // Links from Home, notices and old bookmarks name a ready view.

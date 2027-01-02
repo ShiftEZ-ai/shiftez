@@ -622,7 +622,8 @@ def test_init_demo_audits_every_role_grant(tmp_path, monkeypatch, empty):
         engine.dispose()
 
 
-def test_first_admin_recovery_replaces_and_consumes_link_on_sqlite(tmp_path, monkeypatch, capsys):
+@pytest.mark.parametrize("closed", [False, True])
+def test_first_admin_recovery_replaces_and_consumes_link_on_sqlite(tmp_path, monkeypatch, capsys, closed):
     from apps.api.main import create_app
     from scripts import manage
 
@@ -674,6 +675,21 @@ def test_first_admin_recovery_replaces_and_consumes_link_on_sqlite(tmp_path, mon
                 "--output", str(recovery_output),
                 "--reason", "Replace unusable setup link",
             ])
+            if closed:
+                with transaction(app.state.engine, write=True) as db:
+                    db.scalars(select(m.Organisation)).one().closed_at = m.now()
+                    original_id = db.scalars(select(m.AccountLink.id)).one()
+                with monkeypatch.context() as patch:
+                    patch.setattr("apps.api.services.accounts.store", lambda *_: pytest.fail("Unexpected store access"))
+                    with pytest.raises(SystemExit) as denied:
+                        manage.main()
+                assert denied.value.code == 2 and "has been closed" in capsys.readouterr().err
+                assert not recovery_output.exists()
+                with transaction(app.state.engine) as db:
+                    link = db.scalars(select(m.AccountLink)).one()
+                    assert link.id == original_id and link.revoked_at is None
+                    assert db.scalar(select(m.AuditEvent.id).where(m.AuditEvent.action == "account.resend")) is None
+                return
             manage.main()
             assert not capsys.readouterr().out
             assert not recovery_output.stat().st_mode & 0o077

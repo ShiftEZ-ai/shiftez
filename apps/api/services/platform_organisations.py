@@ -13,7 +13,7 @@ from sqlalchemy.orm import defer
 
 from apps.api import live
 from apps.api import models as m
-from apps.api.auth import require_permission
+from apps.api.auth import ORGANISATION_CLOSED, ORGANISATION_CLOSED_MESSAGE, require_permission
 from apps.api.db import bind_organisation, organisation_engine, retry_write, transaction
 from apps.api.errors import require
 from apps.api.schema import require_current_schema
@@ -34,15 +34,21 @@ EVENTS = (CREATED, PAUSED, REACTIVATED, 'account.resend')
 WITHOUT_PAUSE_REASON = defer(m.Organisation.paused_reason, raiseload=True)
 
 
-def _first_admins(db, organisation_ids):
+def _first_admin_ids(db, organisation_ids):
     """Who was invited with each organisation, by organisation id. One made on the host has no such record."""
-    from .accounts import account_rows
     created = db.execute(select(m.Department.organisation_id, m.AuditEvent.detail).join(
         m.Department, m.Department.id == m.AuditEvent.department_id).where(
         # The target is the indexed column: the audit log is far larger than the list of organisations.
         m.AuditEvent.action == CREATED, m.AuditEvent.target_id.in_(organisation_ids),
         m.AuditEvent.target_id == m.Department.organisation_id)).all()
-    invited = {organisation: detail['first_admin_identity_id'] for organisation, detail in created}
+    return {organisation: detail['first_admin_identity_id'] for organisation, detail in created}
+
+
+def _first_admins(db, organisation_ids):
+    from .accounts import account_rows
+    invited = _first_admin_ids(db, organisation_ids)
+    if not invited:
+        return {}
     accounts = account_rows(db, list(invited.values()))
     return {organisation: {'identity_id': ident, 'reference': opaque_reference(ident), **{
                 key: accounts[ident][key] for key in ('username', 'accepted_at', 'invite_expires_at')}}
@@ -51,6 +57,7 @@ def _first_admins(db, organisation_ids):
 
 def _rows(db, actor, organisations):
     ids = [row.id for row in organisations]
+    open_ids = [row.id for row in organisations if row.closed_at is None]
     D, B, today = m.Department, m.RoleBinding, m.now().date()
     departments = dict(db.execute(select(D.organisation_id, func.count()).where(D.organisation_id.in_(ids))
                                   .group_by(D.organisation_id)).all())
@@ -58,11 +65,12 @@ def _rows(db, actor, organisations):
         D.organisation_id, func.count(m.Identity.id.distinct()).label('people'),
         func.max(m.Identity.last_sign_in_at).label('last'))
         .join(B, B.department_id == D.id).join(m.Identity, m.Identity.id == B.identity_id).where(
-            D.organisation_id.in_(ids), B.revoked.is_(False), m.Identity.disabled.is_(False),
+            D.organisation_id.in_(open_ids), B.revoked.is_(False), m.Identity.disabled.is_(False),
             or_(B.ends_on.is_(None), B.ends_on > today)).group_by(D.organisation_id))}
-    admins = _first_admins(db, ids)
+    admins = _first_admins(db, open_ids)
     return [s.PlatformOrganisation.model_validate(json_value({
         **{key: getattr(row, key) for key in ('id', 'name', 'timezone', 'week_start')},
+        'closed': row.closed_at is not None,
         # A pause receipt can still have the raw reason in memory. Only the organisation's audit shows it.
         'paused_reason': None,
         **{key: aware(value) if (value := getattr(row, key)) else None for key in ('created_at', 'paused_at')},
@@ -92,8 +100,18 @@ def listing(db, actor, settings=None, *, search=None, cursor=None, limit=None):
 
 def _found(db, organisation_id, *, lock=False):
     query = select(m.Organisation).options(WITHOUT_PAUSE_REASON).where(m.Organisation.id == organisation_id)
-    row = db.scalar(query.with_for_update() if lock else query)
+    if lock:
+        # A row lock alone can still return the pre-lock instance from the identity map.
+        query = query.with_for_update().execution_options(populate_existing=True)
+    row = db.scalar(query)
     require(row is not None, 'NOT_FOUND', 'Organisation not found', 404)
+    return row
+
+
+def lock_open_organisation(db, organisation_id):
+    """For changes that need a surviving organisation. Read history and revocation stay available."""
+    row = _found(db, organisation_id, lock=True)
+    require(row.closed_at is None, ORGANISATION_CLOSED, ORGANISATION_CLOSED_MESSAGE, 409)
     return row
 
 
@@ -101,7 +119,7 @@ def detail(db, actor, organisation_id, settings):
     require_permission(actor, PERMISSION)
     organisation = _found(db, organisation_id)
     E = m.AuditEvent
-    first = _first_admins(db, [organisation.id]).get(organisation.id, {}).get('identity_id')
+    first = _first_admin_ids(db, [organisation.id]).get(organisation.id)
     events = db.execute(select(E.id, E.action, E.created_at)
         .join(m.Department, m.Department.id == E.department_id)
         # Only what happened here: an administrator's own resend to a colleague is not the platform's to read.
@@ -112,7 +130,8 @@ def detail(db, actor, organisation_id, settings):
             'events': [{'id': row.id, 'action': row.action, 'actor': None, 'reason': None,
                         'created_at': aware(row.created_at)} for row in events],
             'department_admins': possible_first_admins(db, actor, settings)
-                                 if organisation.id == actor.organisation_id and is_test_deployment(settings) else None}
+                                 if organisation.closed_at is None and organisation.id == actor.organisation_id
+                                 and is_test_deployment(settings) else None}
 
 
 def _acting_in(actor, department):
@@ -122,8 +141,10 @@ def _acting_in(actor, department):
 
 
 def _first_department(db, organisation_id):
-    return db.scalar(select(m.Department).where(m.Department.organisation_id == organisation_id)
-                     .order_by(m.Department.created_at, m.Department.id).limit(1))
+    department = db.scalar(select(m.Department).where(m.Department.organisation_id == organisation_id)
+                           .order_by(m.Department.created_at, m.Department.id).limit(1))
+    require(department is not None, 'ORGANISATION_STATE', 'This organisation has no department', 409)
+    return department
 
 
 def _audit(db, actor_id, department, action, reason, correlation_id, target_id=None, **detail):
@@ -185,7 +206,7 @@ def change_state(db, actor_id, organisation_id, paused, reason, correlation_id, 
     """Pausing refuses sign-ins, sessions, agents and calendar feeds, and holds background work. It deletes nothing.
     Reactivating extends a trial by the days of the pause, and takes those days off a paid plan unless they are `billed`.
     The audit log does not say which: support access reads this event, and no billing."""
-    organisation = _found(db, organisation_id, lock=True)
+    organisation = lock_open_organisation(db, organisation_id)
     require((organisation.paused_at is None) == paused, 'ORGANISATION_STATE',
             'This organisation is already ' + ('paused' if paused else 'active'), 409)
     department = _first_department(db, organisation_id)
@@ -242,7 +263,8 @@ def billing_account(engine, authorise, organisation_id):
 def record_payment(engine, authorise, organisation_id, value, correlation_id):
     """Record money the organisation paid outside the app."""
     def operation(db, actor):
-        organisation, department = _found(db, organisation_id), _first_department(db, organisation_id)
+        organisation = lock_open_organisation(db, organisation_id)
+        department = _first_department(db, organisation_id)
         invoices.record_payment(db, _acting_in(actor, department), organisation, value)
         # Its own administrators read this event, so it names no amount and no bank reference.
         _audit(db, actor.identity_id, department, PAYMENT, value.reason, correlation_id, target_label=organisation.name)
@@ -255,8 +277,8 @@ def reissue_invitation(engine, authorise, organisation_id, reason, settings, cor
     """A new link for the first administrator. The earlier one stops working."""
     def operation(db, actor):
         from .accounts import issue_link
+        organisation = lock_open_organisation(db, organisation_id)
         db.info.pop('one_time_link', None)
-        organisation = _found(db, organisation_id)
         invited = _first_admins(db, [organisation_id]).get(organisation_id)
         require(invited is not None, 'NO_PLATFORM_INVITATION',
                 'This organisation was not set up here. Ask one of its administrators to send the invitation', 409)

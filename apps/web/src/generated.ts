@@ -5528,6 +5528,7 @@ export type PlatformOrganisation = {
   "timezone": string;
   "week_start": number;
   "created_at": string;
+  "closed": boolean;
   "paused_at": string | null;
   "paused_reason": string | null;
   "departments": number;

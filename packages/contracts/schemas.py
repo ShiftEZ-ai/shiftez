@@ -10156,6 +10156,8 @@ class PlatformOrganisation(Schema):
     timezone: str
     week_start: int
     created_at: AwareDatetime
+    # Closure takes precedence over a pause, even if the pause was later cleared.
+    closed: bool
     paused_at: AwareDatetime | None
     paused_reason: str | None
     departments: int

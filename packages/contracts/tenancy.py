@@ -386,7 +386,7 @@ CACHES = {
         _request_authority _request_parents _request_workspace_criteria _snapshot_department_ids
         _snapshot_input_revisions _verified_baselines _verified_baseline_state announcement_recipient_contexts anonymised_records
         bulk_department_people bulk_relationship_references bulk_staged_authorized bulk_settings_limits bulk_selection_organisation bulk_selection_today condition_contexts
-        condition_viewer_facts former_staff default_rotas event_recipient_contexts read_projection_inputs read_snapshots
+        condition_viewer_facts former_staff default_rotas event_recipient_contexts event_recipient_facts read_projection_inputs read_snapshots
         write_domain_snapshots
     """, scoped("departments")),
     **_names("web/src/app", "publishedCache scheduleCache baselineDriftCache academicCache fixCache",
@@ -441,7 +441,7 @@ CACHES = {
     "worker/organisation_faults:_RESTING": platform("Worker retry times by organisation"),
     "worker/organisation_faults:_FULL": platform("Worker retry times by organisation"),
     **_names("worker/organisation_faults", "_DATABASE_FAULTS _LOGGED", platform("Operational fault state")),
-    **_names("worker/main", "_cover_look_ended _payment_lookup_ended _published_limit_notices_progress",
+    **_names("worker/main", "_cover_look_ended _notices_waiting _payment_lookup_ended _published_limit_notices_progress",
              platform("Worker turn among organisations")),
     "worker/unsent:_WAITING": scoped("outbox"),
     "worker/email_delivery:_ACCEPTED": scoped("outbox"),

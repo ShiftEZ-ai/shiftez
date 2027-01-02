@@ -46,11 +46,11 @@ _SNAPSHOT_FACT_KEYS = (
 _FACT_KEY_SET = frozenset(_SNAPSHOT_FACT_KEYS)
 
 
-def _fact_token(data):
+def _fact_token(data, keys=_SNAPSHOT_FACT_KEYS):
     """Identity-and-size token of immutable snapshot facts; invalidates when any fact is replaced or resized."""
     return tuple(
         (id(v), len(v)) if isinstance(v, (list, dict, set, tuple)) else id(v)
-        for v in (data.get(k) for k in _SNAPSHOT_FACT_KEYS)
+        for v in (data.get(k) for k in keys)
     )
 
 
@@ -124,16 +124,18 @@ def snapshot_with_token(snapshot_cls, facts, fact_token):
     return snapshot_cls(facts)
 
 
-def bound_fact_cache(cache, data):
+def bound_fact_cache(cache, data, *, extra=()):
     """Return *cache* only when bound to *data*'s immutable facts; never reuse across modified copies."""
     if cache is None:
         return None
     tok = data.fact_token if type(data) is EvaluationSnapshot else _fact_token(data)
+    if extra:
+        tok = tok, extra, _fact_token(data, extra)
     owner = cache.get('__fact_owner__')
     if owner is None:
         if not cache:
             # Keep every fact container alive with its address so a later copy cannot reuse a dead object's id.
-            cache['__fact_owner__'] = (tok, tuple(data.get(k) for k in _SNAPSHOT_FACT_KEYS))
+            cache['__fact_owner__'] = (tok, tuple(data.get(k) for k in _SNAPSHOT_FACT_KEYS + extra))
             return cache
         return None
     return cache if owner[0] == tok else None
@@ -444,6 +446,7 @@ SAFETY_SCOPE_DEFINITIONS = {
 FLAT_ONE = {'programme_ids': 'programme_id', 'rotation_type_ids': 'rotation_type_id',
             'assignment_type_ids': 'assignment_type_id', 'location_ids': 'location_id'}
 _LEGACY_SAFETY_SCOPE_FIELDS = {single: many for many, single in FLAT_ONE.items()} | {
+    'relief_date_set_id': 'date_set_ids',
     'category_id': 'category_ids', 'trainee_category_ids': 'category_ids', 'overflow_category_ids': 'category_ids',
     'from_location_id': 'location_ids', 'to_location_id': 'location_ids', 'date_set_id': 'date_set_ids'}
 

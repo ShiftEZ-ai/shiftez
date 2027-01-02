@@ -19,12 +19,13 @@ from zoneinfo import ZoneInfo
 from pydantic import ValidationError
 from packages.contracts.schemas import (BLOCK_QUOTA_MAX_DAYS, DEFAULT_QUOTA_PRORATION_BASIS, ParticipationKind, TypeDefinition,
                                         WEEKEND_START_DEFAULT, WEEKEND_DAYS_DEFAULT, WHOLE_COUNT_METRICS, _canonical_tree,
-                                        line_rule)
-from .date_sets import occurrence_windows
+                                        line_rule, workload_relief_issue)
+from .date_sets import matching_date_sets, occurrence_windows, prepare_date_sets
 from .draft_assignment_rules import defer_draft_assignment_rule
 from .recurrence import active_absence_closure_policies, counts_in_workload_targets, fixed_schedule_people
 from .participation import is_valid_contiguous_participant, presence_intervals
 from .weekends import presence_weekends
+from .conditions import EvaluationSnapshot, bound_fact_cache, has_each
 from .conditions import (COUNT_BUCKET, HELD, LINES, NOTHING, OUTRANKED, OVERRIDDEN, OWN_LINE, PERSON, PERSON_FACTS,
                          _bucket_descriptor, absolute_values, active_rules, asked_of_people, asks_only,
                          beside_facts, bind_level_window, evaluate as matches_conditions,
@@ -380,6 +381,8 @@ def quota_bound(policy, person=None):
     if explicit_proration(rule):
         # Legacy identities stay byte-identical; an explicit policy is a different obligation.
         proration.append([rule['proration_bounds'], rule['rounding'], rule.get('workload_mode')])
+        if relief := rule.get('relief_date_set_id'):
+            proration.append(relief)
     if '_occurrence' in policy:
         proration = [proration, policy['_occurrence']]
         if independent_minimum(policy):
@@ -698,14 +701,24 @@ def departmental_dates(data, person_id, scope, first, last, *, budget=None, reas
     return tuple(days)
 
 
-def calendar_working_dates(data, calendar_id, first, last, cache, *, weekend=None):
+def calendar_working_dates(data, calendar_id, first, last, cache, *, weekend=None, relief=None):
     from .resources import closed_intervals
 
     # One report reads advice with the draft's calendars and a mandatory limit with today's.
-    key = ('proration_calendar', '_working_days' in data, calendar_id, tuple(weekend) if weekend is not None else None, first, last)
+    key = ('proration_calendar', '_working_days' in data, calendar_id, relief, tuple(weekend) if weekend is not None else None, first, last)
     if key not in cache:
         working = set()
         calendar = data.get('operating_calendars', {}).get(calendar_id)
+        if relief and calendar:
+            definition = calendar['definition']
+            # Replay precedence without this exemption. Another closure can still win on the same date.
+            rules = [r for r in definition.get('date_set_rules', ()) if r['date_set_id'] != relief]
+            if (calendar['starts_on'] > first.isoformat()
+                    or calendar.get('ends_on') and calendar['ends_on'] < last.isoformat()):
+                raise ValueError('The working calendar must cover the full workload relief period')
+            for rule in rules:
+                _require_date_set(data, rule['date_set_id'])
+            calendar = {**calendar, 'definition': {**definition, 'date_set_rules': rules}}
         zone = data['organisation']['timezone']
         for n in range((last - first).days):
             day = first + timedelta(days=n)
@@ -720,7 +733,7 @@ def calendar_working_dates(data, calendar_id, first, last, cache, *, weekend=Non
     return cache[key]
 
 
-def rotation_working_days(data, pid, present, first, last, department_days, cache):
+def rotation_working_days(data, pid, present, first, last, department_days, cache, *, relief=None):
     from .validation import person_rows, rotation_active_on, rotation_service_ids
 
     department_id = data['workspace']['department_id']
@@ -741,13 +754,14 @@ def rotation_working_days(data, pid, present, first, last, department_days, cach
             calendar = data.get('operating_calendars', {}).get(calendar_id)
             if not calendar or calendar['department_id'] != department_id or not calendar.get('active', True):
                 raise ValueError('A rotation clinic needs an active operating calendar in this department')
-            if day in calendar_working_dates(data, calendar_id, first, last, cache):
+            if day in calendar_working_dates(data, calendar_id, first, last, cache, relief=relief):
                 result.add(day)
     return result
 
 
 def countable_session_days(data, policy, pid, present, first, last, cache, budget, *, working=None, eligible=False,
-                           evidence_window=None, horizon=None, unresolved_info=None, return_dates=False):
+                           evidence_window=None, horizon=None, unresolved_info=None, return_dates=False,
+                           eligible_spans=None):
     """Count present and nominal days. Return None for a zero numerator without the requested evidence."""
     from .conditions import (COUNT_BUCKET, INTERNAL, PERSON_FIELDS, _condition_points, _requirements,
                              absolute_values, evaluate, ever_matches)
@@ -771,7 +785,7 @@ def countable_session_days(data, policy, pid, present, first, last, cache, budge
     # Usual assignees separate duties only when a line, or an internal selector's source lines, can read them.
     reads_usual = has_session_lines({'conditions': _requirements(full['definition']['scope'])},
                                     {'usual_assignee_ids', *(INTERNAL - {COUNT_BUCKET})})
-    key = ('proration_sessions', eligible, first, last, selector_sig, reads_usual)
+    key = ('proration_sessions', eligible, first, last, selector_sig, reads_usual, eligible_spans)
     zone = ZoneInfo(data['organisation']['timezone'])
     a, b = period_bounds(full, zone.key)
     dept_id = data['workspace']['department_id']
@@ -820,6 +834,9 @@ def countable_session_days(data, policy, pid, present, first, last, cache, budge
                        shift.get('_quota_subject_context', False), role)
             days[day].setdefault(context, shift)
             span_start, span_end = min(span_start, start), max(span_end, end)
+        if eligible_spans is not None:
+            # Use the numerator's planned spans so gaps and dates outside rule or policy validity stay out.
+            days = {day: shifts for day, shifts in days.items() if any(a <= day < b for a, b in eligible_spans)}
         cache[key] = days, trainee_ranks, supervisor_capabilities, span_start, span_end
     days, trainee_ranks, supervisor_capabilities, span_start, span_end = cache[key]
     if working is not None:
@@ -926,14 +943,15 @@ def countable_session_days(data, policy, pid, present, first, last, cache, budge
                 if any(can_count(personal, pid, shift) for shift in sessions.values()))
         eligible_days = cache[person_key]
         present_dates = eligible_days.intersection(present)
-        # Keep the complete nominal block for the denominator, clipped to every effective date bound. A
-        # full calendar block may extend beyond the rule or policy validity, and those outside duties must
-        # never establish the denominator for this obligation.
-        reference_start = max(first.isoformat(), data['workspace']['starts_on'], rule['starts_on'],
-                              policy.get('starts_on') or first.isoformat())
-        reference_end = min(last.isoformat(), data['workspace']['ends_on'], rule['ends_on'],
-                            policy.get('ends_on') or last.isoformat())
-        full_dates = frozenset(day for day in days if reference_start <= day.isoformat() < reference_end)
+        if eligible_spans is not None:
+            full_dates = frozenset(days)
+        else:
+            # Legacy quotas measure only this rota, even when other planned work is loaded.
+            reference_start = max(first.isoformat(), data['workspace']['starts_on'], rule['starts_on'],
+                                  policy.get('starts_on') or first.isoformat())
+            reference_end = min(last.isoformat(), data['workspace']['ends_on'], rule['ends_on'],
+                                policy.get('ends_on') or last.isoformat())
+            full_dates = frozenset(day for day in days if reference_start <= day.isoformat() < reference_end)
         if not eligible_days:
             # An entirely ineligible person has no duty denominator. A person whose eligibility exists
             # elsewhere in the reference block still contributes the nominal bound when that eligibility
@@ -1313,6 +1331,49 @@ def _date_lines(node):
             yield line
 
 
+def _require_date_set(data, ident):
+    row = data.get('date_sets', {}).get(ident)
+    if (not row or row.get('id') != ident or not row.get('active')
+            or row.get('department_id') != data['workspace']['department_id']
+            or not isinstance(row.get('entries'), list)):
+        raise ValueError('Workload relief needs active date sets in this department')
+
+
+def workload_relief_dates(data, policy, cache):
+    """Return (nominal dates, calendar id, exempt nominal dates, weekdays) for either bound.
+
+    The cache belongs to this evaluation. A clipped draft never supplies the reference window.
+    """
+    rule, scope = policy['definition']['rule'], policy['definition']['scope']
+    relief = rule['relief_date_set_id']
+    issue = workload_relief_issue(
+        rule, dated=has_session_lines(scope_tree(scope), DATE_FIELDS),
+        replaced=bool(policy['definition'].get('overrides') or '_counted_scope' in policy
+                      or has_session_lines(scope_tree(scope), _SPLIT_SCOPE_FIELDS)))
+    if issue:
+        raise ValueError(issue)
+    lo, hi = map(date.fromisoformat, full_window(policy))
+    weekdays = rule.get('proration_weekdays')
+    if weekdays is None and len(scope.get('weekdays', range(7))) < 7:
+        weekdays = scope['weekdays']
+    key = ('relief', relief, lo, hi, tuple(weekdays or ()), bool(scope.get('_current_safety_scope')))
+    if key not in cache:
+        _require_date_set(data, relief)
+        # Include every day, even if all sessions disappeared or the draft covers only a fragment.
+        index = data.get('_date_set_cache')
+        if not index or index['first'] > lo or index['last'] < hi - timedelta(days=1):
+            index = prepare_date_sets({'date_sets': data['date_sets']}, lo, hi - timedelta(days=1))
+        data = {**data, '_date_set_cache': index}
+        working, calendar_id = department_working_dates(data, lo, hi, cache, relief=relief, declared=weekdays)
+        if weekdays is not None:
+            working = {day for day in working if day.weekday() in weekdays}
+        if not working:
+            raise ValueError('Workload relief has no nominal working days in this period')
+        relieved = {day for day in working if matching_date_sets(data, day, [relief])}
+        cache[key] = working, calendar_id, relieved, weekdays
+    return cache[key]
+
+
 def _explicit_days(data, policy, pid, cache, budget):
     """Counted and full working/session days of a bound's planned period, shared by both bounds of one line."""
     rule = policy['definition']['rule']
@@ -1327,14 +1388,15 @@ def _explicit_days(data, policy, pid, cache, budget):
         policy = {**policy, 'definition': {**policy['definition'], 'scope': policy['_counted_scope']}}
     scope, scope_text, clock = _day_scope(policy, cache)
     spans = planned_spans(data, start, stop)
-    session_based = basis in {'countable_session_days', 'eligible_duty_days'}
+    relief = rule.get('relief_date_set_id')
+    session_based = not relief and basis in {'countable_session_days', 'eligible_duty_days'}
     lo, hi = date.fromisoformat(first), date.fromisoformat(last)
     session_key = (
         rule['metric'], tuple(rule['assignment_type_ids']), tuple(rule['participation']), rule['overtime'],
         policy.get('starts_on'), policy.get('ends_on'), bool(policy.get('_live_zero')),
         json.dumps(policy['definition']['scope'], sort_keys=True),
     ) if session_based else None
-    key = ('explicit_proration', pid, scope_text, first, last, tuple(spans), basis,
+    key = ('explicit_proration', pid, scope_text, first, last, tuple(spans), basis, relief,
            tuple(weekdays) if weekdays is not None else None, session_key,
            None if session_based else quota_duty_dates(data, policy['definition']['scope'], lo, hi, cache),
            json.dumps(policy['definition']['scope'], sort_keys=True))
@@ -1343,11 +1405,11 @@ def _explicit_days(data, policy, pid, cache, budget):
     reasons, present = {}, set()
     for a, b in spans:
         present.update(departmental_dates(data, pid, scope, a, b, budget=budget, reasons=reasons, clock=clock))
-    freed = None if session_based else freed_days(data, policy, pid, present, spans, cache)
+    freed = None if session_based or relief else freed_days(data, policy, pid, present, spans, cache)
     left = None
     if freed:
         present, left = freed
-    inside = [(date.fromisoformat(a), date.fromisoformat(b)) for a, b in spans]
+    inside = tuple((date.fromisoformat(a), date.fromisoformat(b)) for a, b in spans)
     if session_based:
         working, calendar_id, excluded = None, None, []
         if weekdays is not None:
@@ -1370,6 +1432,7 @@ def _explicit_days(data, policy, pid, cache, budget):
             data, policy, pid, present_sorted, lo, hi, cache, budget,
             working=working, eligible=eligible, evidence_window=evidence_window,
             horizon=horizon, unresolved_info=unresolved_info, return_dates=True,
+            eligible_spans=inside if eligible else None,
         )
         if counted is None:
             reason = unresolved_info.get('reason') or ('no_eligible_days_in_slice' if eligible else 'no_matching_sessions_in_slice')
@@ -1391,7 +1454,13 @@ def _explicit_days(data, policy, pid, cache, budget):
                       calendar_id, first, last, horizon, {'weekdays': weekdays} if weekdays is not None else {}, None)
         return cache[key]
     # A calendar that resolves to no working days is a verified zero-day period; a missing one stays unresolved.
-    working, calendar_id, duty, facts = proration_dates(data, policy, lo, hi, cache, allow_empty=True)
+    if relief:
+        working, calendar_id, relieved, weekdays = workload_relief_dates(data, policy, cache)
+        duty, facts = None, {'weekdays': weekdays} if weekdays is not None else {}
+        present = (present & working) - relieved
+        reasons.update({day: 'workload_relief' for day in relieved})
+    else:
+        working, calendar_id, duty, facts = proration_dates(data, policy, lo, hi, cache, allow_empty=True)
     excluded = []
     if weekdays is not None:
         nominal = (lo + timedelta(days=n) for n in range((hi - lo).days))
@@ -1402,7 +1471,7 @@ def _explicit_days(data, policy, pid, cache, budget):
     if basis == 'rotation_weekdays':
         if weekdays is not None:
             present &= working
-        counted = rotation_working_days(data, pid, sorted(present), lo, hi, working, cache)
+        counted = rotation_working_days(data, pid, sorted(present), lo, hi, working, cache, relief=relief)
         reasons.update({day: 'rotation_calendar_closed' for day in present - counted})
     else:
         counted = working & present
@@ -1562,7 +1631,7 @@ def window_proration(data, policy, pid, amount, cache, budget):
                            zero_confirmed=not working, freed=freed)
 
 
-def department_working_dates(data, lo, hi, cache, *, allow_empty=False):
+def department_working_dates(data, lo, hi, cache, *, allow_empty=False, relief=None, declared=None):
     department = data.get('department', {})
     calendar_id = department.get('operating_calendar_id')
     calendar = data.get('operating_calendars', {}).get(calendar_id)
@@ -1571,10 +1640,15 @@ def department_working_dates(data, lo, hi, cache, *, allow_empty=False):
             raise ValueError('The selected department operating calendar must be active and belong to this department')
         weekend = None
     else:
-        weekend = department.get('weekend_days', [4, 5])
+        if relief and declared is not None:
+            weekend = sorted(set(range(7)) - set(declared))
+        elif relief and 'weekend_days' not in department:
+            raise ValueError('Declare working weekdays or configure a working calendar for workload relief')
+        else:
+            weekend = department.get('weekend_days', [4, 5])
         if not isinstance(weekend, list) or any(type(day) is not int or not 0 <= day <= 6 for day in weekend):
             raise ValueError('Department weekend days cannot be resolved')
-    working = calendar_working_dates(data, calendar_id, lo, hi, cache, weekend=weekend)
+    working = calendar_working_dates(data, calendar_id, lo, hi, cache, weekend=weekend, relief=relief)
     if not working and not allow_empty:
         raise ValueError('The department working-day definition has no working days in this quota window')
     return working, calendar_id
@@ -1749,7 +1823,14 @@ def _counted_window(data, policy, shift, participant, a, b, *, role=None):
         a, b = dated_span(policy, a, b, zone)
         if a >= b:
             return None
-    return (a, b, start, end) if a < end and start < b else None
+    if not (a < end and start < b):
+        return None
+    # Whole duties belong to their local start date. Timed measures split at midnight in _quota_credit.
+    if (relief := rule.get('relief_date_set_id')) and not _splits_at_period_boundary(rule, shift):
+        local = start.astimezone(zone_info(data['organisation']['timezone'])).date()
+        if matching_date_sets(safety_scope_inputs(data, scope), local, [relief]):
+            return None
+    return a, b, start, end
 
 
 def _splits_at_period_boundary(rule, shift):
@@ -1922,9 +2003,17 @@ def _day_parts_credit(data, policy, pid, shift, participant, a, b, start, end):
 
 def _quota_credit(data, policy, shift, participant, a, b, start, end):
     """What the counted duty earns."""
+    rule, spans = policy['definition']['rule'], None
+    if (relief := rule.get('relief_date_set_id')) and _splits_at_period_boundary(rule, shift):
+        source = safety_scope_inputs(data, policy['definition']['scope'])
+        zone = zone_info(data['organisation']['timezone'])
+        spans = [(lo, hi) for lo, hi in _parts(data, max(a, start), min(b, end))
+                 if not matching_date_sets(source, lo.astimezone(zone).date(), [relief])]
+        if not spans:
+            return None
     return _credit_amounts(
-        data, policy['definition']['rule'], shift['type_snapshot']['definition'], shift, participant,
-        _presence_for_credit(participant, start, end), start, end, a <= start < b, a, b)
+        data, rule, shift['type_snapshot']['definition'], shift, participant,
+        _presence_for_credit(participant, start, end), start, end, a <= start < b, a, b, spans)
 
 
 def _amounts(data, policy, shift, participant, first, last, start, end):
@@ -2170,30 +2259,89 @@ def adds_to_count(metric, credit):
 
 
 def _rota_of(data, department_id, start, end):
-    """The same facts for a rota of just the days of [start, end)."""
+    """One immutable rota per department and local date span, owned by this request."""
     zone = zone_info(data['organisation']['timezone'])
-    return {**data, '_participation_cache': None, 'workspace': {
-        'id': '', 'department_id': department_id, 'starts_on': start.astimezone(zone).date().isoformat(),
-        'ends_on': ((end - timedelta(microseconds=1)).astimezone(zone).date() + timedelta(days=1)).isoformat()}}
+    first = start.astimezone(zone).date().isoformat()
+    last = ((end - timedelta(microseconds=1)).astimezone(zone).date() + timedelta(days=1)).isoformat()
+    cache = bound_fact_cache(data.get('_person_day_cache'), data)
+    key = ('rota', department_id, first, last)
+    if cache is not None and key in cache:
+        return cache[key]
+    rota = {**data, '_participation_cache': None, 'workspace': {
+        'id': '', 'department_id': department_id, 'starts_on': first, 'ends_on': last}}
+    if cache is None:
+        return rota
+    # The workspace is a new fact. Give it fresh caches and keep no back-reference to its owner.
+    rota.update(_person_day_cache=None, _categories_cache={}, _capabilities_cache={}, _scope_matches_cache={},
+                _quota_witness_cache={}, _bucket_keys_cache={})
+    cache[key] = EvaluationSnapshot(rota)
+    return cache[key]
 
 
 def counted_periods(data, policy, pid, start, end):
-    """The periods of this policy, cut as the check cuts them, that meet the days of [start, end) and in which this person
-    is in its department at some time: the check has no row for others."""
-    found = applicable_policies({**_rota_of(data, policy['department_id'], start, end), 'policies': [policy]})
-    rows = [m for m in _val().person_rows(data, 'memberships', pid) if m['department_id'] == policy['department_id']]
-    return [p for p in found if any(membership_overlaps(m, p['definition']['rule']['starts_on'], p['definition']['rule']['ends_on']) for m in rows)]
+    """Count an already expanded commitment for the periods in which the person belongs to its department."""
+    department_id = policy['department_id']
+    rota = _rota_of(data, department_id, start, end)
+    cache = bound_fact_cache(data.get('_person_day_cache'), data)
+    mkey = ('dept_memberships', department_id, pid)
+    rows = cache.get(mkey) if cache is not None else None
+    if rows is None:
+        rows = [m for m in _val().person_rows(data, 'memberships', pid) if m['department_id'] == department_id]
+        if cache is not None:
+            cache[mkey] = rows
+    if not rows:
+        return []
+    if cache is None:
+        found = applicable_policies({**rota, 'policies': [policy]})
+    else:
+        # Only a single unchanged block can share a yes/no answer. Repeating, prorated and bucketed
+        # copies need their own window binding, including the longer periods of adjacent limits.
+        rule = policy['definition']['rule']
+        if (not rule.get('repeat') and not rule.get('window_days') and not rule.get('prorate_department_days')
+                and rule.get('window_alignment', 'rolling') == 'rolling' and '_read_as' not in policy
+                and not has_each(scope_tree(policy['definition']['scope']))):
+            policy = _text_dates(policy)
+            block = policy['definition']['rule']
+            key = ('block', department_id, pid, id(rota), block['starts_on'], block['ends_on'])
+            if key not in cache:
+                cache[key] = bool(applicable_policies(rota, active=[policy])) and any(
+                    membership_overlaps(m, block['starts_on'], block['ends_on']) for m in rows)
+            return [policy] if cache[key] else []
+        found = applicable_policies(rota, active=[policy])
+    return [p for p in found if any(membership_overlaps(m, p['definition']['rule']['starts_on'],
+                                                      p['definition']['rule']['ends_on']) for m in rows)]
+
+
+def _session_shift(data, session, start, end):
+    """Give repeated scope checks the same shift identity for this session and interval."""
+    cache = bound_fact_cache(data.get('_person_day_cache'), data)
+    if cache is not None:
+        if session.get('_quota_subject_context'):
+            key = ('possible', session['assignment_type_id'], session.get('location_id'),
+                   tuple(session.get('service_ids') or ()), start, end)
+        else:
+            key = ('actual', id(session), start, end)
+        if key in cache:
+            return cache[key][1]
+    shift = {**session, 'id': session.get('id', ''), 'workspace_id': '', 'start': start, 'end': end,
+             'type_snapshot': {'definition': data['types'][session['assignment_type_id']].get('definition') or {}}}
+    if cache is not None:
+        cache[key] = session, shift
+    return shift
 
 
 def session_contributes(data, periods, pid, session, start, end):
     """Whether this person's duty in this session adds to the count of one of these `counted_periods`. As in the planning
     (`quota_opportunity`), the person's own part decides; a policy of overtime or team lead turns is asked about one."""
-    shift = {**session, 'id': session.get('id', ''), 'workspace_id': '', 'start': start, 'end': end,
-             'type_snapshot': {'definition': data['types'][session['assignment_type_id']].get('definition') or {}}}
+    shift = _session_shift(data, session, start, end)
     rota, scope_intervals = _rota_of(data, periods[0]['department_id'], start, end), _val().scope_intervals
+    zone = data['organisation']['timezone']
     for policy in periods:
-        a, b = period_bounds(policy, data['organisation']['timezone'])
-        if adds_to_count(policy['definition']['rule']['metric'], quota_opportunity(rota, policy, pid, shift, a, b, subject=pid, nominal=True)):
+        a, b = period_bounds(policy, zone)
+        metric = policy['definition']['rule']['metric']
+        if metric in {'duties', 'lead_turns'} and not (a <= start < b):
+            continue
+        if adds_to_count(metric, quota_opportunity(rota, policy, pid, shift, a, b, subject=pid, nominal=True)):
             # The check has a row only for whom the line takes at some time in the period; a duty from before it is no proof of that.
             scope = policy['definition']['scope']
             if start < a and not duty_witness(data, scope, pid, a, b, policy['department_id']):
@@ -2501,6 +2649,13 @@ def evaluate_quotas(data, add, ancestor_ids, exception_for, *, policy_ids=None, 
                            'line': line.get('line'), 'line_id': line.get('id'),
                            'proration_basis': rule.get('proration_basis', DEFAULT_QUOTA_PRORATION_BASIS)})
             return
+        if rule.get('relief_date_set_id') is not None:
+            try:
+                workload_relief_dates(safety_scope_inputs(data, scope), policy, proration_cache)
+            except ValueError as error:
+                unresolved('QUOTA_PRORATION_UNRESOLVED', str(error), policy, a=a, b=b,
+                           extra={'reason': 'invalid_workload_relief'})
+                return
         # Cache individual witnesses across assignment-only trials. A bounded check can stop mid-audience;
         # only the people whose checks finished can be reused by a later report.
         people_scope = scope

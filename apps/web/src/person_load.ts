@@ -2,7 +2,7 @@
  *  exported page), its card on hover, and the same card kept open by a press. Counts and targets come from planner_totals.ts. */
 import {el,hoverCard,icon,labelOf,opens,popover} from './dom.js';
 import {dutyColour,weekView} from './week_state.js';
-import {alsoPast,countsEvery,quotaOver,totalCount,totalName,type QuotaMatch,type TotalSource} from './planner_totals.js';
+import {alsoPast,quotaPair,totalCount,totalName,type QuotaMatch,type TotalSource} from './planner_totals.js';
 import {loadBar,loadCard,loadNumber,loadText,loadWords,targetNote,undivided,type LoadPart,type LoadTarget,type PersonLoad} from './load_bar.js';
 import {wbButton} from './wb_controls.js';
 import type {QuotaRow} from './quotas.js';
@@ -18,14 +18,13 @@ function partsOf(key:string,duties:readonly Duty[],zone:string,src:TotalSource,s
 const targetOf=(row:QuotaRow,over:boolean,m:QuotaMatch):LoadTarget=>{const {note,full}=targetNote(row),also=alsoPast(row.actual,m.also).replace(/^, /,'');
   return {amount:row.amount,over,...(m.period?{period:m.period}:{}),...(full?{full}:{}),...(note||also?{note:[note,also].filter(Boolean).join(' · ')}:{})};};
 
-/** `n`: the count over the days shown. A quota for those days is the bar's target only where it is proven to be of the same work: it
- *  counts every duty, and the check counted what was drawn (`drawn`). Any other keeps the check's own pair and its warning, and the
- *  count shown stands beside it; so does one for the whole rota. `moved`: a run going live moved the count, not the list of duties it
- *  was drawn from, so that list is not said to be its parts until the grid is drawn anew. */
+/** `n`: the count over the days shown. A quota is the bar's target only where it is of the same work (quotaPair). Any other keeps the
+ *  check's own pair and its warning, and the count shown stands beside it; so does one for the whole rota. `moved`: a run going live
+ *  moved the count, not the list of duties it was drawn from, so that list is not said to be its parts until the grid is drawn anew. */
 export function personLoad(key:string,n:number,duties:readonly Duty[],o:{zone:string;src:TotalSource;services:readonly Row[];match?:QuotaMatch;drawn?:number;moved?:boolean}):{load:PersonLoad;over:boolean}{
   const m=o.match,row=m?.row,name=totalName(key,o.src),unit=key==='hours'?'h':'',shown:PersonLoad={name,unit,have:n,parts:o.moved?undivided():partsOf(key,duties,o.zone,o.src,o.services)};
   if(!row)return {over:!!m?.over,load:shown};
-  const same=!m!.period&&countsEvery(row)&&Math.abs(row.actual-(o.drawn??n))<1e-6,over=!!m!.over||quotaOver(row,same?n:undefined),target=targetOf(row,over,m!);
+  const {same,over}=quotaPair(m,n,o.drawn),target=targetOf(row,over,m!);
   if(same)return {over,load:{...shown,target}};
   const pair:PersonLoad={name:m!.period?'Rota':name,unit,have:row.actual,parts:undivided(),target};
   return {over,load:m!.period?{...shown,also:pair}:{...pair,also:{...shown,name:'Shown here'}}};}

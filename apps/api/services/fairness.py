@@ -643,7 +643,7 @@ def history(db, data, policies, alternations=None):
 
     prepare_history_window(db, data)
     data = {**data, '_line_index_cache': {}, '_person_dates_cache': {}, '_person_rows': index_person_rows(data),
-            '_fair_share_eligibility': {}}
+            '_fair_share_eligibility': {}, '_eligibility_rule_cache': {}}
     department = data['workspace']['department_id']
     groups = f.goal_groups(data, policies, ranked=None)
     goals = {f.goal_identity(p): p for group in groups for p in group}
@@ -693,7 +693,7 @@ def history(db, data, policies, alternations=None):
             **published_places(data, issued_places(snapshot)),
             'organisation': {**data['organisation'], 'timezone': snapshot.get('timezone') or data['organisation']['timezone']},
             '_line_index_cache': {}, '_person_dates_cache': {}, '_policy_applies_cache': {},
-            '_scope_interval_cache': {}, '_bucket_keys_cache': {}, '_fair_share_eligibility': {},
+            '_scope_interval_cache': {}, '_bucket_keys_cache': {}, '_fair_share_eligibility': {}, '_eligibility_rule_cache': {},
             '_policy_applies_people': True}
         context['_person_rows'] = index_person_rows(context)
         context['_fair_share_history_shifts'] = snapshot['shifts']

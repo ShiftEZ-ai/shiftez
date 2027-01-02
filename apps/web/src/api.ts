@@ -1,4 +1,5 @@
 import type {Me,WorkspaceData} from './types.js';
+import type {LeaveSimulation,LeaveSimulationInput} from './generated.js';
 import {stored,store} from './storage_names.js';
 import type {BulkApply,BulkItem,BulkPreview,BulkPreviewItem,Command,IdentifierResponse,OIDCContinuation,OIDCDepartmentChoice,OIDCDepartmentChoices,OIDCDepartmentSession,LiveScope,LiveChange,CatalogueUpdating,WorkspaceDetailView,WorkspaceUndoInput,UndoEdit} from './generated.js';
 import {BULK_ACTION_KINDS,BULK_ITEM_KINDS,AUDIT_ACTION_CATALOGUE,WEB_KEPT_READS,UNAVAILABLE_OUTCOME,GENERATION_TIME_FIELDS,GENERATION_STOP_FIELDS,WISH_PRIORITY_FIELDS,DUTY_REMINDER_EVENT_ID,NOTICE_KINDS_HEADER} from './generated.js';
@@ -45,7 +46,7 @@ export const SESSION_GUIDANCE:Record<RotaCommand|'import.preview'|'import.refere
   'draft.move':reopenForReview('Move'),
   'draft.swap':'Open Exchange two assignments again and check the details.',
   'series.expand':'Open Add recurring sessions again and check the details.',
-  'series.reconcile':'Open Update recurring sessions again and check the details.',
+  'series.reconcile':p=>p.calendar_id?reopenForReview('Review opening hours'):'Open Update recurring sessions again and check the details.',
   // Accepting an issue changes no session.
   'issues.resolve':p=>p.action==='accept'?null:reopenForReview('the Fix list'),
   'generation.apply':checkSchedule,
@@ -278,7 +279,8 @@ export const serverNow=(now=Date.now())=>serverClockOffsetMs===null?now:now+serv
 // The request path also runs without a page (Node checks of api.ts): the event only where a window is.
 function sayHealth(){const now=serverDown?'down':'ok';if(now!==health){health=now;if(typeof window!=='undefined')window.dispatchEvent(new CustomEvent('server-health',{detail:now}));}}
 export const serverHealth=()=>health;
-type RequestOptions=RequestInit & {question?:true;page?:boolean;quiet?:boolean;retryAttempt?:number;needsValidation?:boolean};
+/** `ownSession`: a change that belongs to this page's session alone; the server refuses it under another one. */
+type RequestOptions=RequestInit & {question?:true;ownSession?:true;page?:boolean;quiet?:boolean;retryAttempt?:number;needsValidation?:boolean};
 /** The write budget shared by ordinary saves and the counted closure write. */
 export const SAVE_TIMEOUT_MS=150_000;
 type SessionProbe=(binding:SessionBinding|null)=>void;
@@ -328,10 +330,10 @@ function sendRequest<T>(path:string, options:RequestOptions = {}, onSession?:Ses
   };
   if(!options.question&&!readMethod(options.method))return sent<T>(path,options,health,0,false,onSession);
   arm(true);
-  const release=endsWith(own,stop);
+  const release=endsWith(own,stop),generation=sessionGeneration;
   return sent<T>(path,{...options,signal:stop.signal,page:!!own},health,0,false,onSession)
     .catch(e=>{if(late&&!own?.aborted&&e instanceof ApiError&&e.code==='PAGE_LEFT')throw new ApiError('READ_TIMEOUT',timedOutWords(limit),0);throw e;})
-    .finally(()=>{clearTimeout(timer);release();});
+    .finally(()=>{clearTimeout(timer);release();if(generation===dropped)throw new ApiError('SESSION_CHANGED',SESSION_CHANGED_MESSAGE,0);});
 }
 const closureEndpoint=/^\/api\/workspaces\/([^/]+)\/reconcile-closures(?:\?|$)/;
 export function request<T>(path:string, options:RequestOptions = {}):Promise<T> {
@@ -341,6 +343,8 @@ export function request<T>(path:string, options:RequestOptions = {}):Promise<T> 
   return sendRequest<T>(path,options);
 }
 export const reconcileClosures=(rotaId:string,query:URLSearchParams)=>request(`/api/workspaces/${encodeURIComponent(rotaId)}/reconcile-closures?${query.toString()}`,{method:'POST'});
+export const previewLeave=(rotaId:string,input:LeaveSimulationInput)=>request<LeaveSimulation>(
+  `/api/workspaces/${encodeURIComponent(rotaId)}/leave-preview`,{method:'POST',question:true,body:JSON.stringify(input)});
 /** How long a read waits for a rebuilding projection (projectionReady): the server's Retry-After, with bounded backoff. */
 const catalogueRetryDelay=(header:string|null,attempt:number)=>{
   const seconds=header===null?NaN:Number(header);
@@ -459,13 +463,13 @@ export function hydrateShiftWire<T>(payload:T):T{
   return payload;
 }
 async function sent<T>(path:string, options:RequestOptions, answered:(down:boolean|null,waiting?:boolean)=>void, catalogueAttempt=0,replayed=false,onSession?:SessionProbe):Promise<T> {
-  const {question,page,quiet,retryAttempt=0,needsValidation,...http}=options;
+  const {question,ownSession,page,quiet,retryAttempt=0,needsValidation,...http}=options;
   const generation=sessionGeneration,failureAtSend=failureEpoch,reading=question||readMethod(http.method),safeRead=readMethod(http.method);
   const binding=path.startsWith('/api/')&&!onSession?sessionBinding:null;
   if((!options.method||options.method==='GET')&&path!=='/api/pulse')readsSent++;
   const headers=clientHeaders(options.headers);headers.set('Accept','application/json');
   if((!http.method||http.method==='GET')&&!headers.has('X-Shift-Wire')&&COMPACT_SHIFT_WIRE_PATH.test(path)&&!/[?&]wire=/.test(path))headers.set('X-Shift-Wire','compact');
-  if(reading&&binding)headers.set(SESSION_HEADER,binding.id);
+  if((reading||ownSession)&&binding)headers.set(SESSION_HEADER,binding.id);
   // A JSON command or form; a FormData body sets its own multipart boundary and a File its own type (branding images).
   if(typeof options.body==='string'&&!headers.has('Content-Type'))headers.set('Content-Type','application/json');
   if(!readMethod(http.method)){headers.set('X-CSRF-Token',csrf());if(!question)inflight.clear();}
@@ -594,6 +598,7 @@ async function sent<T>(path:string, options:RequestOptions, answered:(down:boole
       if(!unsure)window.dispatchEvent(new CustomEvent('session-expired',{detail:{code:error.code}}));
       throw new ApiError(error.code,question&&unsure?RENEWAL_UNAVAILABLE:question?'Your sign-in needs renewing. Sign in again to continue the check.'
         :'Your sign-in needs renewing. Sign in again to save; what you entered stays on the page.',response.status,error.details);}
+    refusedWhileMoving(response.status);
     if(!signingOut&&!unsure&&(response.status===401 || (response.status===403 && ['/api/me','/api/pulse'].includes(path))))window.dispatchEvent(new CustomEvent('session-expired',{detail:{code:error.code}}));
     const ux=apiErrorUX(response.status,error.code);
     if(!quiet)apiStatus({status:response.status,code:error.code,ux,retryAfter:retryAfterMs(response.headers.get('Retry-After'))});
@@ -1954,7 +1959,14 @@ export function watchJob(id:string){
  *  to offer when the server has no check going (D-062); it is asked again on each new proof of a job (`reprobeWorkers`),
  *  so a worker started after the page opened is found without a reload. */
 let workersUp:boolean|null=null,workersProbe:Promise<boolean>|null=null,workersProof='';
-export const probeWorkers=()=>workersProbe??=(()=>{const mine:Promise<boolean>=fetch('/health/service').then(r=>r.ok,()=>false).then(up=>workersProbe===mine?(workersUp=up):up);return mine;})();
+export function probeWorkers():Promise<boolean>{
+  if(workersProbe)return workersProbe;
+  const mine:Promise<boolean>=fetch('/health/service').then(response=>{
+    unread(response);  // Only the status matters, even for a probe superseded by a new job.
+    return response.ok;
+  },()=>false).then(up=>workersProbe===mine?(workersUp=up):up);
+  return workersProbe=mine;
+}
 export const workersKnown=()=>workersUp;
 /** A job appeared (`proof` names it): the remembered answer is asked again, once per proof. */
 export const reprobeWorkers=(proof:string)=>{if(proof!==workersProof){workersProof=proof;workersProbe=null;}return probeWorkers();};
@@ -2339,6 +2351,33 @@ export async function probeSession<T>(signal?:AbortSignal):Promise<{account:T;id
     notifySession(sessionChanges,account as Me);
   }};
 }
+let moving:AbortController|null=null;
+/** Support access is being opened or left: unlike a sign-out under way, a sign-out goes ahead of it (logout ends it). */
+export const sessionMoving=()=>!!moving;
+let dropped=-1;
+/** What this session's reads still answer, or how they fail, is for nobody: a slow one would open its panel over the cover. */
+export const dropReads=()=>{dropped=sessionGeneration;};
+/** A read refused meanwhile ends no session, but what the page shows is no longer the reader's to see (app.ts coverLeaving). */
+const refusedWhileMoving=(status:number)=>{if(moving&&signingOut&&status===401)window.dispatchEvent(new CustomEvent('session-refused-moving'));};
+/** Support access opened or left (`run`): the server ends this session and gives the browser another one, and the page loads
+ *  again. A read of the ended one that is still on its way is refused then, which is no sign-out: acted on, it would end the
+ *  new session. If the move fails, or has no answer within SIGN_OUT_TIMEOUT_MS, refusals count again; those not heard
+ *  meanwhile are made up for by asking once whether the session holds. A late answer still moves the page. */
+export async function moveSession(run:(signal:AbortSignal)=>Promise<unknown>){
+  const mine=moving=new AbortController();signingOut=true;
+  const timer=setTimeout(()=>{if(moving===mine){signingOut=false;void checkSessionOnReturn();}},SIGN_OUT_TIMEOUT_MS);
+  try{await run(mine.signal);if(moving===mine)signingOut=true;}
+  catch(e){
+    if(moving===mine){  // else a sign-out took over
+      const unheard=signingOut;moving=null;signingOut=false;
+      if(!(e instanceof ApiError&&e.status===401))void checkSessionOnReturn();
+      else if(unheard)window.dispatchEvent(new CustomEvent('session-expired',{detail:{code:e.code}}));
+    }
+    throw e;
+  }finally{clearTimeout(timer);}
+}
+/** Whether the browser holds another session than this page's own: another tab opened or left support access. */
+export const sessionMoved=()=>!!sessionBinding&&!!csrf()&&csrf()!==sessionBinding.csrf;
 /** maintenance: how long a sign-out waits for the server before it says it could not (the session may still be valid). */
 export const SIGN_OUT_TIMEOUT_MS=20_000;
 /** The server's word on a sign-out: ended (2xx, or 401 because the session had already gone), else not known to have ended. */
@@ -2349,7 +2388,10 @@ let signOutRun:Promise<SignOutResult>|null=null;
  *  It waits for an ongoing renewal before sending so it uses the current tokens; the time limit covers that wait. */
 export function logout():Promise<SignOutResult>{
   if(signOutRun)return signOutRun;
-  const id=sessionBinding?.id;
+  // Support access being opened or left: its answer must not bring a session after this. Whichever one the browser holds
+  // by now ends, so none is named.
+  const id=moving?undefined:sessionBinding?.id;
+  moving?.abort();moving=null;
   signingOut=true;clearSessionState();
   const stop=new AbortController(),timer=setTimeout(()=>stop.abort(),SIGN_OUT_TIMEOUT_MS);
   const headers=id?{[SESSION_HEADER]:id}:undefined;
@@ -2416,6 +2458,7 @@ export async function downloadBlob(path:string,options:BinaryDownloadOptions={},
       if(!unsure)window.dispatchEvent(new CustomEvent('session-expired',{detail:{code:error.code}}));
       throw new ApiError(error.code,unsure?RENEWAL_UNAVAILABLE:'Your sign-in needs renewing. Sign in again to continue the download.',response.status,error.details);
     }
+    refusedWhileMoving(response.status);
     if(!signingOut&&!unsure&&response.status===401)window.dispatchEvent(new CustomEvent('session-expired',{detail:{code:error.code}}));
     const retryAfter=response.headers.get('Retry-After');
     const details=retryAfter?{...(error.details&&typeof error.details==='object'&&!Array.isArray(error.details)?error.details:{}),retry_after:retryAfter}:error.details;

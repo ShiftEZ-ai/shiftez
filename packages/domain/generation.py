@@ -82,6 +82,8 @@ from .staffing_combinations import CODE as STAFFING_COMBINATION_TARGET
 # 106: recheck placements made with mixed regular and extra-cover revisions (#6243).
 # 117: recheck lead and handover coverage in the booked mode (#6256).
 # 118: recheck supervision credit in each participant's booked mode (#6254).
+# 120: explicit eligible-duty quotas use the planned dates across linked rotas (#6248).
+# 122: exact regular workload exemptions use nominal days and skip exempt credits (#6248).
 # 123: count duties once per date-set occurrence (#6248).
 # 124: allocate separate credits only for opted-in occurrence minima (#6248).
 ALGORITHM_VERSION = "bounded-greedy-124"

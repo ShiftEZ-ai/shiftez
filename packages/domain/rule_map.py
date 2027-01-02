@@ -11,14 +11,18 @@ from datetime import date, timedelta
 from zoneinfo import ZoneInfo
 from packages.contracts.schemas import PolicyDefinition, RANKED_TURNS, safety_direction, safety_rule
 from .rule_serialization import stored_definition
+from .rule_evaluator.catalogue import STAFFING_KINDS, evaluate_catalogue_pool
 from .conditions import (
     COUNT_BUCKET,
+    INHERITED_LEVEL,
+    OUTRANKED,
     OVERRIDDEN,
     OWN_LINE,
     PERSON_FIELDS,
     SESSION_SETUP_FIELDS,
     _bucket_descriptor,
     _source_points,
+    _winners,
     absolute_values,
     active_rules,
     bucket_atoms,
@@ -507,6 +511,19 @@ def person_side_scope(scope):
     return out
 
 
+def _personal_winners(view, who):
+    """People who can lose a number to the scope's sole exclusion, or None if it needs a full reading."""
+    children = (who.get('conditions') or {}).get('conditions') or ()
+    if len(children) != 1 or who.get('_current_safety_scope'):
+        return None
+    line = children[0]
+    if ('conditions' in line or line.get('field') != OUTRANKED or line.get('op') != 'none'
+            or line.get('value') is not None or not line.get('values')):
+        return None
+    by_person, others = _winners(view, line['values'])
+    return None if others else by_person
+
+
 def _skill_context(data, scope, pool, by_clinic):
     if not by_clinic:
         return frozenset(), frozenset()
@@ -776,8 +793,9 @@ def rule_map(data, originals=None, *, reach_only=False, masks=None):
     duty_end = max(B, max(ends, default=B))
     active_ends = {pid: end for pid, person in data['people'].items()
                    if (end := person_active_end(person, duty_end, zone)) is not None and A < end}
-    people = sorted({r['person_id'] for r in data['memberships'] if r['department_id'] == dept
-                     and r['person_id'] in active_ends and within_dates(r, A, min(B, active_ends[r['person_id']]), zone)})
+    members = {r['person_id'] for r in data['memberships'] if r['department_id'] == dept
+               and r['person_id'] in active_ends and within_dates(r, A, min(B, active_ends[r['person_id']]), zone)}
+    people = sorted(members)
 
     subs, pool_indexes = {}, {}
 
@@ -825,12 +843,20 @@ def rule_map(data, originals=None, *, reach_only=False, masks=None):
     pools = {id(copies): 'rules'}  # Named, not by id, so a later call's store keys match.
 
     def person_masks(copy, pool):
-        """Per person: rota days where the person side of this rule copy holds (its own dates not yet applied)."""
+        """Person-side days needed by this copy. Callers intersect them with its exact date mask."""
         scope = copy['definition']['scope']
         who = person_side_scope(scope)
         listed = _listed(who)
         skey = (json.dumps(who, sort_keys=True), pools[id(pool)])
         view, cuts = sub(scope, pool)
+        # A dated inherited strength names its own source line. Only evaluate segments inside this
+        # copy when both edges are already segment boundaries, so no interval is split differently.
+        start, end = A, B
+        if cuts and has_session_lines(who.get('conditions'), {INHERITED_LEVEL}):
+            lo, hi = dated_span(copy, A, B, zone)
+            if (lo == A or lo in cuts) and (hi == B or hi in cuts):
+                start, end = lo, hi
+                skey = (*skey, start, end)
         _, project = skill_context(scope, pool)
         if project:
             key = (id(view), project)
@@ -838,6 +864,12 @@ def rule_map(data, originals=None, *, reach_only=False, masks=None):
                 # Clinic-dependent absence cannot be inferred from the union of a person's grants.
                 projected_views[key] = {**view, '_project_clinic_skills': project, '_line_index_cache': {}}
             view = projected_views[key]
+        # When every narrower line names its people, all other people share the ordinary
+        # person scope across clinics. Keep the full subview for per-duty checks.
+        winners = None if project else _personal_winners(view, who)
+        if winners is not None:
+            ordinary = {**who, 'conditions': None}
+            ordinary_key = (json.dumps(ordinary, sort_keys=True), pools[id(pool)])
         fixed_people = None
         rule = copy.get('definition', {}).get('rule') or {}
         if (copy.get('exclude_fixed_schedule') or
@@ -846,13 +878,16 @@ def rule_map(data, originals=None, *, reach_only=False, masks=None):
             from .recurrence import fixed_schedule_people
             fixed_people = fixed_schedule_people(data)
         out = {}
-        for pid in (people if listed is None else [p for p in people if p in listed]):
+        for pid in (people if listed is None else sorted(members.intersection(listed))):
             if fixed_people is not None and pid in fixed_people:
                 continue
-            if (skey, pid) not in person_cache:
-                person_cache[(skey, pid)] = sum(span(lo, hi) for lo, hi, matched in
-                    scope_segments(view, who, pid, None, A, min(B, active_ends[pid]), extra_points=cuts) if matched)
-            out[pid] = person_cache[(skey, pid)]
+            unopposed = winners is not None and pid not in winners
+            cache_key = (ordinary_key if unopposed else skey, pid)
+            if cache_key not in person_cache:
+                segments = scope_segments(view, ordinary if unopposed else who, pid, None,
+                                          start, min(end, active_ends[pid]), extra_points=() if unopposed else cuts)
+                person_cache[cache_key] = sum(span(lo, hi) for lo, hi, matched in segments if matched)
+            out[pid] = person_cache[cache_key]
         return out, view
 
     match_cache, clock_cache, hit_cache = {}, {}, {}
@@ -1034,10 +1069,13 @@ def rule_map(data, originals=None, *, reach_only=False, masks=None):
     for p in policies:
         for target in p['definition'].get('overrides') or []:
             replaced_by.setdefault(target, []).append(p['id'])
-    unreplaced = [c for c in active_rules(raw, overrides=False, context=data, counting=False) if within_dates(c, A, B, zone)]
-    pools[id(unreplaced)] = 'unreplaced'
     replaced_ids = set(replaced_by) & live
-    plain = mapped(unreplaced, replaced_ids) if replaced_ids else {}
+    plain = {}
+    if replaced_ids:
+        unreplaced = [c for c in active_rules(raw, overrides=False, context=data, counting=False)
+                      if within_dates(c, A, B, zone)]
+        pools[id(unreplaced)] = 'unreplaced'
+        plain = mapped(unreplaced, replaced_ids)
     sources = {p['id']: p for p in raw} | originals
     stored_adjustments = {r['policy_id']: r for r in ws.get('rule_adjustments') or [] if not r.get('line_id')}
     refused = {pid: reason for pid, r in stored_adjustments.items()
@@ -1302,7 +1340,11 @@ def reach(data, policies, a, b, *, details=False, policy_id=None, line_id=None, 
                           if possible and lo < (end := min(hi, active_ends[pid]))
                           and (scope_has_duty_witness(data, scope, pid, lo, end, c['department_id'])
                                if dated or pid in clinic_people else scope_applies(data, scope, pid, None, lo, end))}
-        out[c['id']] |= seen[key]
+        reached = seen[key]
+        rule = c['definition']['rule']
+        if c.get('template_line') and rule['kind'] in STAFFING_KINDS:
+            reached = evaluate_catalogue_pool(data, reached, scope, lo, hi, rule=rule).eligible_person_ids
+        out[c['id']] |= reached
     return {rid: len(found) for rid, found in out.items()}
 
 
@@ -1558,7 +1600,12 @@ def reach_details(data, copies, a, b, *, sources=None, line_id=None):
                   other.get('template_line'), other['definition'])
                  for other in copy.get('_others') or ()],
             ], sort_keys=True, default=str)
-        for pid, paths in sorted(scope_people[key].items()):
+        reached = scope_people[key]
+        if not loaded and line and rule['kind'] in STAFFING_KINDS:
+            lo, hi = dated_span(copy, a, b, zone)
+            eligible = evaluate_catalogue_pool(view, reached, scope, lo, hi, rule=rule).eligible_person_ids
+            reached = {pid: paths for pid, paths in reached.items() if pid in eligible}
+        for pid, paths in sorted(reached.items()):
             counts = []
             if not loaded or copy.get('_unlimited'):
                 counts = [count.copy() for count in unobserved]

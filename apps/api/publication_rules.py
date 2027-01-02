@@ -51,7 +51,7 @@ DEFINITION = frozenset('''
     overtime_extension_days overtime_only overtime_pins overtime_priority pairing participation partners per_person
     period period_days period_months person_amounts person_id person_ids policy_id precedence_partition primitive_kind
     priority priority_groups programme_id prorate_department_days prorate_partial_windows proration_basis
-    proration_bounds proration_weekdays protected_side reference_days repeat replaces_id required_policy_ids rest_days
+    proration_bounds proration_weekdays protected_side reference_days relief_date_set_id repeat replaces_id required_policy_ids rest_days
     revision role_equivalence_policies rotation_type_id rounding rule run_days
     same_supervisor
     schema_version scope seeded_line_ids

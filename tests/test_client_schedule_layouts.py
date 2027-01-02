@@ -258,3 +258,123 @@ def test_a_day_names_a_double_booking_the_check_has_no_finding_for(client_module
       const b={data:input,zone:'UTC',hooks:{},name:p=>p,fullName:p=>p,duty:()=>({name:'Early'})};
       return [m.dayIssues(b,input.shifts).map(x=>[x.severity,x.words,x.shift]),m.dayIssues(b,input.shifts.slice(1)).length];})()""", data)
     assert said == [[['error', 'p1 in two places', 'a']], 0]
+
+
+def test_draft_board_toggle(client_modules):
+    """Pair copied sessions once, but read both the rows and the check again on every click."""
+    body = FAKE_DOM + CLICKS + f"const load=name=>import({json.dumps(client_modules.as_uri())}+'/'+name+'.js');" + r"""
+      Object.defineProperty(N.prototype,'childNodes',{get(){return this.kids;}});
+      document.createTextNode=t=>{const n=new N('#text');n._t=String(t);return n;};
+      N.prototype.style={setProperty(){},removeProperty(){}};document.createElementNS=(_,t)=>new N(t);
+      globalThis.requestAnimationFrame=f=>f();globalThis.MutationObserver=class{observe(){}};
+      globalThis.HTMLElement=N;globalThis.HTMLButtonElement=N;globalThis.HTMLAnchorElement=class{};
+      N.prototype.hasAttribute=function(k){return this.getAttribute(k)!=null;};
+      N.prototype.prepend=function(...kids){this.kids.unshift(...kids);for(const n of kids)n.parentElement=this;};
+      const cl=Object.getOwnPropertyDescriptor(N.prototype,'classList');
+      Object.defineProperty(N.prototype,'classList',{get(){const c=cl.get.call(this);c.toggle=(k,on)=>on?c.add(k):c.remove(k);return c;}});
+      const {dimensions}=await load('wb_dims'),{scheduleDefaults}=await load('wb_view');
+      const host=new N('div'),days=['2027-03-01'],name=p=>p.name;
+      const catalogues={people:['a','b','c'].map(id=>({id,name:'Person '+id})),locations:[],assignment_types:[{id:'t',name:'Early'}]};
+      let coverageReads=0;
+      const side=(id,n)=>{
+        const shifts=Array.from({length:n},(_,j)=>({id:id+j,assignment_type_id:'t',type_snapshot:{name:'Early',definition:{}},
+          location_id:'r'+j,service_ids:['s'],start:days[0]+'T08:00:00Z',end:days[0]+'T12:00:00Z',participants:[{person_id:'a'}]}));
+        const validation={findings:[],coverage:shifts.map(s=>({shift_id:s.id,required:1,places_filled:1,places_open:0}))};
+        Object.defineProperty(validation.coverage[0],'required',{get(){coverageReads++;return 1;}});
+        return {name:id,data:{workspace:{id,status:'draft',revision:1,validation},shifts},shown:[...shifts],health:{must:0,could:0}};
+      };
+      const view={...scheduleDefaults(),layout:'board',group:'none',columns:'status',rows:'none'};view.layers.onlyDiff=true;
+      const opened=[],button=t=>host.all().find(n=>n.tag==='button'&&n.textContent===t);
+      const draw=n=>{
+        const mine=side('Mine',n),other=side('Copy',n);other.shown[0].participants[0].person_id='b';
+        const i={ctx:{me:{department:{}},catalogues},view,mine,other,state:{mode:'side'},days,zone:'UTC',weekStart:0,today:days[0],
+          name,said:'today',change(){},close(){},person(){},session:(s,d)=>opened.push([s.id,d.workspace.id,s.participants.map(p=>p.person_id)]),
+          dimsOf:data=>dimensions({catalogues,data,zone:i.zone,times:[],name},view)};
+        m.drawTwo(host,i);return i;
+      };
+      const status=()=>host.all().find(n=>n.attrs.role==='status').textContent;
+      const cards=()=>host.querySelectorAll('.wl-card-open');
+      const sample=n=>{
+        coverageReads=0;draw(n);const initial=coverageReads,parse=Date.parse;let parses=0;
+        Date.parse=s=>{parses++;return parse(s);};
+        button('Overlay').click();const overlay=coverageReads-initial;button('Both').click();Date.parse=parse;
+        return [status(),parses,initial,overlay,coverageReads-initial-overlay,cards().map(n=>n.dataset.details)];
+      };
+      const sizes=[sample(4),sample(1497)];
+      const i=draw(3),{mine,other}=i,events=[];
+      const record=label=>{
+        button(label).click();
+        for(const c of cards())c.click();
+        events.push([status(),cards().map(n=>n.dataset.details),host.querySelectorAll('.pchip').map(n=>n.attrs['aria-label'])]);
+      };
+      record('Overlay');
+      other.shown[0].participants[0].person_id='a';
+      record('Both');
+      other.shown[1].service_ids[0]='different';
+      record('Overlay');
+      other.shown[1].service_ids[0]='s';
+      other.shown[1].id='Mine1';other.shown[1].start=days[0]+'T09:00:00Z';
+      record('Both');record('Overlay');
+      other.shown[1].start=mine.shown[1].start;other.shown[1].cancelled=true;
+      record('Both');
+      other.shown[1].cancelled=false;
+      other.shown[0].location_id=other.shown[2].location_id=mine.shown[0].location_id=mine.shown[2].location_id='r';
+      other.shown[2].participants[0].person_id='c';
+      other.data.workspace.revision++;
+      record('Overlay');
+      other.shown.reverse();record('Both');
+      other.shown=other.shown.slice(1);record('Overlay');
+      i.zone='Pacific/Honolulu';record('Both');
+      const old=button('Overlay'),oldSwitch=host.querySelector('.switch');
+      const fresh=draw(2);
+      old.click();oldSwitch.on.change[0]();
+      const mode=[i.state.mode, fresh.state.mode, status()];
+      const toggle=checked=>{const n=host.querySelector('.switch');n.checked=checked;n.on.change[0]();};
+      toggle(false);const all=cards().length;toggle(true);const filtered=cards().length;
+      const check=fresh.mine.data.workspace.validation;
+      check.stale_shift_ids=['Mine0','Mine1'];
+      fresh.mine.shown[1].cancelled=true;
+      fresh.mine.health={must:2,could:3};
+      button('Overlay').click();
+      const health=()=>host.querySelector('.wl-side').textContent;
+      const stale=health();
+      check.stale_shift_ids.length=0;
+      fresh.mine.shown[1].cancelled=false;
+      fresh.mine.health=null;
+      check.findings.push({shift_id:'Mine0',code:'REST',severity:'warning',message:'Short rest'});
+      button('Both').click();
+      const warning=health();
+      check.coverage[0].places_open=1;
+      button('Overlay').click();
+      const gap=[health(),cards()[0].attrs['aria-label']];
+      fresh.mine.data.workspace.validation=null;
+      button('Both').click();
+      const unchecked=health();
+      console.log(JSON.stringify({sizes,events,opened,mode,all,filtered,stale,warning,gap,unchecked}));
+    """
+    got = node(client_modules, 'schedule_two.js', body)
+    # Date parses across both clicks, then coverage passes on initial draw, Overlay and Both.
+    assert got['sizes'] == [['1 session differs', 0, 2, 1, 2, ['session:Mine0', 'session:Copy0']]] * 2
+
+    one = '1 session differs'
+    assert got['events'] == [
+        [one, ['session:Mine0'], ['Person a, only in mine', 'Person b, only in copy']],
+        ['0 sessions differ', [], []],
+        ['2 sessions differ', ['session:Mine1', 'session:Copy1'], ['Person a, only in mine', 'Person a, only in copy']],
+        [one, ['session:Mine1', 'session:Mine1'], ['Person a', 'Person a']],
+        [one, ['session:Mine1', 'session:other:Mine1'], ['Person a', 'Person a, only in copy']],
+        [one, ['session:Mine1', 'session:Mine1'], ['Person a, only in this draft']],
+        [one, ['session:Mine2'], ['Person a, only in mine', 'Person c, only in copy']],
+        [one, ['session:Mine0', 'session:Copy2'], ['Person a, only in this draft', 'Person c, only in this draft']],
+        [one, ['session:Mine2'], ['Person a, only in mine']],
+        ['0 sessions differ today, 1 in all', [], []],
+    ]
+    # Overlay opens the original draft, including when both cards have the same underlying id.
+    assert got['opened'][0] == ['Mine0', 'Mine', ['a']]
+    assert got['opened'][5:7] == [['Mine1', 'Mine', ['a']], ['Mine1', 'Copy', ['a']]]
+    assert got['mode'] == ['side', 'side', one]
+    assert [got['all'], got['filtered']] == [4, 2]
+    assert got['stale'] == 'Mine2 must fix Checking3 could improve'
+    assert got['warning'] == 'Mine0 must fix1 could improve'
+    assert got['gap'][0] == 'Mine0 must fix' and got['gap'][1].endswith(', 1 open')
+    assert got['unchecked'] == 'MineNot checked yet'

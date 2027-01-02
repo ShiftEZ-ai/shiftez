@@ -369,6 +369,9 @@ def keep(db, actor, payload, settings, review_role=None, *, owner_id=None):
     require(len(value.items) <= options["bulk_max_items"], "BULK_LIMIT",
             f"A staged change supports at most {options['bulk_max_items']} items")
     saved = value.model_dump(mode="json")
+    require(not value.request_import and not any(kind == 'request.create'
+            for item in saved['items'] for kind, _ in _intended_commands(item, saved, classify_invalid=True)),
+            'BULK_STAGE_UNAVAILABLE', 'Review and submit request files directly.', 409)
     saved.update(only=None, apply_ready_only=False, staged_id=None)
     if not common.RULE_PROVENANCE_WRITER:
         # The previous Decision schema cannot reopen these guards. Dropping even an empty list changes consent.

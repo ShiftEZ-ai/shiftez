@@ -60165,6 +60165,319 @@
     "title": "EmailSettingsInput",
     "type": "object"
   },
+  "RequestFileReview": {
+    "$defs": {
+      "RequestFileItem": {
+        "additionalProperties": false,
+        "properties": {
+          "item_kind": {
+            "enum": [
+              "request.create",
+              "wish.create",
+              "availability_pattern.propose"
+            ],
+            "title": "Item Kind",
+            "type": "string"
+          },
+          "payload": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/RequestFileRequest"
+              },
+              {
+                "$ref": "#/$defs/RequestFileWish"
+              },
+              {
+                "$ref": "#/$defs/RequestFilePattern"
+              }
+            ],
+            "title": "Payload"
+          }
+        },
+        "required": [
+          "item_kind",
+          "payload"
+        ],
+        "title": "RequestFileItem",
+        "type": "object"
+      },
+      "RequestFilePattern": {
+        "additionalProperties": false,
+        "properties": {
+          "person_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Person Id",
+            "type": "string"
+          },
+          "import_row_no": {
+            "minimum": 1,
+            "title": "Import Row No",
+            "type": "integer"
+          },
+          "weekdays": {
+            "items": {
+              "type": "integer"
+            },
+            "title": "Weekdays",
+            "type": "array"
+          },
+          "starts_on": {
+            "format": "date",
+            "title": "Starts On",
+            "type": "string"
+          },
+          "ends_on": {
+            "format": "date",
+            "title": "Ends On",
+            "type": "string"
+          },
+          "start_time": {
+            "pattern": "^(([01][0-9]|2[0-3]):[0-5][0-9]|24:00)$",
+            "title": "Start Time",
+            "type": "string"
+          },
+          "end_time": {
+            "pattern": "^(([01][0-9]|2[0-3]):[0-5][0-9]|24:00)$",
+            "title": "End Time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "person_id",
+          "import_row_no",
+          "weekdays",
+          "starts_on",
+          "ends_on",
+          "start_time",
+          "end_time"
+        ],
+        "title": "RequestFilePattern",
+        "type": "object"
+      },
+      "RequestFileRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "start": {
+            "bulk": true,
+            "format": "date-time",
+            "title": "Start",
+            "type": "string"
+          },
+          "end": {
+            "bulk": true,
+            "format": "date-time",
+            "title": "End",
+            "type": "string"
+          },
+          "person_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Person Id",
+            "type": "string"
+          },
+          "import_row_no": {
+            "minimum": 1,
+            "title": "Import Row No",
+            "type": "integer"
+          },
+          "kind": {
+            "enum": [
+              "leave",
+              "clinic_change",
+              "meeting",
+              "administrative"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "leave_type_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Leave Type Id"
+          }
+        },
+        "required": [
+          "start",
+          "end",
+          "person_id",
+          "import_row_no",
+          "kind",
+          "leave_type_id"
+        ],
+        "title": "RequestFileRequest",
+        "type": "object"
+      },
+      "RequestFileRow": {
+        "additionalProperties": false,
+        "properties": {
+          "row": {
+            "title": "Row",
+            "type": "integer"
+          },
+          "problem": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Problem"
+          },
+          "person": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Person"
+          },
+          "leave_type": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Leave Type"
+          },
+          "item": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/RequestFileItem"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "fingerprint": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Fingerprint"
+          }
+        },
+        "required": [
+          "row"
+        ],
+        "title": "RequestFileRow",
+        "type": "object"
+      },
+      "RequestFileWish": {
+        "additionalProperties": false,
+        "properties": {
+          "person_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Person Id",
+            "type": "string"
+          },
+          "import_row_no": {
+            "minimum": 1,
+            "title": "Import Row No",
+            "type": "integer"
+          },
+          "kind": {
+            "enum": [
+              "prefer_on",
+              "prefer_off"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "first_day": {
+            "format": "date",
+            "title": "First Day",
+            "type": "string"
+          },
+          "last_day": {
+            "format": "date",
+            "title": "Last Day",
+            "type": "string"
+          },
+          "points": {
+            "maximum": 2147483647,
+            "minimum": 1,
+            "title": "Points",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "person_id",
+          "import_row_no",
+          "kind",
+          "first_day",
+          "last_day",
+          "points"
+        ],
+        "title": "RequestFileWish",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "timezone": {
+        "title": "Timezone",
+        "type": "string"
+      },
+      "rows": {
+        "items": {
+          "$ref": "#/$defs/RequestFileRow"
+        },
+        "title": "Rows",
+        "type": "array"
+      }
+    },
+    "required": [
+      "timezone",
+      "rows"
+    ],
+    "title": "RequestFileReview",
+    "type": "object"
+  },
+  "RequestFileSource": {
+    "additionalProperties": false,
+    "properties": {
+      "row": {
+        "minimum": 1,
+        "title": "Row",
+        "type": "integer"
+      },
+      "fingerprint": {
+        "pattern": "^[a-f0-9]{64}$",
+        "title": "Fingerprint",
+        "type": "string"
+      }
+    },
+    "required": [
+      "row",
+      "fingerprint"
+    ],
+    "title": "RequestFileSource",
+    "type": "object"
+  },
   "ConsoleOverview": {
     "$defs": {
       "ConsoleBuild": {
@@ -61034,6 +61347,7 @@
                   "availability.undo_update",
                   "availability.retract",
                   "availability.restore",
+                  "request.create",
                   "request.decide",
                   "request.decide_many",
                   "request.undo",
@@ -61157,6 +61471,7 @@
                   "availability.undo_update",
                   "availability.retract",
                   "availability.restore",
+                  "request.create",
                   "request.decide",
                   "request.decide_many",
                   "request.undo",
@@ -61268,6 +61583,7 @@
                   "availability.undo_update",
                   "availability.retract",
                   "availability.restore",
+                  "request.create",
                   "request.decide",
                   "request.decide_many",
                   "request.undo",
@@ -61941,6 +62257,27 @@
         "title": "RelativeOperand",
         "type": "object"
       },
+      "RequestFileSource": {
+        "additionalProperties": false,
+        "properties": {
+          "row": {
+            "minimum": 1,
+            "title": "Row",
+            "type": "integer"
+          },
+          "fingerprint": {
+            "pattern": "^[a-f0-9]{64}$",
+            "title": "Fingerprint",
+            "type": "string"
+          }
+        },
+        "required": [
+          "row",
+          "fingerprint"
+        ],
+        "title": "RequestFileSource",
+        "type": "object"
+      },
       "SearchOptions": {
         "additionalProperties": false,
         "properties": {
@@ -62080,6 +62417,7 @@
               "availability.undo_update",
               "availability.retract",
               "availability.restore",
+              "request.create",
               "request.decide",
               "request.decide_many",
               "request.undo",
@@ -62249,6 +62587,24 @@
         "default": null,
         "title": "Undo Of"
       },
+      "request_import": {
+        "anyOf": [
+          {
+            "items": {
+              "$ref": "#/$defs/RequestFileSource"
+            },
+            "maxItems": 50000,
+            "minItems": 1,
+            "type": "array"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "Reviewed request file sources, one per explicitly selected creation, in item order.",
+        "title": "Request Import"
+      },
       "leave_import_retractions": {
         "anyOf": [
           {
@@ -62394,6 +62750,7 @@
                   "availability.undo_update",
                   "availability.retract",
                   "availability.restore",
+                  "request.create",
                   "request.decide",
                   "request.decide_many",
                   "request.undo",
@@ -62563,6 +62920,24 @@
             "default": null,
             "title": "Undo Of"
           },
+          "request_import": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/$defs/RequestFileSource"
+                },
+                "maxItems": 50000,
+                "minItems": 1,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Reviewed request file sources, one per explicitly selected creation, in item order.",
+            "title": "Request Import"
+          },
           "leave_import_retractions": {
             "anyOf": [
               {
@@ -62685,6 +63060,7 @@
                   "availability.undo_update",
                   "availability.retract",
                   "availability.restore",
+                  "request.create",
                   "request.decide",
                   "request.decide_many",
                   "request.undo",
@@ -62894,6 +63270,7 @@
                   "availability.undo_update",
                   "availability.retract",
                   "availability.restore",
+                  "request.create",
                   "request.decide",
                   "request.decide_many",
                   "request.undo",
@@ -63005,6 +63382,7 @@
                   "availability.undo_update",
                   "availability.retract",
                   "availability.restore",
+                  "request.create",
                   "request.decide",
                   "request.decide_many",
                   "request.undo",
@@ -63250,6 +63628,7 @@
                   "availability.undo_update",
                   "availability.retract",
                   "availability.restore",
+                  "request.create",
                   "request.decide",
                   "request.decide_many",
                   "request.undo",
@@ -63465,6 +63844,7 @@
                   "availability.undo_update",
                   "availability.retract",
                   "availability.restore",
+                  "request.create",
                   "request.decide",
                   "request.decide_many",
                   "request.undo",
@@ -64839,6 +65219,27 @@
         "title": "RelativeOperand",
         "type": "object"
       },
+      "RequestFileSource": {
+        "additionalProperties": false,
+        "properties": {
+          "row": {
+            "minimum": 1,
+            "title": "Row",
+            "type": "integer"
+          },
+          "fingerprint": {
+            "pattern": "^[a-f0-9]{64}$",
+            "title": "Fingerprint",
+            "type": "string"
+          }
+        },
+        "required": [
+          "row",
+          "fingerprint"
+        ],
+        "title": "RequestFileSource",
+        "type": "object"
+      },
       "RuleDays": {
         "additionalProperties": false,
         "properties": {
@@ -65170,6 +65571,7 @@
             "availability.undo_update",
             "availability.retract",
             "availability.restore",
+            "request.create",
             "request.decide",
             "request.decide_many",
             "request.undo",
@@ -65580,6 +65982,7 @@
                   "availability.undo_update",
                   "availability.retract",
                   "availability.restore",
+                  "request.create",
                   "request.decide",
                   "request.decide_many",
                   "request.undo",
@@ -65703,6 +66106,7 @@
               "availability.undo_update",
               "availability.retract",
               "availability.restore",
+              "request.create",
               "request.decide",
               "request.decide_many",
               "request.undo",
@@ -65814,6 +66218,7 @@
               "availability.undo_update",
               "availability.retract",
               "availability.restore",
+              "request.create",
               "request.decide",
               "request.decide_many",
               "request.undo",
@@ -66018,6 +66423,7 @@
               "availability.undo_update",
               "availability.retract",
               "availability.restore",
+              "request.create",
               "request.decide",
               "request.decide_many",
               "request.undo",
@@ -67145,6 +67551,7 @@
                   "availability.undo_update",
                   "availability.retract",
                   "availability.restore",
+                  "request.create",
                   "request.decide",
                   "request.decide_many",
                   "request.undo",
@@ -67360,6 +67767,7 @@
                   "availability.undo_update",
                   "availability.retract",
                   "availability.restore",
+                  "request.create",
                   "request.decide",
                   "request.decide_many",
                   "request.undo",
@@ -69062,6 +69470,7 @@
                   "availability.undo_update",
                   "availability.retract",
                   "availability.restore",
+                  "request.create",
                   "request.decide",
                   "request.decide_many",
                   "request.undo",
@@ -69231,6 +69640,24 @@
             "default": null,
             "title": "Undo Of"
           },
+          "request_import": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/$defs/RequestFileSource"
+                },
+                "maxItems": 50000,
+                "minItems": 1,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Reviewed request file sources, one per explicitly selected creation, in item order.",
+            "title": "Request Import"
+          },
           "leave_import_retractions": {
             "anyOf": [
               {
@@ -69353,6 +69780,7 @@
                   "availability.undo_update",
                   "availability.retract",
                   "availability.restore",
+                  "request.create",
                   "request.decide",
                   "request.decide_many",
                   "request.undo",
@@ -69476,6 +69904,7 @@
                   "availability.undo_update",
                   "availability.retract",
                   "availability.restore",
+                  "request.create",
                   "request.decide",
                   "request.decide_many",
                   "request.undo",
@@ -69587,6 +70016,7 @@
                   "availability.undo_update",
                   "availability.retract",
                   "availability.restore",
+                  "request.create",
                   "request.decide",
                   "request.decide_many",
                   "request.undo",
@@ -70258,6 +70688,27 @@
           "token"
         ],
         "title": "RelativeOperand",
+        "type": "object"
+      },
+      "RequestFileSource": {
+        "additionalProperties": false,
+        "properties": {
+          "row": {
+            "minimum": 1,
+            "title": "Row",
+            "type": "integer"
+          },
+          "fingerprint": {
+            "pattern": "^[a-f0-9]{64}$",
+            "title": "Fingerprint",
+            "type": "string"
+          }
+        },
+        "required": [
+          "row",
+          "fingerprint"
+        ],
+        "title": "RequestFileSource",
         "type": "object"
       },
       "SearchOptions": {
@@ -70483,6 +70934,7 @@
                   "availability.undo_update",
                   "availability.retract",
                   "availability.restore",
+                  "request.create",
                   "request.decide",
                   "request.decide_many",
                   "request.undo",
@@ -70652,6 +71104,24 @@
             "default": null,
             "title": "Undo Of"
           },
+          "request_import": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/$defs/RequestFileSource"
+                },
+                "maxItems": 50000,
+                "minItems": 1,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Reviewed request file sources, one per explicitly selected creation, in item order.",
+            "title": "Request Import"
+          },
           "leave_import_retractions": {
             "anyOf": [
               {
@@ -70774,6 +71244,7 @@
                   "availability.undo_update",
                   "availability.retract",
                   "availability.restore",
+                  "request.create",
                   "request.decide",
                   "request.decide_many",
                   "request.undo",
@@ -70897,6 +71368,7 @@
                   "availability.undo_update",
                   "availability.retract",
                   "availability.restore",
+                  "request.create",
                   "request.decide",
                   "request.decide_many",
                   "request.undo",
@@ -71008,6 +71480,7 @@
                   "availability.undo_update",
                   "availability.retract",
                   "availability.restore",
+                  "request.create",
                   "request.decide",
                   "request.decide_many",
                   "request.undo",
@@ -71679,6 +72152,27 @@
           "token"
         ],
         "title": "RelativeOperand",
+        "type": "object"
+      },
+      "RequestFileSource": {
+        "additionalProperties": false,
+        "properties": {
+          "row": {
+            "minimum": 1,
+            "title": "Row",
+            "type": "integer"
+          },
+          "fingerprint": {
+            "pattern": "^[a-f0-9]{64}$",
+            "title": "Fingerprint",
+            "type": "string"
+          }
+        },
+        "required": [
+          "row",
+          "fingerprint"
+        ],
+        "title": "RequestFileSource",
         "type": "object"
       },
       "SearchOptions": {
@@ -71971,6 +72465,7 @@
                   "availability.undo_update",
                   "availability.retract",
                   "availability.restore",
+                  "request.create",
                   "request.decide",
                   "request.decide_many",
                   "request.undo",
@@ -72140,6 +72635,24 @@
             "default": null,
             "title": "Undo Of"
           },
+          "request_import": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/$defs/RequestFileSource"
+                },
+                "maxItems": 50000,
+                "minItems": 1,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Reviewed request file sources, one per explicitly selected creation, in item order.",
+            "title": "Request Import"
+          },
           "leave_import_retractions": {
             "anyOf": [
               {
@@ -72262,6 +72775,7 @@
                   "availability.undo_update",
                   "availability.retract",
                   "availability.restore",
+                  "request.create",
                   "request.decide",
                   "request.decide_many",
                   "request.undo",
@@ -72385,6 +72899,7 @@
                   "availability.undo_update",
                   "availability.retract",
                   "availability.restore",
+                  "request.create",
                   "request.decide",
                   "request.decide_many",
                   "request.undo",
@@ -72496,6 +73011,7 @@
                   "availability.undo_update",
                   "availability.retract",
                   "availability.restore",
+                  "request.create",
                   "request.decide",
                   "request.decide_many",
                   "request.undo",
@@ -73261,6 +73777,27 @@
           "token"
         ],
         "title": "RelativeOperand",
+        "type": "object"
+      },
+      "RequestFileSource": {
+        "additionalProperties": false,
+        "properties": {
+          "row": {
+            "minimum": 1,
+            "title": "Row",
+            "type": "integer"
+          },
+          "fingerprint": {
+            "pattern": "^[a-f0-9]{64}$",
+            "title": "Fingerprint",
+            "type": "string"
+          }
+        },
+        "required": [
+          "row",
+          "fingerprint"
+        ],
+        "title": "RequestFileSource",
         "type": "object"
       },
       "SearchOptions": {

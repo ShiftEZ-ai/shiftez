@@ -5,11 +5,16 @@ Upgrades an isolated disposable PostgreSQL database to the pre-v0.1.8 live basel
 and exercises the exact production deploy gate (`ROTA_ENV=production python scripts/manage.py
 check-migrations` + `migrate`) through Alembic `head` so both the v0.1.8 billing/support
 migrations and any future pending migrations are continuously rehearsed on PostgreSQL.
+
+A second case starts at the later production schema `0198_audit_envelope`, with rows of two organisations in the tables
+the next migrations alter.
 """
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from datetime import date, datetime, timedelta, timezone
 import os
 from pathlib import Path
+import secrets
 import subprocess
 import sys
 import uuid
@@ -18,11 +23,14 @@ from alembic import command
 from alembic.script import ScriptDirectory
 import pytest
 from sqlalchemy import MetaData, text
+from sqlalchemy.engine import make_url
+from sqlalchemy.exc import DBAPIError
 
 from apps.api.db import make_engine
 from migrations import safety
 from scripts import manage
 from .conftest import disposable_postgres_url, postgres_database
+from .test_postgres_roles import apply_grants
 
 pytestmark = [
     pytest.mark.integration,
@@ -53,6 +61,18 @@ NEW_TENANT_RLS_TABLES = (
     "billing_payments",
     "support_grants",
     "billing_checkouts",
+)
+LIVE_REVISION = "0198_audit_envelope"
+LIVE_NEXT_REVISIONS = ["0199_hierarchical_settings", "0228_series_selection", "0200_training_years"]
+LIVE_SEEDED_TABLES = (
+    "organisations",
+    "departments",
+    "identities",
+    "people",
+    "programmes",
+    "organisation_compliance_floors",
+    "workspaces",
+    "programme_memberships",
 )
 SEED_MOMENT = datetime(2026, 10, 3, 7, 0, tzinfo=timezone.utc)
 SEED_DAY = date(2026, 10, 3)
@@ -474,3 +494,152 @@ def test_postgres_production_live_head_migration_rehearsal():
         idempotent_check = _run_manage("check-migrations", db_url)
         assert idempotent_check.returncode == 0, idempotent_check.stdout + idempotent_check.stderr
         assert f"Database head: {head}; image head: {head}; pending: 0" in idempotent_check.stdout
+
+
+def _seed_live_rows(engine) -> tuple[dict[str, list[str]], list[dict[str, str]]]:
+    """Seed two synthetic organisations at 0198, each with two rows in every table the next migrations alter."""
+    reflected = MetaData()
+    reflected.reflect(bind=engine, only=LIVE_SEEDED_TABLES)
+    columns_by_table = {name: [col.name for col in reflected.tables[name].columns] for name in LIVE_SEEDED_TABLES}
+    organisations = []
+    with engine.begin() as db:
+        def add(table: str, **values) -> str:
+            row_id = str(uuid.uuid4())
+            db.execute(reflected.tables[table].insert(), {"id": row_id, "revision": 1, "created_at": SEED_MOMENT, **values})
+            return row_id
+
+        for label in ("A", "B"):
+            org = add("organisations", name=f"Synthetic Organisation {label}", timezone="UTC", week_start=0,
+                      input_revision=1, availability_revision=1)
+            # organisation_compliance_floors has FORCE ROW LEVEL SECURITY.
+            db.execute(text("SELECT set_config('rota.organisation_id', :org, true)"), {"org": org})
+            department = add("departments", organisation_id=org, name=f"Synthetic Department {label}")
+            identity = add("identities", issuer="synthetic-rehearsal", subject=f"rehearsal.{label}",
+                           display_name=f"Synthetic Planner {label}", disabled=False)
+            programme = add("programmes", department_id=department, name=f"Synthetic Programme {label}",
+                            description="Synthetic", active=True, starts_on=SEED_DAY)
+            floors = [
+                add("organisation_compliance_floors", organisation_id=org, name=f"Synthetic rest {hours}", kind="min_rest",
+                    status=status, definition={"rule": {"kind": "min_rest", "hours": hours}}, starts_on=SEED_DAY,
+                    proposed_by=identity, updated_at=SEED_MOMENT)
+                for hours, status in ((11, "active"), (12, "proposed"))
+            ]
+            for number, status in enumerate(("draft", "submitted")):
+                add("workspaces", department_id=department, name=f"Synthetic Rota {label}{number}", starts_on=SEED_DAY,
+                    ends_on=SEED_DAY + timedelta(days=28), status=status, content_revision=number + 1,
+                    created_by=identity, last_edited_by=identity, validation={"findings": [{"code": f"synthetic-{number}"}]})
+                person = add("people", organisation_id=org, display_name=f"Synthetic Person {label}{number}", active=True)
+                add("programme_memberships", department_id=department, person_id=person, programme_id=programme,
+                    starts_on=SEED_DAY, ends_on=SEED_DAY + timedelta(days=365))
+            organisations.append({"id": org, "floor": floors[0]})
+    return columns_by_table, organisations
+
+
+@contextmanager
+def _runtime_engine(owner, db_url: str):
+    """Sign in as a random API role holding exactly the grants in infra/database-roles.sql, and drop it afterwards."""
+    if os.getenv("ROTA_ALLOW_TEST_ROLES") != "yes":
+        pytest.fail("This rehearsal creates and drops two random PostgreSQL roles; set ROTA_ALLOW_TEST_ROLES=yes")
+    role, password = "rota_rt_" + uuid.uuid4().hex, secrets.token_hex(32)
+    roles = (role, role + "_worker")
+    created = []
+    engine = make_engine(make_url(db_url).set(username=role, password=password).render_as_string(hide_password=False))
+    try:
+        for name in roles:
+            with owner.begin() as db:
+                db.exec_driver_sql(f"CREATE ROLE {name} NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS")
+            created.append(name)
+        with owner.begin() as db:
+            # As a parameter, so that no failure can print the password inside a statement.
+            db.execute(text("SELECT set_config('rota.test_role_password', :secret, true)"), {"secret": password})
+            db.execute(text(f"DO $$ BEGIN EXECUTE format('ALTER ROLE {role} LOGIN PASSWORD %L', "
+                            "current_setting('rota.test_role_password')); END $$"))
+        apply_grants(owner, "public", role)
+        yield engine
+    finally:
+        engine.dispose()
+        for name in created:
+            with owner.begin() as db:
+                db.exec_driver_sql(f"DROP OWNED BY {name}")
+                db.exec_driver_sql(f"DROP ROLE {name}")
+
+
+def _assert_settings_isolated(engine, first: dict[str, str], second: dict[str, str]) -> None:
+    """Neither organisation reads, changes, removes or adds the other's hierarchical settings."""
+    insert = text(
+        "INSERT INTO hierarchical_settings (id, revision, created_at, updated_at, setting_key, value, organisation_id, "
+        "scope_type, scope_id, compliance_floor_id) "
+        "VALUES (:id, 1, now(), now(), :key, '\"UTC\"', :org, 'organisation', :org, :floor)"
+    )
+
+    def bind(db, org):
+        db.execute(text("SELECT set_config('rota.organisation_id', :org, true)"), {"org": org["id"]})
+
+    def values(org, *, key="timezone", floor=None):
+        return {"id": str(uuid.uuid4()), "key": key, "org": org["id"], "floor": (floor or org)["floor"]}
+
+    def refused(db, row) -> str:
+        with pytest.raises(DBAPIError) as error, db.begin_nested():
+            db.execute(insert, row)
+        return error.value.orig.sqlstate
+
+    with engine.connect() as db:
+        assert not db.scalar(text("SELECT rolsuper OR rolbypassrls FROM pg_roles WHERE rolname = current_user"))
+    for org in (first, second):
+        with engine.begin() as db:
+            bind(db, org)
+            db.execute(insert, values(org))
+    for org, other in ((first, second), (second, first)):
+        with engine.begin() as db:
+            bind(db, org)
+            assert db.scalars(text("SELECT organisation_id FROM hierarchical_settings")).all() == [org["id"]]
+            for statement in ("UPDATE hierarchical_settings SET revision = 9 WHERE organisation_id = :org",
+                              "DELETE FROM hierarchical_settings WHERE organisation_id = :org"):
+                assert db.execute(text(statement), {"org": other["id"]}).rowcount == 0
+            assert refused(db, values(other, key="default_timezone")) == "42501"  # row-level security
+            assert refused(db, values(org, key="default_timezone", floor=other)) == "23503"  # composite foreign key
+    with engine.begin() as db:  # no organisation bound
+        assert db.scalar(text("SELECT count(*) FROM hierarchical_settings")) == 0
+    for org in (first, second):
+        with engine.begin() as db:
+            bind(db, org)
+            assert db.execute(text("SELECT organisation_id, revision FROM hierarchical_settings")).all() == [(org["id"], 1)]
+
+
+def test_postgres_upgrade_from_0198_keeps_rows_and_isolates_new_settings():
+    """Upgrade production's 0198 schema, with rows in every altered table, to head in production mode."""
+    with postgres_database(disposable_postgres_url(), "rota_test_" + uuid.uuid4().hex) as db_url:
+        cfg = manage.alembic_config(db_url)
+        scripts = ScriptDirectory.from_config(cfg)
+        head, = scripts.get_heads()
+        pending = list(reversed(list(scripts.iterate_revisions(head, LIVE_REVISION))))
+        assert [rev.revision for rev in pending][:len(LIVE_NEXT_REVISIONS)] == LIVE_NEXT_REVISIONS
+        with safety.scan_cache():
+            confirm = ",".join(rev.revision for rev in pending if safety.needs_confirmation(rev.path))
+        assert LIVE_NEXT_REVISIONS[0] in confirm.split(",")
+
+        command.upgrade(cfg, LIVE_REVISION)
+        engine = make_engine(db_url)
+        try:
+            columns_by_table, organisations = _seed_live_rows(engine)
+            before = _snapshot_seeded_tables(engine, columns_by_table)
+            assert {name: len(rows) for name, rows in before.items() if name in LIVE_SEEDED_TABLES[-3:]} == dict.fromkeys(
+                LIVE_SEEDED_TABLES[-3:], 4)
+
+            migrated = _run_manage("migrate", db_url, confirm=confirm)
+            assert migrated.returncode == 0, migrated.stdout + migrated.stderr
+            assert _alembic_heads(db_url) == [head]
+
+            assert _snapshot_seeded_tables(engine, columns_by_table) == before
+            with engine.connect() as db:
+                assert db.scalars(text("SELECT series_selection FROM workspaces")).all() == [None] * 4
+                assert db.scalars(text("SELECT training_years FROM programme_memberships")).all() == [[]] * 4
+                for table in ("hierarchical_settings", "installation_settings"):
+                    assert db.scalar(text(f"SELECT count(*) FROM {table}")) == 0
+                    assert db.execute(text("SELECT relrowsecurity, relforcerowsecurity FROM pg_class "
+                                           "WHERE oid = to_regclass(:name)"), {"name": table}).one() == (True, True)
+
+            with _runtime_engine(engine, db_url) as runtime:
+                _assert_settings_isolated(runtime, *organisations)
+        finally:
+            engine.dispose()

@@ -2355,7 +2355,7 @@ export async function policyForm(ctx:Context,rotationTypeId='',scope:RuleScope={
         // One rule covers every week or month of the dates: no per-week copies.
         const repeat=select('Repeat',[{value:'once',label:'Once — the whole period'},{value:'calendar_week',label:'Each week'},{value:'calendar_month',label:'Each month'},occurrencePeriod,{value:'fixed',label:'Every block of N days'},{value:'rolling',label:'Every rolling window of N days'}],
           given.window_days?given.window_alignment:!given.window_alignment||given.window_alignment==='rolling'?'once':given.window_alignment);
-        const dateSet=occurrenceSet(all(ctx,'date_sets'),given.date_set_id);
+        const dateSet=occurrenceSet(all(ctx,'date_sets'),given.date_set_id,given.independent_minimum);
         attachEmptySetup(ctx,dateSet,'date_sets','',false);
         repeat.input.dataset.reviewDisabled='true';  // Prorating fixes the saved period to Once.
         const inBlocks=()=>repeat.input.value==='fixed'||repeat.input.value==='rolling';
@@ -2382,7 +2382,8 @@ export async function policyForm(ctx:Context,rotationTypeId='',scope:RuleScope={
           referenceDays.wrap.hidden=!prorate.input.checked;referenceDays.input.disabled=!prorate.input.checked;
           const showRounding=prorate.input.checked||Boolean(prorationBounds.input.value)||Boolean(prorationBasis.input.value);
           rounding.wrap.hidden=!showRounding;rounding.input.disabled=!showRounding;
-          dateSet.wrap.hidden=dateSet.input.disabled=repeat.input.value!==occurrencePeriod.value;
+          dateSet.sync(repeat.input.value,['minimum','range'].includes(limits.read().comparison));
+          dateSet.input.disabled=dateSet.wrap.hidden;
           windowDays.wrap.hidden=!inBlocks();windowDays.input.disabled=!inBlocks();
           for(const field of [weekendStart,weekendDays])field.wrap.hidden=field.input.disabled=metric.input.value!=='weekends';
           // A target alone is advisory; once a limit is set again the classification goes back to what it was.
@@ -2393,7 +2394,7 @@ export async function policyForm(ctx:Context,rotationTypeId='',scope:RuleScope={
         syncQuota();
         for(const w of [types.wrap,participation.wrap])w.classList.add('span-2');
         config.append(limits.wrap,metric.wrap,weekendStart.wrap,weekendDays.wrap,overtime.wrap,types.wrap,participation.wrap,
-          el('fieldset',{class:'span-2 form-grid quota-period'},el('legend',{},'Period'),dateRange('Dates',blockStart,blockEnd),repeat.wrap,dateSet.wrap,windowDays.wrap,prorate.wrap,referenceDays.wrap,workloadMode.wrap,prorationBounds.wrap,relief.wrap,prorationBasis.wrap,prorationWeekdays.wrap,rounding.wrap,
+          el('fieldset',{class:'span-2 form-grid quota-period'},el('legend',{},'Period'),dateRange('Dates',blockStart,blockEnd),repeat.wrap,dateSet.wrap,dateSet.independent.wrap,windowDays.wrap,prorate.wrap,referenceDays.wrap,workloadMode.wrap,prorationBounds.wrap,relief.wrap,prorationBasis.wrap,prorationWeekdays.wrap,rounding.wrap,
             el('p',{class:'hint span-2'},'Weeks start on the department’s first day of the week. Duties count on the day they start.')));
         readRule=()=>{
           const basisVal=prorationBasis.input.value;
@@ -2406,7 +2407,7 @@ export async function policyForm(ctx:Context,rotationTypeId='',scope:RuleScope={
             ...(workloadMode.input.value?{workload_mode:workloadMode.input.value}:{}),
             ...(prorationBounds.input.value?{proration_bounds:prorationBounds.input.value}:{}),
             prorate_department_days:prorate.input.checked,reference_days:Number(referenceDays.input.value),rounding:rounding.input.value,
-            ...(repeat.input.value===occurrencePeriod.value?{date_set_id:dateSet.input.value}:{}),
+            ...dateSet.read(),
             window_days:inBlocks()?Number(windowDays.input.value):null,window_alignment:repeat.input.value==='once'?'rolling':repeat.input.value,
             starts_on:dateValue(blockStart.input),ends_on:dateValue(blockEnd.input),metric:metric.input.value,overtime:overtime.input.value,assignment_type_ids:types.values(),participation:participation.values(),
             ...(metric.input.value==='weekends'?{weekend_start:Number(weekendStart.input.value),weekend_days:Number(weekendDays.input.value)}:{})};

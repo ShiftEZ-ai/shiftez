@@ -267,6 +267,9 @@ def _checks(db, workspace, shifts, lo, hi):
     ids = set(db.scalars(shifts.with_only_columns(m.Shift.id)))
 
     def in_window(finding):
+        # The first observation always retains the parent's shift id.
+        if (shift_id := finding.get('shift_id')) and shift_id in ids:
+            return True
         for row, related in _related(finding):
             if related:
                 if related & ids:

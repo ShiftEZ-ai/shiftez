@@ -138312,6 +138312,207 @@
     "title": "PlatformEntitlements",
     "type": "object"
   },
+  "PlatformAuditQuery": {
+    "additionalProperties": false,
+    "description": "One organisation. Dates are inclusive UTC days. Repeat action for a union.",
+    "properties": {
+      "organisation_id": {
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        "title": "Organisation Id",
+        "type": "string"
+      },
+      "start": {
+        "anyOf": [
+          {
+            "format": "date",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Start"
+      },
+      "end": {
+        "anyOf": [
+          {
+            "format": "date",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "End"
+      },
+      "action": {
+        "items": {
+          "enum": [
+            "organisation.create",
+            "organisation.pause",
+            "organisation.reactivate",
+            "organisation.payment.record",
+            "support.request",
+            "support.end",
+            "support.open",
+            "support.leave"
+          ],
+          "type": "string"
+        },
+        "maxItems": 8,
+        "title": "Action",
+        "type": "array"
+      },
+      "actor_reference": {
+        "anyOf": [
+          {
+            "pattern": "^[A-Za-z0-9_-]{1,128}$",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Actor Reference"
+      },
+      "outcome": {
+        "anyOf": [
+          {
+            "enum": [
+              "success",
+              "denied",
+              "failure"
+            ],
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Outcome"
+      },
+      "cursor": {
+        "anyOf": [
+          {
+            "maxLength": 512,
+            "minLength": 1,
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Cursor"
+      },
+      "limit": {
+        "default": 50,
+        "maximum": 100,
+        "minimum": 1,
+        "title": "Limit",
+        "type": "integer"
+      }
+    },
+    "required": [
+      "organisation_id"
+    ],
+    "title": "PlatformAuditQuery",
+    "type": "object"
+  },
+  "PlatformAuditPage": {
+    "$defs": {
+      "PlatformAuditEvent": {
+        "additionalProperties": false,
+        "properties": {
+          "reference": {
+            "pattern": "^[A-Za-z0-9_-]{1,128}$",
+            "title": "Reference",
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "action": {
+            "enum": [
+              "organisation.create",
+              "organisation.pause",
+              "organisation.reactivate",
+              "organisation.payment.record",
+              "support.request",
+              "support.end",
+              "support.open",
+              "support.leave"
+            ],
+            "title": "Action",
+            "type": "string"
+          },
+          "actor_reference": {
+            "pattern": "^[A-Za-z0-9_-]{1,128}$",
+            "title": "Actor Reference",
+            "type": "string"
+          },
+          "outcome": {
+            "anyOf": [
+              {
+                "enum": [
+                  "success",
+                  "denied",
+                  "failure"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Outcome"
+          }
+        },
+        "required": [
+          "reference",
+          "created_at",
+          "action",
+          "actor_reference",
+          "outcome"
+        ],
+        "title": "PlatformAuditEvent",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "events": {
+        "items": {
+          "$ref": "#/$defs/PlatformAuditEvent"
+        },
+        "title": "Events",
+        "type": "array"
+      },
+      "next_cursor": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Next Cursor"
+      }
+    },
+    "required": [
+      "events",
+      "next_cursor"
+    ],
+    "title": "PlatformAuditPage",
+    "type": "object"
+  },
   "NamedInput": {
     "additionalProperties": false,
     "properties": {

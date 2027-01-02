@@ -51,6 +51,7 @@ def run(ident, places=2):
 
 # (path, parameter) -> the kind of record it names, with how the id is written where that is not the plain id.
 QUERY = {
+    ("/api/platform/audit", "organisation_id"): "organisation_id",
     ("/api/agent-calls", "grant_id"): "grant",
     ("/api/calendar", "workspace_id"): "workspace_id",
     ("/api/calendar", "programme_id"): "programme_id",
@@ -149,6 +150,8 @@ QUERY = {
         ("assignment_type_ids", "assignment_type_id"), ("service_ids", "service_id"), ("location_ids", "location_id"))},
 }
 UNPROBED = {
+    ("/api/platform/audit", "cursor"): "Signed operator, organisation and filters; test_platform_audit.py",
+    ("/api/platform/audit", "actor_reference"): "Sealed for this reader and organisation; test_platform_audit.py",
     ("/api/admin/branding/history", "before"): "A version of the installation's own branding, which no organisation owns",
     ("/api/agent-calls", "cursor"): "Signed position, not a record lookup. Cross-scope replay tested in "
                                      "test_audit_siem_dev_portal.py::test_agent_calls_scoping_filtering_pagination_and_rbac",
@@ -217,7 +220,9 @@ VOLATILE = re.compile(r'"(?:as_of|observed_at|elapsed_ms|correlation_id|last_see
 def registered(app):
     """Every signed-in GET route with the names of its query parameters."""
     def names(dependant):
-        return {param.alias for param in dependant.query_params} | {
+        # A FastAPI query model expands into its individual fields on the wire.
+        return {name for param in dependant.query_params
+                for name in getattr(param.field_info.annotation, "model_fields", (param.alias,))} | {
             name for child in dependant.dependencies for name in names(child)}
     return {path: names(route.dependant) for method, path, route in enumerate_routes(app)
             if method == "GET" and ("GET", path) not in PUBLIC_ROUTES}

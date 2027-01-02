@@ -105,6 +105,8 @@ UNEXERCISED_GET_ROUTES: dict[str, str] = {
 
 
 def _dynamic_params(world, template: str) -> dict[str, str]:
+    if template == "/api/platform/audit":
+        return {"organisation_id": world.ids["organisation_id"]}
     if template == "/api/workspaces/{workspace_id}/compare":
         return {"other_id": world.ids["other_workspace_id"]}
     if template in ("/api/fairness/sessions", "/api/policies/applies", "/api/requests/overtime-eligibility"):
@@ -229,6 +231,7 @@ GET_EXPECTATIONS: dict[str, GetSpec] = {
     "/api/organisation/policy-blueprints": GetSpec(RULE_READ),
     "/api/organisation/feature-flags": GetSpec(ADMIN | {"installation_admin"}),
     "/api/people-picker": GetSpec(ADMIN),
+    "/api/platform/audit": GetSpec(OPERATOR, installation_scoped=True, cross_organisation_ids=True),
     "/api/platform/organisations": GetSpec(OPERATOR, installation_scoped=True, cross_organisation_ids=True),
     **dict.fromkeys(("/api/platform/organisations/{organisation_id}", "/api/platform/organisations/{organisation_id}/billing",
                      "/api/platform/organisations/{organisation_id}/entitlements"),

@@ -301,6 +301,8 @@ export type PlanningCandidate = { "end": string; "exclusions": Array<PlanningExc
 export type PlanningContextInput = { "expected_fingerprint": string; "generation_scope"?: GenerationScope_Input | null; "session_ids"?: Array<string>; };
 export type PlanningExclusion = { "allowed_category_ids"?: Array<string>; "capability_id"?: string | null; "code": "PERSON_INACTIVE" | "MEMBERSHIP_MISSING" | "RANK_NOT_ALLOWED" | "ELIGIBILITY_MISSING" | "ELIGIBILITY_ENDED" | "PROGRAMME_MISSING" | "UNAVAILABLE" | "EXTERNAL_ROTATION" | "RESTRICTION" | "USUAL_ASSIGNEES_FIXED" | "OVERTIME_NOT_ALLOWED" | "OUTSIDE_GENERATION_POPULATION" | "CAPABILITY_NOT_GRANTED" | "DUTY_NOT_EDITABLE" | "SUPERVISION_UNAVAILABLE"; "effective_interval"?: EffectiveRecordInterval | null; "effective_reason"?: string | null; "effective_state"?: "current" | "future" | "historical" | "inactive" | "missing" | null; "evidence_state"?: "unknown" | "confirmed_ineligible" | null; "failure_class"?: "data" | "configuration" | "code"; "fix_hints"?: Array<FindingFixHint>; "owner_roles"?: Array<"staff" | "coordinator" | "approver" | "credentialer" | "admin" | "auditor" | "programme_lead" | "operator" | "installation_admin" | "billing">; "programme_ids"?: Array<string>; "related_records"?: Array<PlanningRecordReference>; "remediation_path"?: string | null; "rule_id"?: string | null; "service_id"?: string | null; };
 export type PlanningRecordReference = { "capability_id"?: string | null; "category_id"?: string | null; "collection": "memberships" | "eligibilities" | "grants" | "rotations" | "availability" | "programme_memberships"; "end"?: string | null; "ends_on"?: string | null; "id": string; "programme_id"?: string | null; "service_id"?: string | null; "start"?: string | null; "starts_on"?: string | null; };
+export type PlatformAuditEvent = { "action": "organisation.create" | "organisation.pause" | "organisation.reactivate" | "organisation.payment.record" | "support.request" | "support.end" | "support.open" | "support.leave"; "actor_reference": string; "created_at": string; "outcome": "success" | "denied" | "failure" | null; "reference": string; };
+export type PlatformAuditPage = { "events": Array<PlatformAuditEvent>; "next_cursor": string | null; };
 export type PlatformDepartmentAdmin = { "display_name": string; "id": string; };
 export type PlatformEntitlements = { "job_period_ends_on": string; "job_period_starts_on": string; "organisation_id": string; "paused": boolean; "status": "none" | "trial" | "trial_ended" | "active" | "ended"; "subscription": PlatformSubscription | null; "today": string; "usage": PlatformQuotaUsage; };
 export type PlatformFirstAdmin = { "display_name": string; "email": string; "username": string; };
@@ -1041,6 +1043,9 @@ export interface ApiPaths {
   };
   "/api/planning-settings": {
     GET: { parameters: Array<{ [key: string]: unknown; }>; request: undefined; response: HTTPValidationError; };
+  };
+  "/api/platform/audit": {
+    GET: { parameters: Array<{ [key: string]: unknown; }>; request: undefined; response: PlatformAuditPage | HTTPValidationError; };
   };
   "/api/platform/organisations": {
     GET: { parameters: Array<{ [key: string]: unknown; }>; request: undefined; response: PlatformOrganisationList | HTTPValidationError; };

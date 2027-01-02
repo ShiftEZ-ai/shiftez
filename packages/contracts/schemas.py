@@ -12,7 +12,7 @@ from pydantic import AfterValidator, AwareDatetime, BaseModel, BeforeValidator, 
 from pydantic_core import PydanticCustomError
 from .condition_limits import MAX_COUNT_BUCKETS, check_count_bucket_budget
 from .media_limits import MEDIA_LIMITS
-from .audit import AUDIT_ACTION_CATALOGUE, AUDIT_GROUPS
+from .audit import AUDIT_ACTION_CATALOGUE, AUDIT_GROUPS, PLATFORM_AUDIT_ACTIONS
 from .notification_audiences import COVER_ALERT_EVENT_ID, DUTY_REMINDER_EVENT_ID, NOTICE_KINDS_HEADER, audience_definition
 from .release_version import (
     RELEASE_VERSION_PATTERN,
@@ -2396,6 +2396,8 @@ class NotificationReadResult(Schema):
 
 
 AuditGroup = Literal[tuple(AUDIT_GROUPS)]
+AuditOutcome = Literal["success", "denied", "failure"]
+AUDIT_OUTCOMES = get_args(AuditOutcome)
 
 
 class AuditRow(Schema):
@@ -2407,7 +2409,7 @@ class AuditRow(Schema):
     action: str
     target_type: str | None = None
     target_id: ID | None
-    outcome: Literal["success", "denied", "failure"] | None = None
+    outcome: AuditOutcome | None = None
     schema_version: int | None = None
     reason: str
     detail: dict[str, Any]
@@ -10107,6 +10109,34 @@ class AccountInvite(Schema):
 
 
 PLATFORM_ORGANISATION_LIMITS = {'rows': 500, 'page': 50, 'max_search': 80, 'events': 100}
+
+PlatformAuditAction = Literal[*PLATFORM_AUDIT_ACTIONS]
+PlatformAuditReference = Annotated[str, StringConstraints(pattern=r'^[A-Za-z0-9_-]{1,128}$')]
+
+
+class PlatformAuditQuery(Schema):
+    """One organisation. Dates are inclusive UTC days. Repeat action for a union."""
+    organisation_id: ID
+    start: date | None = None
+    end: date | None = None
+    action: list[PlatformAuditAction] = Field(default_factory=list, max_length=len(PLATFORM_AUDIT_ACTIONS))
+    actor_reference: PlatformAuditReference | None = None
+    outcome: AuditOutcome | None = None
+    cursor: str | None = Field(default=None, min_length=1, max_length=512)
+    limit: int = Field(default=PLATFORM_ORGANISATION_LIMITS['page'], ge=1, le=PLATFORM_ORGANISATION_LIMITS['events'])
+
+
+class PlatformAuditEvent(Schema):
+    reference: PlatformAuditReference
+    created_at: AwareDatetime
+    action: PlatformAuditAction
+    actor_reference: PlatformAuditReference
+    outcome: AuditOutcome | None  # A legacy writer may not have recorded an outcome.
+
+
+class PlatformAuditPage(Schema):
+    events: list[PlatformAuditEvent]
+    next_cursor: str | None
 
 
 class PlatformFirstAdmin(Schema):

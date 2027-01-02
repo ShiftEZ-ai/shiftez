@@ -1615,7 +1615,7 @@ def _new_record_event(db, actor, action, *, reason, detail, target_id=None,
     """
     if action not in AUDIT_ACTION_CATALOGUE:
         raise ValueError(f"Register {action!r} in packages/contracts/audit.py before recording it")
-    if outcome not in {"success", "denied", "failure"}:
+    if outcome not in s.AUDIT_OUTCOMES:
         raise ValueError("Audit outcome must be success, denied, or failure")
     context = get_request_context()
     request_id = (context.request_id if context else None) or db.info.get("request_id")

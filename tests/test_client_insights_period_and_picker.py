@@ -5,14 +5,15 @@ from pathlib import Path
 import subprocess
 
 from tests.test_client_empty_picker_next_steps import PICKER_DOM
+from tests.test_client_fairness_footer import FAIRNESS_FOOTER_DOM
 
 ROOT = Path(__file__).resolve().parents[1]
 WEB = ROOT / 'apps/web/src'
 
 
-def run_node(client_modules, body):
+def run_node(client_modules, body, dom=PICKER_DOM):
     script = (
-        PICKER_DOM
+        dom
         + f"const MODS={json.dumps(str(client_modules))};const {{pathToFileURL}}=await import('node:url');"
           "const load=f=>import(pathToFileURL(MODS+'/'+f).href);"
         + body
@@ -141,6 +142,91 @@ process.exit(0);
         'resetMonth': '2026-10',
         'resetExplicit': False,
     }
+
+
+def test_fairness_notifies_version_picker_with_the_new_period_once(client_modules):
+    got = run_node(client_modules, """
+const {mock} = await import('node:test');
+const today = '2027-01-15';
+mock.timers.enable({apis: ['Date', 'setTimeout'], now: Date.parse(today)});
+window.setTimeout = setTimeout;
+const fx = await load('fairness.js');
+const pv = await load('published_versions.js');
+const rows = [
+  {id: 'mar', sequence: 2, starts_on: '2027-03-01', ends_on: '2027-04-01', current: true},
+  {id: 'dec', sequence: 1, starts_on: '2026-12-01', ends_on: '2027-01-01', current: true},
+];
+const requests = [];
+globalThis.fetch = async path => {
+  requests.push(path);
+  if (path.startsWith('/api/table-views')) return json({views: []});
+  if (path.startsWith('/api/home/rotas')) return json({workspaces: []});
+  if (path.startsWith('/api/fairness/goals')) {
+    const query = new URLSearchParams(path.split('?')[1]);
+    const workspace = query.has('starts_on') ? rows.find(row =>
+      row.starts_on < query.get('ends_on') && row.ends_on > query.get('starts_on')) ?? null : rows[0];
+    return json({workspace, goals: [], score_trend: []});
+  }
+  if (path.startsWith('/api/fairness/exposure')) return json({rows: [], cols: [], cells: []});
+  return json({people: [], unit: 'duties'});
+};
+const pane = document.createElement('div');
+document.body.append(pane);
+// Read synchronously, just as the shared Version control does before Fairness redraws.
+const snapshot = () => {
+  const state = fx.insightsPeriod();
+  return [pv.defaultInsightsPublication(rows, {today, ...state}).id, ...state.period];
+};
+const changes = [];
+await fx.fairnessPage(ctx, pane, {onPeriodChange: () => changes.push(snapshot())});
+await settle();
+const initial = snapshot();
+const choose = value => {
+  const period = pane.querySelectorAll('select').find(s => s.attrs.name === 'Period');
+  period.value = value;
+  period.dispatchEvent(new Event('change'));
+};
+choose('next_3_months');
+await settle();
+choose('custom');
+await settle();
+const [from, until] = pane.querySelectorAll('.date-text');
+const before = requests.length;
+until.value = '2026-12-31';
+until.dispatchEvent(new Event('blur'));  // Invalid until the start is moved back too.
+await settle();
+const invalidReads = requests.length - before;
+from.value = '2026-12-01';
+from.dispatchEvent(new Event('input'));
+from.dispatchEvent(new Event('change'));
+mock.timers.tick(399);
+const beforeDebounce = changes.length;
+mock.timers.tick(1);
+await settle();
+const keptInput = pane.querySelector('.date-text') === from;
+from.dispatchEvent(new Event('blur'));
+from.value = '2027-02-01';
+until.value = '2027-02-28';
+until.dispatchEvent(new Event('blur'));
+await settle();
+pane.querySelectorAll('button').find(b => b.textContent === 'Show upcoming published rota').click();
+await settle();
+console.log(JSON.stringify({initial, changes, invalidReads, beforeDebounce, keptInput, requests, failures}));
+""", dom=FAIRNESS_FOOTER_DOM)
+    assert got['failures'] == []
+    assert got['initial'] == ['dec', '2026-02-01', '2027-03-01']
+    assert got['changes'] == [
+        ['mar', '2027-01-01', '2027-04-01'],
+        ['mar', '2027-01-01', '2027-04-01'],
+        ['dec', '2026-12-01', '2027-01-01'],
+        ['mar', '2027-02-01', '2027-03-01'],
+        ['mar', '2027-03-01', '2027-04-01'],
+    ]
+    assert got['invalidReads'] == 0
+    assert got['beforeDebounce'] == 2
+    assert got['keptInput'] is True
+    assert len(got['requests']) == len(set(got['requests']))
+    assert not any(path.startswith('/api/publications') for path in got['requests'])
 
 
 def test_exports_calendar_person_picker_starts_empty_and_preserves_staff_self_view(client_modules):

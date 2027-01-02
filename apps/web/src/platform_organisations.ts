@@ -7,6 +7,7 @@ import {
 } from './dom.js';
 import {command,get,request,sessionChanged} from './api.js';
 import {accountParts,recordPayment} from './billing_account.js';
+import {planUsage} from './platform_entitlements.js';
 import {linkDialog,signInNameField} from './accounts.js';
 import {platformSupport} from './support_access.js';
 import {skeleton} from './loading.js';
@@ -111,6 +112,7 @@ function organisationPanel(row:PlatformOrganisation,o:PlatformHooks,position?:Pa
           :admin.invite_expires_at?[Date.parse(admin.invite_expires_at)>Date.now()?'Open until ':'Expired ',day(admin.invite_expires_at,o.zone)]:'No open link']] as [string,Child][]:[])];
       d.body.replaceChildren(el('dl',{class:'request-facts'},...facts.flatMap(([label,value])=>[el('dt',{},label),el('dd',{},value)])),
         ...(actions.length?[el('div',{class:'form-footer'},...actions)]:[]),
+        planUsage(row.id,billing+'/entitlements'),
         bills,...(support?[support]:[]),el('h3',{},'History'),detail.events.length?el('ul',{class:'history-list'},...detail.events.map(e=>el('li',{},el('strong',{},did(e.action)),
           el('span',{},e.reason||'Details hidden'),el('small',{},e.actor||'Platform operator',' · ',stamp(e.created_at,o.zone))))):emptyLine('Nothing was changed here.'));
     };

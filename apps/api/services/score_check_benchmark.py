@@ -12,10 +12,11 @@ from apps.api.errors import require
 from apps.api.serialization import job_reconciliation_columns, job_result_with_reconciliation, json_value, record
 from apps.api.snapshots import session_key, mapped_score_baseline as _mapped_baseline
 from packages.contracts import schemas as s
+from packages.domain.coverage import coverage_sessions
 from packages.domain.input_manifest import generation_input
 from packages.domain.overlap import overlap_pair_keys
 from packages.domain.patterns import wish_outcomes
-from packages.domain.rota_summary import rota_summary
+from packages.domain.rota_summary import normalized_check
 from packages.domain.rule_map import rule_number
 from packages.domain.score import COMPONENTS, score_review_lines
 from packages.domain.time import aware, timezone_of, zone_info
@@ -129,13 +130,20 @@ def _session_labels(data, shift):
             'label': ' · '.join(filter(None, [duty, ', '.join(services), location]))}
 
 
+def _comparison_counts(check):
+    """Use the summary's displayed counts and peak shortages, keeping raw evidence for the report."""
+    shown = normalized_check(check) or {}
+    opened = {row['shift_id']: row['places_open'] for row in coverage_sessions(shown)}
+    return shown.get('error_count', 0), shown.get('warning_count', 0), opened
+
+
 def _schedule_sessions(data, check, finding_details, *, open_places=None):
     """Count every finding once per affected duty, linking only the retained prefix of details."""
     focus = set(data['focus_ids'])
     shifts = sorted((row for row in data['shifts'] if row['id'] in focus),
                     key=lambda row: (row['start'], row['end'], row['id']))
     if open_places is None:
-        open_places = {row['shift_id']: row['places_open'] for row in rota_summary(check)['sessions']}
+        _, _, open_places = _comparison_counts(check)
     zone = zone_info(timezone_of(data))
     sessions = {}
     for shift in shifts[:MAX_SCHEDULE_SESSIONS]:
@@ -490,11 +498,10 @@ def compare_report(db, actor, workspaces):
         common = inputs
         contexts.append(captured[0])
         checks.append(check)
-        summary = rota_summary(check, rows)
+        blocking, warnings, open_places = _comparison_counts(check)
         score = check.get('score')
         review = score_review_lines(captured[0], check, captured[0].get('generation_options'), score)
         finding_details, findings_truncated, findings_total = _finding_details(captured[0], check)
-        open_places = {row['shift_id']: row['places_open'] for row in summary['sessions']}
         open_by_side.append(open_places)
         schedule_sessions, sessions_truncated = _schedule_sessions(captured[0], check, finding_details, open_places=open_places)
         outcomes = wish_outcomes(captured[0])
@@ -503,8 +510,8 @@ def compare_report(db, actor, workspaces):
                    for goal in check.get('goals', []) if goal.get('workload_spread') and goal.get('people')]
         rotas.append({'workspace_id': workspace.id, 'revision': workspace.revision, 'name': workspace.name,
             'origin': workspace.origin, 'status': workspace.status, 'fingerprint': snapshots.fingerprint(db, workspace),
-            'score': score, 'blocking_count': summary['issues']['blocking'], 'warnings_count': summary['issues']['advisory'],
-            'places_open': summary['places_open'], 'fairness': {'goals': check.get('goals', []),
+            'score': score, 'blocking_count': blocking, 'warnings_count': warnings,
+            'places_open': sum(open_places.values()), 'fairness': {'goals': check.get('goals', []),
                 'people': (score or {}).get('people', {}), 'spreads': spreads,
                 'component': (score or {}).get('components', {}).get('fairness')},
             'preferences': {'component': (score or {}).get('components', {}).get('preferences'),

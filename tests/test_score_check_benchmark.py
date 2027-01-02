@@ -2,10 +2,10 @@
 import copy
 from dataclasses import replace
 from datetime import date, datetime, timedelta, timezone
+from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
-
-pytestmark = pytest.mark.usefixtures('score_check_enabled')
 from sqlalchemy import delete, event, func, select
 
 from apps.api import models as m, snapshots
@@ -15,7 +15,10 @@ from apps.api.errors import Problem
 from apps.api.main import create_app
 from apps.api.services import planning, score_check_benchmark as benchmark
 from packages.contracts import schemas as s
+from packages.domain import coverage, rota_summary
 from tests.legacy_lead import historical_type
+
+pytestmark = pytest.mark.usefixtures('score_check_enabled')
 
 
 def actor(h, role='coordinator'):
@@ -502,6 +505,133 @@ def test_schedule_sessions_project_session_fields_and_finding_links(h, cp_sat_en
                      'open_places': 1, 'mandatory_count': 1, 'finding_indices': [0]}
     linked = empty['finding_details'][other['finding_indices'][0]]
     assert linked['session_id'] == other['session_id'] and linked['code'] == 'COVERAGE_GAP' and linked['mandatory']
+
+
+def _track_summary_work(monkeypatch):
+    calls = {}
+    for module, name in ((coverage, 'coverage_rows'), (rota_summary, 'requirement_references'),
+                         (rota_summary, 'cause_groups'), (rota_summary, 'fix_list')):
+        calls[name] = Mock(wraps=getattr(module, name))
+        monkeypatch.setattr(module, name, calls[name])
+    return calls
+
+
+def test_schedule_sessions_count_all_501_gaps_without_repairs(monkeypatch):
+    from tests.test_fix_list_work import gap_check
+
+    check = gap_check(501, 0)
+    shifts = [dict(id=row['shift_id'], start=row['start'], end=row['end'], participants=[],
+                   type_snapshot={'name': 'Day'}, location_id=None, service_ids=[]) for row in check['coverage']]
+    data = dict(organisation={'timezone': 'UTC'}, shifts=shifts, focus_ids=[row['id'] for row in shifts],
+                people={}, services={}, locations={})
+    original = copy.deepcopy((data, check))
+    full = rota_summary.rota_summary(check, shifts)
+    calls = _track_summary_work(monkeypatch)
+    details, truncated, total = benchmark._finding_details(data, check)
+    sessions, capped = benchmark._schedule_sessions(data, check, details)
+    assert truncated and total == 501 and not capped and len(sessions) == 501
+    assert {row['session_id']: row['open_places'] for row in sessions} == {
+        row['shift_id']: row['places_open'] for row in full['sessions']}
+    assert sum(row['open_places'] for row in sessions) == full['places_open'] == 501
+    assert all(row['mandatory_count'] == 1 for row in sessions)
+    assert (data, check) == original
+    assert {name: fn.call_count for name, fn in calls.items()} == {
+        'coverage_rows': 1, 'requirement_references': 0, 'cause_groups': 0, 'fix_list': 0}
+
+
+def _mixed_benchmark_check():
+    from packages.domain.score import schedule_score
+    from packages.domain.validation import evaluate
+    from tests.rota_strategies import snapshot, uid
+
+    data = snapshot(dict(zone='Etc/UTC', first='2026-10-01', people=2, rules=[], placed=[[0, 0]], leave=[],
+                         duties=[[i // 2, ('day', 'late')[i % 2]] for i in range(7)],
+                         cover={'day': [1, None], 'late': [1, None]}))
+    shifts = data['shifts']
+    shifts[4]['closed'] = shifts[5]['cancelled'] = True
+    peak, legacy, extra, lead, closed, cancelled, missing = data['focus_ids']
+    start, end = shifts[0]['start'], shifts[0]['end']
+    mid = '2026-10-01T12:00:00+00:00'
+    interval = dict(shift_id=peak, start=start, end=mid)
+    check = dict(error_count=98, warning_count=99, score=schedule_score(data, evaluate(data)), coverage=[
+        dict(**interval, status='gap', scheduled=1, required=1, available_eligible=0),
+        dict(shift_id=peak, start=mid, end=end, status='gap', required=3, available_eligible=1),
+        dict(shift_id=legacy, status='gap'), dict(shift_id=extra, status='covered', required=0),
+        dict(shift_id=lead, status='gap', required=2, available_eligible=2),
+        dict(shift_id=closed, status='closed', required=3), dict(shift_id=cancelled, status='cancelled'),
+    ], findings=[
+        dict(**interval, code='UNAVAILABLE', severity='error', message='Approved leave', person_id=uid('p0')),
+        dict(**interval, code='COVERAGE_GAP', severity='error', message='Short', detail=dict(required=1, available=0)),
+        dict(shift_id=extra, code='OPEN_EXTRA_COVER', severity='warning', message='Extra',
+             detail=dict(required=2, available=1)),
+        dict(shift_id=lead, code='LEAD_GAP', severity='error', message='Lead'),
+    ])
+    return data, check, {peak: 2, legacy: 1, extra: 1, lead: 0, closed: 0, cancelled: 0, missing: 0}
+
+
+def test_compare_matches_full_summary_for_current_and_saved_reports(monkeypatch):
+    from tests.rota_strategies import uid
+
+    data, check, expected_places = _mixed_benchmark_check()
+    shifts = data['shifts']
+    now = datetime.fromisoformat('2026-10-03T10:00:00+00:00')
+    viewer = Actor(uid('reader'), data['department']['id'], data['organisation']['id'], 'Reader',
+                   frozenset({'auditor'}), None, 'test')
+    db = SimpleNamespace(info={}, get=lambda *_: SimpleNamespace(leave_reason_display='none'),
+                         scalar=lambda *_: None, scalars=lambda *_: [])
+    workspaces = [SimpleNamespace(id=uid(origin), name=origin, origin=origin, revision=1, content_revision=1,
+                                  department_id=viewer.department_id, status='draft', archived_at=None,
+                                  starts_on=date(2026, 10, 1), ends_on=date(2026, 10, 6), base_publication_id=None)
+                  for origin in ('import', 'auto')]
+    source, auto = workspaces
+    checks = {source.id: check, auto.id: dict(coverage=[], findings=[], score=check['score'])}
+    original = copy.deepcopy((data, checks))
+
+    def revalidate(db, workspace, *, store, data_out, **kwargs):
+        assert not store
+        data_out.append(data)
+        return checks[workspace.id]
+
+    monkeypatch.setattr(m, 'now', lambda: now)
+    monkeypatch.setattr(snapshots, 'snapshot_inputs', lambda *_: {})
+    monkeypatch.setattr(snapshots, 'workspace_shifts', lambda *_: shifts)
+    monkeypatch.setattr(snapshots, 'fingerprint', lambda db, workspace: workspace.id)
+    monkeypatch.setattr(planning, 'revalidate', revalidate)
+    monkeypatch.setattr(benchmark, 'scoped', lambda db, model, ident, actor: next(w for w in workspaces if w.id == ident))
+    monkeypatch.setattr(benchmark, 'matching_auto_draft', lambda *_: auto)
+
+    def reports():
+        raw = benchmark.compare_report(db, viewer, workspaces)
+        saved = s.ScoreCheckBenchmarkResult(id=uid('saved'), created_at=now, **raw).model_dump(mode='json')
+        history = SimpleNamespace(report=saved, workspace_ids=list(checks))
+        monkeypatch.setattr(benchmark, '_visible_results', lambda *args, **kwargs: [history])
+        return raw, saved, benchmark.frontend_view(db, viewer, source.id), benchmark.detail(db, viewer, saved['id'])
+
+    with monkeypatch.context() as tracked:
+        calls = _track_summary_work(tracked)
+        raw, saved, live, detail = reports()
+        assert {name: fn.call_count for name, fn in calls.items()} == {
+            'coverage_rows': 4, 'requirement_references': 0, 'cause_groups': 0, 'fix_list': 0}
+    assert (data, checks) == original
+    assert raw['rotas'][0]['findings'] == check['findings'] and raw['rotas'][0]['score'] == check['score']
+    assert saved['rotas'][0]['findings'][0]['message'] == 'Approved leave'
+    assert live == detail['benchmark']['frontend']
+    assert live['sides'][0]['finding_details'][0]['message'] == 'On leave or away'
+    assert detail['benchmark']['rotas'][0]['findings'][0]['message'] == 'On leave or away'
+    first, second = live['sides']
+    assert (first['blocking'], first['warnings'], first['not_covered'], first['findings_total']) == (2, 1, 4, 4)
+    assert {row['session_id']: row['open_places'] for row in first['schedule_sessions']} == expected_places
+    assert second['not_covered'] == 0 and [row['open'] for row in live['gaps']] == [[2, 0], [1, 0], [1, 0]]
+
+    def full_counts(validation):
+        summary = rota_summary.rota_summary(validation, shifts)
+        opened = {row['shift_id']: row['places_open'] for row in summary['sessions']}
+        assert sum(opened.values()) == summary['places_open']
+        return summary['issues']['blocking'], summary['issues']['advisory'], opened
+
+    monkeypatch.setattr(benchmark, '_comparison_counts', full_counts)
+    assert reports() == (raw, saved, live, detail)
+    assert (data, checks) == original
 
 
 def test_schedule_sessions_link_all_affected_duties_and_count_beyond_detail_limit(monkeypatch):
